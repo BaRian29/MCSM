@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/mcsm-core", "crates/mcsm"]
 
 [workspace.package]
-version = "0.9.4"
+version = "0.9.5"
 edition = "2024"
 license = "MIT"
 rust-version = "1.88"

@@ -96,6 +96,16 @@ fn claude_card(app: &mut App, ui: &mut egui::Ui) {
                 "Autoriser Claude à modifier les fichiers des serveurs (ce PC et hôtes distants, versions précédentes historisées)",
             );
             ui.end_row();
+            ui.label("Console");
+            ui.checkbox(
+                &mut global.claude_console_access,
+                "Autoriser Claude à envoyer des commandes console (say, op, gamerule…)",
+            )
+            .on_hover_text(
+                "Une consigne cachée dans le chat pourrait s'en servir pour faire répéter le contenu d'un fichier \
+                 à tous les joueurs : coche seulement si tu en as besoin.",
+            );
+            ui.end_row();
         });
         if global != before {
             let r = app.manager.update_global(|g| *g = global);

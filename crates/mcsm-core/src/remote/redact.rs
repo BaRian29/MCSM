@@ -121,37 +121,48 @@ pub fn redact_text(text: &str) -> String {
 const CODE_MARKERS: [&str; 3] = ["user_code=", "enter code:", "user code:"];
 
 /// Remplace les codes d'autorisation « device » d'un texte par le masque.
+///
+/// Linéaire : la version minuscule est calculée une fois, puis un indice avance (un texte
+/// rempli de `user_code=` par un joueur ne doit pas occuper l'hôte).
 #[must_use]
 pub fn mask_device_codes(text: &str) -> Cow<'_, str> {
     let lower = text.to_ascii_lowercase();
-    if !CODE_MARKERS.iter().any(|m| lower.contains(m)) {
+    // Prochaine fin de marqueur à partir de `from`, pour chaque marqueur.
+    let mut next: Vec<Option<usize>> = CODE_MARKERS
+        .iter()
+        .map(|m| lower.find(m).map(|i| i.saturating_add(m.len())))
+        .collect();
+    if next.iter().all(Option::is_none) {
         return Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    loop {
-        // Positions identiques dans `rest` et sa version minuscule (ASCII seulement modifié).
-        let lower = rest.to_ascii_lowercase();
-        let next = CODE_MARKERS
-            .iter()
-            .filter_map(|m| lower.find(m).map(|at| at.saturating_add(m.len())))
-            .min();
-        let Some((head, tail)) = next.and_then(|end| rest.split_at_checked(end)) else {
-            out.push_str(rest);
-            return Cow::Owned(out);
-        };
-        out.push_str(head);
+    let mut at = 0;
+    while let Some(end) = next.iter().flatten().copied().min() {
+        // Mêmes positions dans `text` et `lower` : seuls des octets ASCII changent de casse.
+        out.push_str(text.get(at..end).unwrap_or_default());
+        let tail = text.get(end..).unwrap_or_default();
         let code = tail.trim_start();
-        let (spaces, _) = tail.split_at(tail.len().saturating_sub(code.len()));
-        out.push_str(spaces);
+        let code_at = end.saturating_add(tail.len().saturating_sub(code.len()));
+        out.push_str(text.get(end..code_at).unwrap_or_default());
         let len = code
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
             .unwrap_or(code.len());
         if len > 0 {
             out.push_str(MASK);
         }
-        rest = code.get(len..).unwrap_or_default();
+        at = code_at.saturating_add(len).max(end);
+        // Chaque marqueur repart après la position courante (jamais en arrière).
+        for (slot, m) in next.iter_mut().zip(CODE_MARKERS) {
+            if slot.is_some_and(|e| e <= at) {
+                *slot = lower
+                    .get(at..)
+                    .and_then(|r| r.find(m))
+                    .map(|i| at.saturating_add(i).saturating_add(m.len()));
+            }
+        }
     }
+    out.push_str(text.get(at..).unwrap_or_default());
+    Cow::Owned(out)
 }
 
 /// Mots qui annoncent un secret dans un texte libre (`token: abc`, `password=xyz`).
@@ -159,19 +170,35 @@ const INLINE_WORDS: [&str; 8] = [
     "password", "passwd", "secret", "token", "apikey", "api_key", "api-key", "webhook",
 ];
 
+/// Longueur maximale examinée pour une valeur secrète (au-delà, la fin reste visible).
+const MAX_SECRET_LEN: usize = 1024;
+/// Longueur maximale de la fin d'un nom de clé (`token_discord_bot"`) avant `:` ou `=`.
+const MAX_KEY_TAIL: usize = 64;
+/// Longueur maximale examinée avant une URL de webhook pour en trouver le début.
+const MAX_URL_HEAD: usize = 64;
+
 /// Zones (début, fin) d'un texte libre à masquer : valeur qui suit un mot sensible et son
 /// séparateur (`token: abc`, `"apiKey": "…"`), et URL de webhooks.
 fn inline_spans(text: &str) -> Vec<(usize, usize)> {
     let lower = text.to_ascii_lowercase();
+    // Fenêtre bornée autour de `at` (alignée sur des caractères) : chaque occurrence coûte
+    // un temps constant, le total reste linéaire même pour un texte hostile.
+    let window = |from: usize, len: usize| {
+        let mut to = from.saturating_add(len).min(lower.len());
+        while !lower.is_char_boundary(to) {
+            to = to.saturating_sub(1);
+        }
+        lower.get(from..to).unwrap_or_default()
+    };
     let value_end = |from: usize| {
-        lower
-            .get(from..)
-            .and_then(|r| r.find(|c: char| c.is_whitespace() || "\"',;}]".contains(c)))
-            .map_or(lower.len(), |n| from.saturating_add(n))
+        let w = window(from, MAX_SECRET_LEN);
+        w.find(|c: char| c.is_whitespace() || "\"',;}]".contains(c))
+            .map_or_else(|| from.saturating_add(w.len()), |n| from.saturating_add(n))
     };
     let after_key = INLINE_WORDS.iter().flat_map(|w| {
         lower.match_indices(w).filter_map(|(at, _)| {
-            let rest = lower.get(at.saturating_add(w.len())..)?;
+            let key_at = at.saturating_add(w.len());
+            let rest = window(key_at, MAX_KEY_TAIL);
             // Suite du nom de clé (`token_id`, `apiKey"`), puis espaces, puis `:` ou `=`.
             let key = rest
                 .find(|c: char| !(c.is_ascii_alphanumeric() || "_.-\"'".contains(c)))
@@ -183,9 +210,9 @@ fn inline_spans(text: &str) -> Vec<(usize, usize)> {
             }
             let value = sep.get(1..)?;
             let skip = value.len().saturating_sub(value.trim_start_matches([' ', '"', '\'']).len());
-            let start = lower
-                .len()
-                .saturating_sub(value.len())
+            // `value` est une fin de `rest`, qui commence à `key_at`.
+            let start = key_at
+                .saturating_add(rest.len().saturating_sub(value.len()))
                 .saturating_add(skip);
             let end = value_end(start);
             (end > start).then_some((start, end))
@@ -193,10 +220,14 @@ fn inline_spans(text: &str) -> Vec<(usize, usize)> {
     });
     let urls = SECRET_URLS.iter().flat_map(|u| {
         lower.match_indices(u).map(|(at, _)| {
+            let mut from = at.saturating_sub(MAX_URL_HEAD);
+            while !lower.is_char_boundary(from) {
+                from = from.saturating_add(1);
+            }
             let start = lower
-                .get(..at)
+                .get(from..at)
                 .and_then(|h| h.rfind(|c: char| c.is_whitespace() || "\"'=(".contains(c)))
-                .map_or(0, |n| n.saturating_add(1));
+                .map_or(from, |n| from.saturating_add(n).saturating_add(1));
             (start, value_end(at))
         })
     });
@@ -401,5 +432,20 @@ mod tests {
         let req = Request::ReadFile { server: "s".into(), path: "c.properties".into() };
         for_limited_role(&req, &mut file);
         assert_eq!(file["data"]["content"], "a=1\nb=2");
+    }
+
+    #[test]
+    fn masking_stays_linear_on_hostile_text() {
+        // 4 Mio de `user_code=` et de `token:` répétés (chat rempli par un joueur).
+        let hostile = "user_code=AB token:token:password=x discord.com/api/webhooks ".repeat(70_000);
+        let start = std::time::Instant::now();
+        let codes = mask_device_codes(&hostile);
+        let masked = mask_inline_secrets(&codes);
+        assert!(!masked.contains("=AB"));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "masquage trop lent : {:?}",
+            start.elapsed()
+        );
     }
 }

@@ -153,6 +153,7 @@ fn send(app: &mut App, ctx: &egui::Context, prompt: String) {
         model: global.claude_model,
         // Les outils fichiers de MCSM fonctionnent aussi sur un hôte distant.
         file_access: global.claude_file_access,
+        console_access: global.claude_console_access,
         resume: app.claude.session.clone(),
         context,
     };

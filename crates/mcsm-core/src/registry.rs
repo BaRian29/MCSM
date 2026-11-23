@@ -25,6 +25,11 @@ pub struct GlobalConfig {
     /// Autoriser Claude à lire/éditer les fichiers des serveurs depuis l'onglet Claude.
     #[serde(default)]
     pub claude_file_access: bool,
+    /// Autoriser Claude à envoyer des commandes console depuis l'onglet Claude (désactivé par
+    /// défaut : une consigne cachée dans le chat pourrait s'en servir pour faire répéter un
+    /// fichier lu avec `say`).
+    #[serde(default)]
+    pub claude_console_access: bool,
     /// Accès distant (côté hôte).
     #[serde(default)]
     pub remote: crate::remote::HostSettings,
