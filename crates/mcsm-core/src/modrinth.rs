@@ -170,62 +170,63 @@ pub fn install(
     mc: &str,
     step: &dyn Fn(&str),
 ) -> Result<Vec<String>> {
-    let mut seen = BTreeSet::new();
-    let mut installed = Vec::new();
-    install_rec(
-        target_dir,
-        project,
-        None,
+    let mut installer = Installer {
+        dir: target_dir,
         loaders,
         mc,
         step,
-        &mut seen,
-        &mut installed,
-    )?;
-    Ok(installed)
+        seen: BTreeSet::new(),
+        installed: Vec::new(),
+    };
+    installer.install(project, None)?;
+    Ok(installer.installed)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn install_rec(
-    dir: &Path,
-    project: &str,
-    version_id: Option<&str>,
-    loaders: &[&str],
-    mc: &str,
-    step: &dyn Fn(&str),
-    seen: &mut BTreeSet<String>,
-    installed: &mut Vec<String>,
-) -> Result<()> {
-    let version = match version_id {
-        Some(id) => http::get_json::<Version>(&format!("{API}/version/{}", urlencode(id)))?,
-        None => best_version(project, loaders, Some(mc))?,
-    };
-    if !seen.insert(version.project_id.clone()) {
-        return Ok(());
+/// Installation récursive (projet + dépendances obligatoires), sans doublons.
+struct Installer<'a> {
+    dir: &'a Path,
+    loaders: &'a [&'a str],
+    mc: &'a str,
+    step: &'a dyn Fn(&str),
+    seen: BTreeSet<String>,
+    installed: Vec<String>,
+}
+
+impl Installer<'_> {
+    fn install(&mut self, project: &str, version_id: Option<&str>) -> Result<()> {
+        let version = match version_id {
+            Some(id) => http::get_json::<Version>(&format!("{API}/version/{}", urlencode(id)))?,
+            None => best_version(project, self.loaders, Some(self.mc))?,
+        };
+        if !self.seen.insert(version.project_id.clone()) {
+            return Ok(());
+        }
+        let file = version
+            .primary_file()
+            .ok_or_else(|| Error::NoVersion(format!("{} : aucun fichier", version.name)))?;
+        // Nom venu du réseau : jamais de chemin.
+        if file.filename.contains(['/', '\\']) || file.filename.starts_with('.') {
+            return Err(Error::UnsafePath(file.filename.clone()));
+        }
+        let dest = self.dir.join(&file.filename);
+        if !dest.exists() {
+            (self.step)(&format!("Téléchargement de {}", file.filename));
+            http::download(
+                &file.url,
+                &dest,
+                Some(&Checksum::Sha1(file.hashes.sha1.clone())),
+                &|_, _| {},
+            )?;
+            self.installed.push(file.filename.clone());
+        }
+        version
+            .dependencies
+            .iter()
+            .filter(|d| d.dependency_type == "required")
+            .try_for_each(|dep| match (&dep.project_id, &dep.version_id) {
+                (_, Some(vid)) => self.install("", Some(vid)),
+                (Some(pid), None) if !self.seen.contains(pid) => self.install(pid, None),
+                _ => Ok(()),
+            })
     }
-    let file = version
-        .primary_file()
-        .ok_or_else(|| Error::NoVersion(format!("{} : aucun fichier", version.name)))?;
-    let dest = dir.join(&file.filename);
-    if !dest.exists() {
-        step(&format!("Téléchargement de {}", file.filename));
-        http::download(
-            &file.url,
-            &dest,
-            Some(&Checksum::Sha1(file.hashes.sha1.clone())),
-            &|_, _| {},
-        )?;
-        installed.push(file.filename.clone());
-    }
-    version
-        .dependencies
-        .iter()
-        .filter(|d| d.dependency_type == "required")
-        .try_for_each(|dep| match (&dep.project_id, &dep.version_id) {
-            (_, Some(vid)) => install_rec(dir, "", Some(vid), loaders, mc, step, seen, installed),
-            (Some(pid), None) if !seen.contains(pid) => {
-                install_rec(dir, pid, None, loaders, mc, step, seen, installed)
-            }
-            _ => Ok(()),
-        })
 }

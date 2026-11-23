@@ -265,11 +265,22 @@ fn to_value<T: Serialize>(v: &T) -> Result<Value> {
     })
 }
 
+/// Décode un fichier envoyé en base64.
+fn decode_b64(data: &str, what: &str) -> Result<Vec<u8>> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .map_err(|e| Error::Invalid(format!("{what} mal encodé : {e}")))
+}
+
 /// Exécute une requête sur le gestionnaire.
 ///
 /// # Errors
 /// Celles de l'opération demandée.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "un bras par requête du protocole : les découper masquerait la correspondance 1:1"
+)]
 pub fn handle(m: &Manager, req: Request) -> Result<Value> {
     match req {
         Request::ListServers => to_value(&m.list()),
@@ -498,15 +509,16 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             memory_mb,
             accept_eula,
         } => {
-            use base64::Engine as _;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(data_b64.as_bytes())
-                .map_err(|e| Error::Invalid(format!("modpack mal encodé : {e}")))?;
+            let bytes = decode_b64(&data_b64, "modpack")?;
             let safe: String = file_name
                 .chars()
                 .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
                 .collect();
-            let path = m.paths().cache_dir.join(format!("upload-{safe}"));
+            // Nom unique : deux envois simultanés ne doivent pas s'écraser.
+            let path = m.paths().cache_dir.join(format!(
+                "upload-{}-{safe}",
+                chrono::Local::now().format("%H%M%S%f")
+            ));
             std::fs::write(&path, bytes).at(&path)?;
             let result = m.tracked(format!("Import de {file_name}"), |step| {
                 m.import_mrpack(&path, name.as_deref(), memory_mb, accept_eula, step)
@@ -519,12 +531,9 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             file,
             data_b64,
         } => {
-            use base64::Engine as _;
             let added = m.tracked(format!("Ajout de {file} sur {server}"), |step| {
                 step("Décodage");
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(data_b64.as_bytes())
-                    .map_err(|e| Error::Invalid(format!("fichier mal encodé : {e}")))?;
+                let bytes = decode_b64(&data_b64, "fichier")?;
                 step("Écriture");
                 m.add_content_file(&server, &file, &bytes)
             })?;

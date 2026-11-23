@@ -42,7 +42,10 @@ fn only_server() -> Value {
 }
 
 /// Définitions des outils exposés.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "table déclarative des outils MCP, une entrée par outil"
+)]
 fn tools() -> Vec<Value> {
     let flavor_enum = json!(["vanilla", "paper", "fabric", "forge", "neoforge", "hytale"]);
     let defs: Vec<(&str, &str, Value)> = vec![
