@@ -8,7 +8,7 @@ use eframe::egui::{self, Color32, RichText, Sense, Stroke};
 use mcsm_core::http::human_bytes;
 use mcsm_core::manager::ServerMetrics;
 use mcsm_core::metrics::{Activity, Live, Sample, Severity, to_f64};
-use mcsm_core::model::ServerSummary;
+use mcsm_core::model::{Game, ServerSummary};
 use mcsm_core::topology::{CpuInfo, format_cpu_list};
 
 use super::{App, theme};
@@ -141,15 +141,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         return;
     };
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        let game = s.flavor.game();
         match &m.live {
             Some(live) => {
-                headline(ui, live, &m);
+                headline(ui, live, &m, game);
                 ui.add_space(8.0);
                 diagnosis(ui, &m);
                 ui.add_space(8.0);
+                if !live.worlds.is_empty() {
+                    worlds(ui, live, game);
+                    ui.add_space(8.0);
+                }
                 ui.columns(2, |cols| {
                     if let [left, right] = cols {
-                        activities(left, live);
+                        activities(left, live, game);
                         cores(right, live, app.server_view.resources.topology.as_deref().unwrap_or(&[]));
                     }
                 });
@@ -170,7 +175,35 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
     });
 }
 
-fn headline(ui: &mut egui::Ui, live: &Live, m: &ServerMetrics) {
+/// Cadence cible du jeu.
+const fn tps(game: Game) -> u32 {
+    match game {
+        Game::Minecraft => 20,
+        Game::Hytale => 30,
+    }
+}
+
+/// Titre et sous-titre de la carte « tick ».
+fn tick_labels(live: &Live, game: Game) -> (String, String) {
+    match game {
+        Game::Hytale => (
+            live.worlds.first().map_or_else(
+                || "TICK DES MONDES".to_owned(),
+                |w| format!("TICK — MONDE « {} »", w.world.to_uppercase()),
+            ),
+            format!(
+                "le plus chargé, d'un cœur — 100 % = le monde ne tient plus {} TPS",
+                tps(game)
+            ),
+        ),
+        Game::Minecraft => (
+            "THREAD PRINCIPAL (TICK)".to_owned(),
+            format!("d'un cœur — 100 % = le serveur ne tient plus {} TPS", tps(game)),
+        ),
+    }
+}
+
+fn headline(ui: &mut egui::Ui, live: &Live, m: &ServerMetrics, game: Game) {
     let cur = &live.current;
     let h = &live.history;
     ui.columns(4, |cols| {
@@ -188,12 +221,13 @@ fn headline(ui: &mut egui::Ui, live: &Live, m: &ServerMetrics) {
             ),
             |ui| sparkline(ui, &series(h, |s| s.cpu_pct), 100.0, theme::ACCENT, 46.0),
         );
+        let (title, sub) = tick_labels(live, game);
         stat_card(
             c2,
-            "THREAD PRINCIPAL (TICK)",
+            &title,
             &format!("{:.0} %", cur.tick_pct),
             load_color(cur.tick_pct),
-            "d'un cœur — 100 % = le serveur ne tient plus 20 TPS",
+            &sub,
             |ui| sparkline(ui, &series(h, |s| s.tick_pct), 100.0, theme::WARN, 46.0),
         );
         let xmx = u64::from(m.memory.max_mb());
@@ -296,11 +330,55 @@ const fn activity_color(a: Activity) -> Color32 {
         Activity::Jit => Color32::from_rgb(0xa7, 0x8b, 0xfa),
         Activity::Network => theme::ACCENT_2,
         Activity::Io => Color32::from_rgb(0xe0, 0x8a, 0x4a),
+        Activity::Parallel => Color32::from_rgb(0x5e, 0xc4, 0xb6),
         Activity::Other => theme::MUTED,
     }
 }
 
-fn activities(ui: &mut egui::Ui, live: &Live) {
+/// Charge par monde (Hytale : une boucle de tick par monde).
+fn worlds(ui: &mut egui::Ui, live: &Live, game: Game) {
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new("Charge par monde").strong().color(theme::ACCENT));
+        ui.label(
+            RichText::new(format!(
+                "en % d'un cœur — chaque monde a sa boucle de tick (100 % = le monde ne tient plus {} TPS)",
+                tps(game)
+            ))
+            .small()
+            .color(theme::MUTED),
+        );
+        egui::Grid::new("worlds")
+            .num_columns(5)
+            .striped(true)
+            .spacing([16.0, 5.0])
+            .show(ui, |ui| {
+                for h in ["Monde", "Tick", "Éclairage", "Carte", "Cœur"] {
+                    ui.label(RichText::new(h).small().color(theme::MUTED));
+                }
+                ui.end_row();
+                for w in &live.worlds {
+                    ui.label(RichText::new(&w.world).strong()).on_hover_text(
+                        "« … » : nom du monde incomplet (nom de thread tronqué par le système et jcmd indisponible)",
+                    );
+                    ui.horizontal(|ui| {
+                        bar(ui, w.tick_pct / 100.0, load_color(w.tick_pct), 120.0, 12.0);
+                        ui.label(RichText::new(format!("{:.0} %", w.tick_pct)).monospace());
+                    });
+                    for v in [w.lighting_pct, w.map_pct] {
+                        ui.label(RichText::new(format!("{v:.0} %")).monospace());
+                    }
+                    ui.label(
+                        RichText::new(w.tick_cpu.map_or_else(|| "—".to_owned(), |c| c.to_string()))
+                            .monospace(),
+                    );
+                    ui.end_row();
+                }
+            });
+    });
+}
+
+fn activities(ui: &mut egui::Ui, live: &Live, game: Game) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(
@@ -329,6 +407,17 @@ fn activities(ui: &mut egui::Ui, live: &Live) {
                     ui.end_row();
                 }
             });
+        if game == Game::Hytale || live.activities.iter().any(|(a, _)| *a == Activity::Parallel) {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Threads virtuels Java : invisibles pour le système, ils s'exécutent sur les workers \
+                     ForkJoinPool — leur charge est comptée dans « Pool parallèle », sans détail par tâche.",
+                )
+                .small()
+                .color(theme::MUTED),
+            );
+        }
     });
 }
 
@@ -459,7 +548,7 @@ fn storage(ui: &mut egui::Ui, m: &ServerMetrics) {
             ("Logs, crash-reports".to_owned(), st.logs_bytes),
             ("Runtime (bibliothèques, jars)".to_owned(), st.runtime_bytes),
             ("Autres".to_owned(), st.other_bytes),
-            ("Sauvegardes (hors dossier)".to_owned(), st.backups_bytes),
+            ("Sauvegardes".to_owned(), st.backups_bytes),
         ]);
         let scale = rows.iter().map(|(_, b)| *b).max().unwrap_or(1).max(1);
         egui::Grid::new("storage")
@@ -483,6 +572,7 @@ fn storage(ui: &mut egui::Ui, m: &ServerMetrics) {
 }
 
 fn allocation(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, m: &ServerMetrics) {
+    let game = s.flavor.game();
     let admin = app.can("set_cpu_cores");
     let topo = app
         .server_view
@@ -499,11 +589,15 @@ fn allocation(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, m: &ServerMet
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new("Cœurs alloués").strong().color(theme::ACCENT));
+        let tick = match game {
+            Game::Minecraft => "Le thread de tick n'utilise qu'un cœur",
+            Game::Hytale => "Chaque monde a sa boucle de tick sur un seul cœur (plusieurs mondes actifs = plusieurs cœurs chargés)",
+        };
         ui.label(
-            RichText::new(
-                "Le thread de tick n'utilise qu'un cœur : donne au serveur des cœurs rapides et dédiés (même CCD, 3D V-Cache si disponible, pas de cœurs E). \
-                 Garde au moins 2 à 4 cœurs pour les chunks et le GC. Appliqué immédiatement, même serveur lancé.",
-            )
+            RichText::new(format!(
+                "{tick} : donne au serveur des cœurs rapides et dédiés (même CCD, 3D V-Cache si disponible, pas de cœurs E). \
+                 Garde au moins 2 à 4 cœurs pour les chunks et le GC. Appliqué immédiatement, même serveur lancé."
+            ))
             .small()
             .color(theme::MUTED),
         );

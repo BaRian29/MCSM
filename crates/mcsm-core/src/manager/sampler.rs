@@ -91,6 +91,7 @@ impl Manager {
         let findings = live.as_ref().map_or_else(Vec::new, |l| {
             metrics::diagnose(
                 l,
+                entry.config.flavor.kind().game(),
                 entry.config.memory.max_mb(),
                 started.map(|s| s.elapsed().as_secs()),
             )

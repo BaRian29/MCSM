@@ -5,13 +5,15 @@
 //! `hsperfdata` de la JVM (lecture passive, sans surcoût). Repli sur `jcmd GC.heap_info`
 //! quand les compteurs partagés sont désactivés (`-XX:+PerfDisableSharedMem`, flags d'Aikar).
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::Game;
 use crate::topology::parse_cpu_list;
 
 /// Période d'échantillonnage.
@@ -22,6 +24,11 @@ const HISTORY: usize = 180;
 const USER_HZ: f64 = 100.0;
 const TOP_THREADS: usize = 40;
 const JCMD_EVERY: Duration = Duration::from_secs(10);
+/// Intervalle minimal entre deux vidages de threads (`jcmd Thread.print` marque une courte
+/// pause de la JVM) : uniquement quand de nouveaux threads ont un nom noyau tronqué.
+const NAMES_EVERY: Duration = Duration::from_secs(60);
+/// Nouvel essai après un vidage échoué (JVM encore en démarrage, jcmd absent…).
+const NAMES_RETRY: Duration = Duration::from_secs(15);
 
 /// Conversion `u64` → `f64` sans `as` (précision suffisante pour des compteurs).
 #[must_use]
@@ -49,42 +56,29 @@ pub enum Activity {
     /// Boucle de tick : « Server thread » (Minecraft) ou `WorldThread - <monde>` (Hytale,
     /// un par monde). Un seul cœur au maximum chacune.
     Tick,
-    /// Génération/chargement de chunks, workers (`Worker-Main`, `C2ME`, `Moonrise`…).
+    /// Génération/chargement de chunks, workers (`Worker-Main`, `C2ME`, `Moonrise`…),
+    /// éclairage et carte des mondes Hytale.
     Chunks,
     /// Ramasse-miettes.
     Gc,
     /// Compilateur JIT (normal au démarrage).
     Jit,
-    /// Réseau (Netty).
+    /// Réseau (Netty, `ServerWorkerGroup` de Hytale).
     Network,
-    /// E/S disque (sauvegarde des régions…).
+    /// E/S disque (sauvegarde des régions, `Document Writer` de Hytale…).
     Io,
+    /// Pools `ForkJoinPool` : tâches parallèles, et porteurs des threads virtuels Java
+    /// (invisibles pour le système : leur charge est comptée ici).
+    Parallel,
     Other,
 }
 
-impl Activity {
-    /// Libellé.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Tick => "Tick principal",
-            Self::Chunks => "Chunks / workers",
-            Self::Gc => "Ramasse-miettes (GC)",
-            Self::Jit => "Compilation JIT",
-            Self::Network => "Réseau",
-            Self::Io => "E/S disque",
-            Self::Other => "Autres",
-        }
-    }
-
-    /// Classe un thread d'après son nom (`/proc/<pid>/task/<tid>/comm`, 15 caractères max).
-    #[must_use]
-    pub fn of_thread(name: &str) -> Self {
-        let n = name.to_ascii_lowercase();
-        let starts = |prefixes: &[&str]| prefixes.iter().any(|p| n.starts_with(p));
-        if starts(&["server thread", "worldthread"]) {
-            Self::Tick
-        } else if starts(&[
+/// Règles de classement, dans l'ordre : préfixes de noms de threads (en minuscules).
+const RULES: &[(Activity, &[&str])] = &[
+    (Activity::Tick, &["server thread", "worldthread"]),
+    (
+        Activity::Chunks,
+        &[
             "worker-main",
             "chunklighting",
             "worldmap",
@@ -95,9 +89,11 @@ impl Activity {
             "tuinity",
             "paper chunk",
             "mod loading",
-        ]) {
-            Self::Chunks
-        } else if starts(&[
+        ],
+    ),
+    (
+        Activity::Gc,
+        &[
             "gc thread",
             "g1 ",
             "g1_",
@@ -107,18 +103,180 @@ impl Activity {
             "zworker",
             "shenandoah",
             "parallel gc",
-        ]) {
-            Self::Gc
-        } else if starts(&["c1 compiler", "c2 compiler", "jvmci"]) {
-            Self::Jit
-        } else if starts(&["netty", "epoll", "nio-"]) {
-            Self::Network
-        } else if starts(&["io-worker", "region", "storage", "file i/o", "async save"]) {
-            Self::Io
-        } else {
-            Self::Other
+        ],
+    ),
+    (Activity::Jit, &["c1 compiler", "c2 compiler", "jvmci"]),
+    (
+        Activity::Network,
+        &["netty", "epoll", "nio-", "serverworkergroup"],
+    ),
+    (
+        Activity::Io,
+        &[
+            "io-worker",
+            "region",
+            "storage",
+            "file i/o",
+            "async save",
+            "document writer",
+        ],
+    ),
+    (Activity::Parallel, &["forkjoinpool"]),
+];
+
+/// Longueur maximale d'un nom de thread vu par le noyau (`TASK_COMM_LEN - 1`).
+const COMM_LEN: usize = 15;
+
+/// Nom abrégé au milieu par Java récent sous Linux (« `WorldTh..efault` » pour
+/// « `WorldThread - default` ») : renvoie (début, fin).
+#[must_use]
+pub fn abbreviated(comm: &str) -> Option<(&str, &str)> {
+    if comm.len() > COMM_LEN {
+        return None;
+    }
+    comm.split_once("..")
+        .filter(|(head, tail)| !head.is_empty() && !tail.is_empty())
+}
+
+/// `name` (vrai nom Java) peut-il être affiché par le noyau sous la forme `comm` ?
+///
+/// Identique, tronqué à la fin ou abrégé au milieu. Évite d'attribuer à un thread le nom
+/// d'un ancien thread dont l'identifiant a été réutilisé.
+#[must_use]
+pub fn comm_matches(comm: &str, name: &str) -> bool {
+    comm == name
+        || (comm.len() == COMM_LEN && name.starts_with(comm))
+        || abbreviated(comm).is_some_and(|(head, tail)| {
+            name.len() > COMM_LEN && name.starts_with(head) && name.ends_with(tail)
+        })
+}
+
+impl Activity {
+    /// Libellé.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Tick => "Boucle de tick",
+            Self::Chunks => "Chunks / workers",
+            Self::Gc => "Ramasse-miettes (GC)",
+            Self::Jit => "Compilation JIT",
+            Self::Network => "Réseau",
+            Self::Io => "E/S disque",
+            Self::Parallel => "Pool parallèle",
+            Self::Other => "Autres",
         }
     }
+
+    /// Classe un thread d'après son nom : vrai nom Java, ou nom noyau
+    /// (`/proc/<pid>/task/<tid>/comm`, 15 caractères), tronqué à la fin (Java ≤ 25) ou
+    /// abrégé au milieu (« `début..fin` », Java récent).
+    #[must_use]
+    pub fn of_thread(name: &str) -> Self {
+        let n = name.to_ascii_lowercase();
+        // Nom abrégé : seul le début est fiable, il doit commencer un des préfixes connus.
+        let head = abbreviated(&n).map(|(head, _)| head);
+        RULES
+            .iter()
+            .find(|(_, prefixes)| {
+                prefixes
+                    .iter()
+                    .any(|p| n.starts_with(p) || head.is_some_and(|h| p.starts_with(h)))
+            })
+            .map_or(Self::Other, |(a, _)| *a)
+    }
+}
+
+// ---------------------------------------------------------------- mondes Hytale
+
+/// Partie d'un monde Hytale qu'un thread fait tourner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorldPart {
+    Tick,
+    Lighting,
+    Map,
+}
+
+/// Threads propres à chaque monde Hytale : `<Préfixe> - <monde>`.
+const WORLD_THREADS: [(&str, WorldPart); 3] = [
+    ("worldthread", WorldPart::Tick),
+    ("chunklighting", WorldPart::Lighting),
+    ("worldmap", WorldPart::Map),
+];
+
+/// Charge d'un monde (Hytale : un thread de tick par monde), en % d'un cœur.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorldLoad {
+    /// Nom du monde ; précédé de « … » s'il n'est connu que partiellement.
+    pub world: String,
+    /// Boucle de tick du monde (100 % = le monde ne tient plus ses TPS).
+    pub tick_pct: f64,
+    /// Éclairage des chunks.
+    pub lighting_pct: f64,
+    /// Génération de la carte.
+    pub map_pct: f64,
+    /// Cœur utilisé en dernier par la boucle de tick.
+    pub tick_cpu: Option<u32>,
+}
+
+/// Monde et rôle d'un thread par monde, d'après son nom (complet ou noyau).
+fn world_thread(name: &str) -> Option<(WorldPart, String)> {
+    let part_of = |kind: &str, exact: bool| {
+        let k = kind.to_ascii_lowercase();
+        WORLD_THREADS
+            .iter()
+            .find(|(p, _)| if exact { *p == k } else { p.starts_with(&k) })
+            .map(|(_, part)| *part)
+    };
+    if let Some((head, tail)) = abbreviated(name) {
+        // « WorldTh..efault » : la fin du nom porte (une partie de) celui du monde.
+        let part = part_of(head, false)?;
+        let world = tail
+            .split_once("- ")
+            .map_or_else(|| format!("…{tail}"), |(_, w)| w.to_owned());
+        return Some((part, world));
+    }
+    let (kind, world) = name.split_once(" - ")?;
+    let world = world.trim();
+    if world.is_empty() {
+        return None;
+    }
+    // Nom noyau tronqué à la fin (Java ≤ 25) : le nom du monde peut être coupé.
+    let world = if name.len() == COMM_LEN {
+        format!("{world}…")
+    } else {
+        world.to_owned()
+    };
+    Some((part_of(kind, true)?, world))
+}
+
+/// Regroupe la charge des threads par monde, mondes les plus chargés d'abord.
+fn worlds(threads: &[ThreadUsage]) -> Vec<WorldLoad> {
+    let by = threads
+        .iter()
+        .filter_map(|t| world_thread(&t.name).map(|(part, world)| (t, part, world)))
+        .fold(BTreeMap::<String, WorldLoad>::new(), |mut by, (t, part, world)| {
+            let w = by.entry(world.clone()).or_insert_with(|| WorldLoad {
+                world,
+                tick_pct: 0.0,
+                lighting_pct: 0.0,
+                map_pct: 0.0,
+                tick_cpu: None,
+            });
+            match part {
+                WorldPart::Tick => {
+                    if t.cpu_pct >= w.tick_pct {
+                        w.tick_cpu = t.cpu;
+                    }
+                    w.tick_pct = w.tick_pct.max(t.cpu_pct);
+                }
+                WorldPart::Lighting => w.lighting_pct += t.cpu_pct,
+                WorldPart::Map => w.map_pct += t.cpu_pct,
+            }
+            by
+        });
+    let mut out: Vec<WorldLoad> = by.into_values().collect();
+    out.sort_by(|a, b| b.tick_pct.total_cmp(&a.tick_pct));
+    out
 }
 
 // ---------------------------------------------------------------- analyse /proc (pures)
@@ -431,18 +589,79 @@ pub fn parse_jcmd_heap(text: &str) -> Option<Heap> {
     })
 }
 
-fn heap_from_jcmd(java: &Path, pid: u32) -> Option<Heap> {
-    let jcmd = java.with_file_name("jcmd");
-    let out = Command::new(if jcmd.is_file() {
-        jcmd
+/// Vrais noms des threads Java d'après `jcmd <pid> Thread.print` : identifiant système
+/// (`[12345]` depuis Java 19, sinon `nid=0x3039` ou `nid=12345`) → nom.
+#[must_use]
+pub fn parse_thread_dump(text: &str) -> HashMap<u32, String> {
+    let bracket = |meta: &str| -> Option<u32> {
+        let (_, rest) = meta.split_once('[')?;
+        rest.split_once(']')?.0.parse().ok()
+    };
+    let nid = |meta: &str| -> Option<u32> {
+        let v = meta.split_whitespace().find_map(|w| w.strip_prefix("nid="))?;
+        v.strip_prefix("0x")
+            .map_or_else(|| v.parse().ok(), |hex| u32::from_str_radix(hex, 16).ok())
+    };
+    text.lines()
+        .filter_map(|line| {
+            let (name, meta) = line.strip_prefix('"')?.rsplit_once('"')?;
+            let tid = bracket(meta).or_else(|| nid(meta))?;
+            Some((tid, name.to_owned()))
+        })
+        .collect()
+}
+
+/// Délai maximal d'une commande `jcmd` (JVM figée, attachement bloqué…).
+const JCMD_TIMEOUT: Duration = Duration::from_secs(5);
+/// Sortie `jcmd` maximale lue (un vidage de threads fait rarement plus de quelques Mo).
+const JCMD_MAX_OUTPUT: u64 = 16 * 1024 * 1024;
+
+/// Lance `jcmd <pid> <commande>` (celui du JDK du serveur si présent) avec délai maximal.
+fn run_jcmd(java: &Path, pid: u32, command: &str) -> Option<String> {
+    use std::io::Read as _;
+    let local = java.with_file_name("jcmd");
+    let mut child = Command::new(if local.is_file() {
+        local
     } else {
         PathBuf::from("jcmd")
     })
     .arg(pid.to_string())
-    .arg("GC.heap_info")
-    .output()
+    .arg(command)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .spawn()
     .ok()?;
-    parse_jcmd_heap(&String::from_utf8_lossy(&out.stdout))
+    let stdout = child.stdout.take()?;
+    // Lecture dans un thread : un tube plein bloquerait `jcmd` avant sa fin.
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        stdout
+            .take(JCMD_MAX_OUTPUT)
+            .read_to_end(&mut buf)
+            .ok()
+            .map(|_| buf)
+    });
+    let deadline = Instant::now().checked_add(JCMD_TIMEOUT)?;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let bytes = reader.join().ok()??;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn heap_from_jcmd(java: &Path, pid: u32) -> Option<Heap> {
+    parse_jcmd_heap(&run_jcmd(java, pid, "GC.heap_info")?)
 }
 
 // ---------------------------------------------------------------- mesures exposées
@@ -502,6 +721,9 @@ pub struct Live {
     pub current: Sample,
     /// Charge par activité, en % d'un cœur.
     pub activities: Vec<(Activity, f64)>,
+    /// Charge par monde (Hytale ; vide pour Minecraft).
+    #[serde(default)]
+    pub worlds: Vec<WorldLoad>,
     pub cores: Vec<CoreUsage>,
     pub threads: Vec<ThreadUsage>,
     pub history: Vec<Sample>,
@@ -518,7 +740,38 @@ pub struct Tracker {
     cores: BTreeMap<u32, (u64, u64)>,
     gc: Option<f64>,
     jcmd: Option<(Instant, Option<Heap>)>,
+    /// Vrais noms Java des threads dont le nom noyau est tronqué ou abrégé.
+    names: HashMap<u32, String>,
+    /// Vidage de threads en cours ou dernier terminé.
+    names_job: Option<NamesJob>,
     history: VecDeque<Sample>,
+}
+
+/// Vidage de threads (`jcmd Thread.print`) exécuté en arrière-plan.
+#[derive(Debug)]
+enum NamesJob {
+    /// En cours ; `requested` : threads présents à la demande.
+    Running {
+        reply: mpsc::Receiver<HashMap<u32, String>>,
+        requested: HashSet<u32>,
+    },
+    /// Terminé (réussi ou non) à `at`.
+    Done { at: Instant, ok: bool },
+}
+
+impl NamesJob {
+    /// Un nouveau vidage peut-il être lancé ?
+    fn due(&self) -> bool {
+        match self {
+            Self::Running { .. } => false,
+            Self::Done { at, ok } => at.elapsed() >= if *ok { NAMES_EVERY } else { NAMES_RETRY },
+        }
+    }
+}
+
+/// Le nom noyau peut-il cacher un nom plus long ?
+fn ambiguous(comm: &str) -> bool {
+    comm.len() == COMM_LEN || abbreviated(comm).is_some()
 }
 
 fn proc_path(pid: u32, rel: &str) -> PathBuf {
@@ -552,6 +805,8 @@ impl Tracker {
             cores: BTreeMap::new(),
             gc: None,
             jcmd: None,
+            names: HashMap::new(),
+            names_job: None,
             history: VecDeque::with_capacity(HISTORY),
         }
     }
@@ -580,31 +835,98 @@ impl Tracker {
         self.jcmd.as_ref().and_then(|(_, h)| h.clone())
     }
 
+    /// Met à jour les vrais noms des threads (vidage `jcmd` en arrière-plan, sans bloquer
+    /// l'échantillonnage) ; `comms` : threads présents et leur nom noyau.
+    fn refresh_names(&mut self, comms: &[(u32, String)]) {
+        self.names_job = match self.names_job.take() {
+            Some(NamesJob::Running { reply, requested }) => match reply.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => Some(NamesJob::Running { reply, requested }),
+                result => {
+                    // Échec (JVM pas prête, jcmd absent) : nouvel essai plus tard.
+                    let ok = result.is_ok();
+                    if let Ok(found) = result {
+                        // Résolus : vrai nom. Présents à la demande mais absents du vidage :
+                        // nom noyau, pour ne pas redemander. Apparus depuis : redemandés plus tard.
+                        self.names.extend(comms.iter().filter_map(|(tid, comm)| {
+                            found
+                                .get(tid)
+                                .filter(|n| comm_matches(comm, n))
+                                .or_else(|| requested.contains(tid).then_some(comm))
+                                .map(|n| (*tid, n.clone()))
+                        }));
+                    }
+                    Some(NamesJob::Done {
+                        at: Instant::now(),
+                        ok,
+                    })
+                }
+            },
+            other => other,
+        };
+        let present: HashMap<u32, &str> = comms.iter().map(|(t, c)| (*t, c.as_str())).collect();
+        self.names
+            .retain(|tid, name| present.get(tid).is_some_and(|c| comm_matches(c, name)));
+        let unresolved = comms
+            .iter()
+            .any(|(tid, comm)| ambiguous(comm) && !self.names.contains_key(tid));
+        let due = self.names_job.as_ref().is_none_or(NamesJob::due);
+        if let Some(java) = self.java.clone().filter(|_| unresolved && due) {
+            let (tx, reply) = mpsc::channel();
+            let pid = self.pid;
+            let spawned = std::thread::Builder::new()
+                .name("mcsm-jcmd".into())
+                .spawn(move || {
+                    if let Some(dump) = run_jcmd(&java, pid, "Thread.print") {
+                        let _ = tx.send(parse_thread_dump(&dump));
+                    }
+                });
+            self.names_job = Some(if spawned.is_ok() {
+                NamesJob::Running {
+                    reply,
+                    requested: present.keys().copied().collect(),
+                }
+            } else {
+                NamesJob::Done {
+                    at: Instant::now(),
+                    ok: false,
+                }
+            });
+        }
+    }
+
     fn sample_threads(&mut self, secs: f64) -> Option<Vec<ThreadUsage>> {
-        let mut fresh: HashMap<u32, u64> = HashMap::new();
-        let mut threads: Vec<ThreadUsage> = std::fs::read_dir(proc_path(self.pid, "task"))
-            .ok()?
-            .flatten()
-            .filter_map(|e| {
-                let tid: u32 = e.file_name().to_string_lossy().parse().ok()?;
-                let (ticks, cpu) =
-                    parse_task_stat(&std::fs::read_to_string(e.path().join("stat")).ok()?)?;
-                let name = std::fs::read_to_string(e.path().join("comm"))
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
-                fresh.insert(tid, ticks);
-                let before = self.threads.get(&tid).copied().unwrap_or(ticks);
-                Some(ThreadUsage {
-                    tid,
+        let raw: Vec<(u32, u64, Option<u32>, String)> =
+            std::fs::read_dir(proc_path(self.pid, "task"))
+                .ok()?
+                .flatten()
+                .filter_map(|e| {
+                    let tid: u32 = e.file_name().to_string_lossy().parse().ok()?;
+                    let (ticks, cpu) =
+                        parse_task_stat(&std::fs::read_to_string(e.path().join("stat")).ok()?)?;
+                    let comm = std::fs::read_to_string(e.path().join("comm"))
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
+                    Some((tid, ticks, cpu, comm))
+                })
+                .collect();
+        let comms: Vec<(u32, String)> = raw.iter().map(|(t, _, _, c)| (*t, c.clone())).collect();
+        self.refresh_names(&comms);
+        let mut threads: Vec<ThreadUsage> = raw
+            .iter()
+            .map(|(tid, ticks, cpu, comm)| {
+                let before = self.threads.get(tid).copied().unwrap_or(*ticks);
+                let name = self.names.get(tid).unwrap_or(comm).clone();
+                ThreadUsage {
+                    tid: *tid,
                     activity: Activity::of_thread(&name),
                     name,
                     cpu_pct: pct(ticks.saturating_sub(before), secs),
-                    cpu,
-                })
+                    cpu: *cpu,
+                }
             })
             .collect();
-        self.threads = fresh;
+        self.threads = raw.iter().map(|(t, ticks, _, _)| (*t, *ticks)).collect();
         threads.sort_by(|a, b| b.cpu_pct.total_cmp(&a.cpu_pct));
         Some(threads)
     }
@@ -687,6 +1009,7 @@ impl Tracker {
         let mut threads = self.sample_threads(secs)?;
         let cores = self.sample_cores(&threads, &status.cpus_allowed);
         let activities = activities(&threads);
+        let worlds = worlds(&threads);
         let proc_pct = self.last.map_or(0.0, |(_, before)| {
             pct(proc_ticks.saturating_sub(before), secs)
         });
@@ -724,6 +1047,7 @@ impl Tracker {
             heap,
             current,
             activities,
+            worlds,
             cores,
             threads,
             history: self.history.iter().cloned().collect(),
@@ -748,7 +1072,7 @@ fn activities(threads: &[ThreadUsage]) -> Vec<(Activity, f64)> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Storage {
     pub total_bytes: u64,
-    /// Mondes (dossiers contenant `level.dat`).
+    /// Mondes (Minecraft : dossiers contenant `level.dat` ; Hytale : `universe/worlds/*`).
     pub worlds: Vec<(String, u64)>,
     pub mods_bytes: u64,
     pub logs_bytes: u64,
@@ -813,9 +1137,24 @@ pub fn storage(dir: &Path, backups: &Path) -> Storage {
         let size = dir_size(&path);
         s.total_bytes = s.total_bytes.saturating_add(size);
         let lower = name.to_ascii_lowercase();
+        let hytale_worlds = path.join("worlds");
         let slot = if path.join("level.dat").is_file() {
             s.worlds.push((name, size));
             continue;
+        } else if lower == "universe" && hytale_worlds.is_dir() {
+            let worlds: Vec<(String, u64)> = std::fs::read_dir(&hytale_worlds)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|w| w.path().is_dir())
+                .map(|w| (w.file_name().to_string_lossy().into_owned(), dir_size(&w.path())))
+                .collect();
+            let in_worlds = worlds.iter().fold(0_u64, |acc, (_, b)| acc.saturating_add(*b));
+            s.worlds.extend(worlds);
+            s.other_bytes = s.other_bytes.saturating_add(size.saturating_sub(in_worlds));
+            continue;
+        } else if lower == "hytale-backups" {
+            &mut s.backups_bytes
         } else if matches!(
             lower.as_str(),
             "mods" | "plugins" | "config" | "kubejs" | "defaultconfigs"
@@ -825,7 +1164,7 @@ pub fn storage(dir: &Path, backups: &Path) -> Storage {
             &mut s.logs_bytes
         } else if matches!(
             lower.as_str(),
-            "libraries" | "versions" | ".fabric" | "cache"
+            "libraries" | "versions" | ".fabric" | "cache" | ".cache" | "assets.zip" | "hytaleserver.aot"
         ) || Path::new(&lower).extension().is_some_and(|x| x == "jar")
         {
             &mut s.runtime_bytes
@@ -873,20 +1212,73 @@ fn activity_load(live: &Live, a: Activity) -> f64 {
         .map_or(0.0, |(_, v)| *v)
 }
 
-fn cpu_findings(live: &Live, out: &mut Vec<Finding>) {
+/// Seuils et conseils propres à chaque jeu.
+struct Advice {
+    tps: u32,
+    tick_fix: &'static str,
+    gc_fix: &'static str,
+    chunks: &'static str,
+    network: &'static str,
+    disk: &'static str,
+    jit: &'static str,
+}
+
+const fn advice(game: Game) -> Advice {
+    match game {
+        Game::Minecraft => Advice {
+            tps: 20,
+            tick_fix: "Lag côté serveur (entités, fermes, redstone, chunks chargés). Ajouter des cœurs n'aide pas : \
+                       réduire simulation-distance / entités, mods d'optimisation (Lithium, FerriteCore), profiler \
+                       avec spark, et placer le serveur sur les cœurs les plus rapides.",
+            gc_fix: "Pression mémoire : provoque des micro-freezes. Augmente la mémoire max ou réduis la charge \
+                     (view-distance, mods).",
+            chunks: "Un joueur explore ou une prégénération tourne. Prégénérer le monde (Chunky) évite ce coût en jeu.",
+            network: "Beaucoup de paquets : nombreux joueurs, view-distance élevée ou bot/attaque.",
+            disk: "Sauvegarde des régions en cours ; sur un disque lent, cela peut créer des pics de lag.",
+            jit: "Normal pendant les premières minutes : la JVM optimise le code.",
+        },
+        Game::Hytale => Advice {
+            tps: 30,
+            tick_fix: "Trop de PNJ/entités, de joueurs ou de zone chargée dans ce monde. Chaque monde a sa propre \
+                       boucle de tick sur un seul cœur : ajouter des cœurs n'aide pas ce monde-là, mais répartir \
+                       les joueurs sur plusieurs mondes oui. Réduis MaxViewRadius (config.json) et place le \
+                       serveur sur les cœurs les plus rapides.",
+            gc_fix: "Pression mémoire : provoque des micro-freezes. Augmente la mémoire max (au moins 4 Go, \
+                     davantage avec plusieurs mondes ou un MaxViewRadius élevé).",
+            chunks: "Un joueur explore : génération, éclairage et carte du monde sont coûteux. Un MaxViewRadius \
+                     plus faible (config.json) réduit ce coût.",
+            network: "Beaucoup de paquets : nombreux joueurs, MaxViewRadius élevé ou bot/attaque.",
+            disk: "Sauvegarde des mondes (universe/) ou sauvegarde automatique en cours ; sur un disque lent, \
+                   cela peut créer des pics de lag.",
+            jit: "Normal pendant les premières minutes. Le cache AOT (HytaleServer.aot), utilisé automatiquement \
+                  s'il est présent, raccourcit cette phase.",
+        },
+    }
+}
+
+fn cpu_findings(live: &Live, game: Game, out: &mut Vec<Finding>) {
+    let tips = advice(game);
     let tick = live.current.tick_pct;
+    // Hytale : nommer le monde le plus chargé (un thread de tick par monde).
+    let busiest = live
+        .worlds
+        .first()
+        .filter(|_| game == Game::Hytale)
+        .map(|w| w.world.as_str());
+    let subject = busiest.map_or_else(
+        || "Thread principal".to_owned(),
+        |w| format!("Monde « {w} »"),
+    );
     if tick >= 90.0 {
         out.push(finding(
             Severity::Critical,
-            format!("Thread principal saturé ({tick:.0} % d'un cœur)"),
-            "Le tick ne tient plus 20 TPS : lag côté serveur (entités, fermes, redstone, chunks chargés). \
-             Ajouter des cœurs n'aide pas : réduire simulation-distance / entités, mods d'optimisation (Lithium, \
-             FerriteCore), profiler avec spark, et placer le serveur sur les cœurs les plus rapides.",
+            format!("{subject} saturé ({tick:.0} % d'un cœur)"),
+            format!("Le tick ne tient plus {} TPS. {}", tips.tps, tips.tick_fix),
         ));
     } else if tick >= 70.0 {
         out.push(finding(
             Severity::Warn,
-            format!("Thread principal chargé ({tick:.0} % d'un cœur)"),
+            format!("{subject} chargé ({tick:.0} % d'un cœur)"),
             "Proche de la limite : surveille les pics (fermes, joueurs qui explorent).",
         ));
     }
@@ -912,14 +1304,14 @@ fn cpu_findings(live: &Live, out: &mut Vec<Finding>) {
             out.push(finding(
                 Severity::Warn,
                 format!("Cœur {} partagé avec d'autres programmes ({others:.0} %)", core.cpu),
-                "Le thread principal tourne sur un cœur aussi utilisé ailleurs (jeu, navigateur, autre serveur). \
+                "Le thread de tick tourne sur un cœur aussi utilisé ailleurs (jeu, navigateur, autre serveur). \
                  Épingle le serveur sur des cœurs dédiés (Configuration → Cœurs CPU).",
             ));
         }
     }
 }
 
-fn memory_findings(live: &Live, max_mb: u32, out: &mut Vec<Finding>) {
+fn memory_findings(live: &Live, game: Game, max_mb: u32, out: &mut Vec<Finding>) {
     let gc = live.current.gc_pct.unwrap_or(0.0);
     let heap_ratio = live.heap.as_ref().and_then(|h| {
         let max = h.max_mb.unwrap_or_else(|| u64::from(max_mb));
@@ -929,7 +1321,7 @@ fn memory_findings(live: &Live, max_mb: u32, out: &mut Vec<Finding>) {
         out.push(finding(
             Severity::Critical,
             format!("Ramasse-miettes très actif ({gc:.0} % du temps)"),
-            "Pression mémoire : provoque des micro-freezes. Augmente la mémoire max ou réduis la charge (view-distance, mods).",
+            advice(game).gc_fix,
         ));
     } else if let Some(r) = heap_ratio.filter(|r| *r >= 90.0) {
         out.push(finding(
@@ -940,13 +1332,23 @@ fn memory_findings(live: &Live, max_mb: u32, out: &mut Vec<Finding>) {
     }
 }
 
-fn other_findings(live: &Live, warming: bool, out: &mut Vec<Finding>) {
+fn other_findings(live: &Live, game: Game, warming: bool, out: &mut Vec<Finding>) {
+    let tips = advice(game);
     let chunks = activity_load(live, Activity::Chunks);
     if chunks >= 150.0 {
         out.push(finding(
             Severity::Info,
             format!("Génération/chargement de chunks intense ({chunks:.0} % d'un cœur)"),
-            "Un joueur explore ou une prégénération tourne. Prégénérer le monde (Chunky) évite ce coût en jeu.",
+            tips.chunks,
+        ));
+    }
+    let parallel = activity_load(live, Activity::Parallel);
+    if parallel >= 150.0 {
+        out.push(finding(
+            Severity::Info,
+            format!("Pool parallèle chargé ({parallel:.0} % d'un cœur)"),
+            "Tâches parallèles du serveur (ForkJoinPool). Les threads virtuels Java s'exécutent sur ces \
+             workers : leur charge est comptée ici, sans détail possible par tâche.",
         ));
     }
     let net = activity_load(live, Activity::Network);
@@ -954,38 +1356,40 @@ fn other_findings(live: &Live, warming: bool, out: &mut Vec<Finding>) {
         out.push(finding(
             Severity::Warn,
             format!("Réseau chargé ({net:.0} % d'un cœur)"),
-            "Beaucoup de paquets : nombreux joueurs, view-distance élevée ou bot/attaque.",
+            tips.network,
         ));
     }
     if live.current.disk_write_kbps >= 50.0 * 1024.0 {
         out.push(finding(
             Severity::Info,
             format!("Écritures disque importantes ({:.0} Mo/s)", live.current.disk_write_kbps / 1024.0),
-            "Sauvegarde des régions en cours ; sur un disque lent, cela peut créer des pics de lag.",
+            tips.disk,
         ));
     }
     if warming && activity_load(live, Activity::Jit) >= 50.0 {
-        out.push(finding(
-            Severity::Info,
-            "Compilation JIT (démarrage)",
-            "Normal pendant les premières minutes : la JVM optimise le code.",
-        ));
+        out.push(finding(Severity::Info, "Compilation JIT (démarrage)", tips.jit));
     }
 }
 
-/// Analyse un instantané pour indiquer d'où peut venir le lag.
+/// Analyse un instantané pour indiquer d'où peut venir le lag, avec les seuils et conseils
+/// du jeu (Minecraft : 20 TPS, Hytale : 30 TPS et un tick par monde).
 #[must_use]
-pub fn diagnose(live: &Live, max_mb: u32, uptime_secs: Option<u64>) -> Vec<Finding> {
+pub fn diagnose(live: &Live, game: Game, max_mb: u32, uptime_secs: Option<u64>) -> Vec<Finding> {
     let mut out = Vec::new();
-    cpu_findings(live, &mut out);
-    memory_findings(live, max_mb, &mut out);
-    other_findings(live, uptime_secs.is_some_and(|u| u < 120), &mut out);
+    cpu_findings(live, game, &mut out);
+    memory_findings(live, game, max_mb, &mut out);
+    other_findings(live, game, uptime_secs.is_some_and(|u| u < 120), &mut out);
     if out.is_empty() {
+        let tick = if game == Game::Hytale && live.worlds.len() > 1 {
+            "Tick du monde le plus chargé"
+        } else {
+            "Tick"
+        };
         out.push(finding(
             Severity::Ok,
             "Rien d'anormal",
             format!(
-                "Tick {:.0} % d'un cœur, {:.0} % des cœurs alloués, GC {:.1} %.",
+                "{tick} {:.0} % d'un cœur, {:.0} % des cœurs alloués, GC {:.1} %.",
                 live.current.tick_pct,
                 live.current.cpu_pct,
                 live.current.gc_pct.unwrap_or(0.0)
@@ -1012,6 +1416,101 @@ mod tests {
         assert_eq!(Activity::of_thread("Netty Epoll Ser"), Activity::Network);
         assert_eq!(Activity::of_thread("IO-Worker-5"), Activity::Io);
         assert_eq!(Activity::of_thread("Signal Dispatch"), Activity::Other);
+        // Vrais noms Java (via jcmd) des threads Hytale.
+        assert_eq!(Activity::of_thread("WorldThread - default"), Activity::Tick);
+        assert_eq!(Activity::of_thread("ServerWorkerGroup - 3"), Activity::Network);
+        assert_eq!(Activity::of_thread("Document Writer - 1"), Activity::Io);
+        assert_eq!(
+            Activity::of_thread("ForkJoinPool.commonPool-worker-4"),
+            Activity::Parallel
+        );
+        assert_eq!(Activity::of_thread("ForkJoinPool-2-worker-7"), Activity::Parallel);
+        assert_eq!(Activity::of_thread("HytaleLogger"), Activity::Other);
+    }
+
+    #[test]
+    fn classifies_abbreviated_names() {
+        // Java récent sous Linux : « début..fin » (7 + 2 + 6 caractères).
+        assert_eq!(Activity::of_thread("WorldTh..efault"), Activity::Tick);
+        assert_eq!(Activity::of_thread("C2 Comp..hread0"), Activity::Jit);
+        assert_eq!(Activity::of_thread("C1 Comp..hread1"), Activity::Jit);
+        assert_eq!(Activity::of_thread("WorldMa..efault"), Activity::Chunks);
+        assert_eq!(Activity::of_thread("ChunkLi..efault"), Activity::Chunks);
+        assert_eq!(Activity::of_thread("ServerW..up - 3"), Activity::Network);
+        assert_eq!(Activity::of_thread("Documen..er - 1"), Activity::Io);
+        assert_eq!(Activity::of_thread("ForkJoi..rker-4"), Activity::Parallel);
+        assert_eq!(Activity::of_thread("EntityH..Thread"), Activity::Other);
+        assert_eq!(abbreviated("a..b"), Some(("a", "b")));
+        assert_eq!(abbreviated("..b"), None);
+        assert_eq!(abbreviated("WorldThread - default"), None);
+    }
+
+    #[test]
+    fn matches_kernel_names() {
+        assert!(comm_matches("WorldTh..efault", "WorldThread - default"));
+        assert!(comm_matches("WorldThread - d", "WorldThread - default"));
+        assert!(comm_matches("main", "main"));
+        assert!(!comm_matches("WorldTh..efault", "WorldThread - other"));
+        assert!(!comm_matches("main", "Server thread"));
+        // Identifiant réutilisé par un thread au nom court : nom mémorisé rejeté.
+        assert!(!comm_matches("pool-1", "WorldThread - default"));
+    }
+
+    #[test]
+    fn parses_thread_dump() {
+        let dump = r#"2026-11-23 10:00:00
+Full thread dump OpenJDK 64-Bit Server VM (27+5 mixed mode, sharing):
+
+"WorldThread - default" #45 [12345] prio=5 os_prio=0 cpu=8123.45ms elapsed=600.12s tid=0x00007f0000001000 nid=12345 runnable  [0x00007f00deadb000]
+   java.lang.Thread.State: RUNNABLE
+	at com.hypixel.hytale.server.core.universe.world.World.tick(World.java:1)
+
+"C2 CompilerThread0" #8 [12300] daemon prio=9 os_prio=0 cpu=4000.00ms elapsed=600.00s tid=0x00007f0000002000 nid=12300 waiting on condition  [0x0000000000000000]
+
+"GC Thread#0" os_prio=0 cpu=100.00ms elapsed=600.00s tid=0x00007f0000003000 nid=12290 runnable
+
+"Old "quoted" thread" #12 daemon prio=5 os_prio=0 tid=0x00007f0000004000 nid=0x303a waiting on condition [0x00007f00deadc000]
+"#;
+        let names = parse_thread_dump(dump);
+        assert_eq!(names.get(&12345).map(String::as_str), Some("WorldThread - default"));
+        assert_eq!(names.get(&12300).map(String::as_str), Some("C2 CompilerThread0"));
+        assert_eq!(names.get(&12290).map(String::as_str), Some("GC Thread#0"));
+        assert_eq!(names.get(&0x303a).map(String::as_str), Some("Old \"quoted\" thread"));
+        assert_eq!(names.len(), 4);
+    }
+
+    fn thread(name: &str, cpu_pct: f64, cpu: u32) -> ThreadUsage {
+        ThreadUsage {
+            tid: cpu,
+            name: name.into(),
+            activity: Activity::of_thread(name),
+            cpu_pct,
+            cpu: Some(cpu),
+        }
+    }
+
+    #[test]
+    fn groups_worlds() {
+        let threads = [
+            thread("WorldThread - default", 40.0, 1),
+            thread("WorldMap - default", 12.0, 2),
+            thread("ChunkLighting - default", 5.0, 3),
+            thread("WorldThread - arena", 85.0, 4),
+            thread("WorldTh..istant", 10.0, 5),
+            thread("WorldTh..d - ab", 3.0, 6),
+            thread("WorldThread - d", 1.0, 7),
+            thread("Server thread", 99.0, 8),
+            thread("ForkJoinPool-1-worker-2", 50.0, 9),
+        ];
+        let w = worlds(&threads);
+        let names: Vec<&str> = w.iter().map(|w| w.world.as_str()).collect();
+        assert_eq!(names, ["arena", "default", "…istant", "ab", "d…"]);
+        let default = w.iter().find(|w| w.world == "default");
+        assert_eq!(
+            default.map(|w| (w.tick_pct, w.map_pct, w.lighting_pct, w.tick_cpu)),
+            Some((40.0, 12.0, 5.0, Some(1)))
+        );
+        assert_eq!(w.first().and_then(|w| w.tick_cpu), Some(4));
     }
 
     #[test]
@@ -1089,6 +1588,7 @@ mod tests {
                 disk_write_kbps: 0.0,
             },
             activities: vec![(Activity::Tick, tick)],
+            worlds: vec![],
             cores: vec![CoreUsage {
                 cpu: 1,
                 allowed: true,
@@ -1109,16 +1609,66 @@ mod tests {
 
     #[test]
     fn diagnoses_lag_sources() {
-        let ok = diagnose(&live(30.0, 20.0, 0.5, 5.0), 4096, Some(600));
+        let mc = Game::Minecraft;
+        let ok = diagnose(&live(30.0, 20.0, 0.5, 5.0), mc, 4096, Some(600));
         assert_eq!(ok.first().map(|f| f.severity), Some(Severity::Ok));
-        let tick = diagnose(&live(97.0, 60.0, 0.5, 2.0), 4096, Some(600));
-        assert!(
-            tick.first()
-                .is_some_and(|f| f.severity == Severity::Critical && f.title.contains("principal"))
-        );
-        let shared = diagnose(&live(50.0, 40.0, 0.5, 45.0), 4096, Some(600));
+        let tick = diagnose(&live(97.0, 60.0, 0.5, 2.0), mc, 4096, Some(600));
+        assert!(tick.first().is_some_and(|f| f.severity == Severity::Critical
+            && f.title.contains("principal")
+            && f.detail.contains("20 TPS")
+            && f.detail.contains("Lithium")));
+        let shared = diagnose(&live(50.0, 40.0, 0.5, 45.0), mc, 4096, Some(600));
         assert!(shared.iter().any(|f| f.title.contains("partagé")));
-        let gc = diagnose(&live(40.0, 40.0, 15.0, 0.0), 4096, Some(600));
+        let gc = diagnose(&live(40.0, 40.0, 15.0, 0.0), mc, 4096, Some(600));
         assert!(gc.iter().any(|f| f.title.contains("miettes")));
+    }
+
+    #[test]
+    fn measures_hytale_storage() {
+        let dir = std::env::temp_dir().join(format!("mcsm-storage-{}", std::process::id()));
+        let world = |w: &str| dir.join("universe").join("worlds").join(w);
+        for (path, size) in [
+            (world("arena").join("chunks.bin"), 3000),
+            (world("default").join("chunks.bin"), 1000),
+            (dir.join("universe").join("players.json"), 50),
+            (dir.join("Assets.zip"), 700),
+            (dir.join("hytale-backups").join("b.zip"), 400),
+            (dir.join("mods").join("m.zip"), 20),
+        ] {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("dossier");
+            }
+            std::fs::write(&path, vec![0_u8; size]).expect("écriture");
+        }
+        let st = storage(&dir, &dir.join("absent"));
+        std::fs::remove_dir_all(&dir).expect("nettoyage");
+        assert_eq!(st.worlds, [("arena".to_owned(), 3000), ("default".to_owned(), 1000)]);
+        assert_eq!(
+            (st.other_bytes, st.runtime_bytes, st.backups_bytes, st.mods_bytes),
+            (50, 700, 400, 20)
+        );
+        assert_eq!(st.total_bytes, 5170);
+    }
+
+    #[test]
+    fn diagnoses_hytale() {
+        let mut l = live(95.0, 50.0, 0.5, 40.0);
+        l.threads = vec![thread("WorldThread - arena", 95.0, 1)];
+        l.worlds = worlds(&l.threads);
+        let found = diagnose(&l, Game::Hytale, 8192, Some(600));
+        let first = found.first();
+        assert!(first.is_some_and(|f| f.severity == Severity::Critical
+            && f.title.contains("Monde « arena » saturé")
+            && f.detail.contains("30 TPS")
+            && f.detail.contains("MaxViewRadius")));
+        assert!(found.iter().any(|f| f.title.contains("partagé")));
+        assert!(
+            found
+                .iter()
+                .all(|f| !f.detail.contains("Lithium") && !f.detail.contains("spark"))
+        );
+        l.activities.push((Activity::Parallel, 200.0));
+        let parallel = diagnose(&l, Game::Hytale, 8192, Some(600));
+        assert!(parallel.iter().any(|f| f.detail.contains("threads virtuels")));
     }
 }

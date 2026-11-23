@@ -49,7 +49,7 @@ MCSM place une icône dans la zone de notification, à côté de l'horloge (prot
 6. **Mods** : Modrinth ne distribue pas de mods Hytale. « Ajouter un fichier… » envoie des `.zip`/`.jar` (CurseForge…) dans `mods/`, y compris depuis un PC distant. Activation/désactivation comme pour Minecraft.
 7. **Mise à jour** : serveur arrêté, « ⬇ Mettre à jour Hytale » retélécharge la dernière version du canal sans écraser les `.json` existants.
 
-Les ressources (CPU par cœur, heap, GC…) fonctionnent comme pour Minecraft ; les threads `WorldThread - <monde>` (un par monde) sont comptés comme boucle de tick.
+Les ressources (CPU par cœur, heap, GC…) fonctionnent comme pour Minecraft, avec en plus une **charge par monde** : Hytale fait tourner une boucle de tick par monde (`WorldThread - <monde>`, cible 30 TPS), MCSM affiche pour chacun son tick, l'éclairage (`ChunkLighting`) et la carte (`WorldMap`). Le diagnostic nomme le monde saturé et donne des conseils Hytale (`MaxViewRadius`, répartition des joueurs entre mondes) au lieu des conseils Minecraft (Lithium, spark, Chunky…). L'occupation disque est détaillée par monde (`universe/worlds/*`).
 
 ## Ressources et diagnostic du lag (onglet « Ressources »)
 
@@ -58,8 +58,9 @@ Toutes les valeurs sont rapportées à **ce qui est alloué au serveur**, pas à
 | Mesure | Détail |
 |---|---|
 | **CPU** | charge par rapport aux cœurs autorisés (`Cpus_allowed_list`) ; `1.3 cœur utilisé sur 2` = 65 % |
-| **Thread principal** | charge du « Server thread », en % d'**un** cœur : 100 % signifie que le serveur ne tient plus 20 TPS |
-| **Répartition par activité** | tick, chunks/workers (`Worker-Main`, C2ME…), GC, JIT, réseau (Netty), E/S, autres |
+| **Tick** | charge de la boucle de jeu, en % d'**un** cœur : 100 % signifie que le serveur ne tient plus 20 TPS (Minecraft, « Server thread ») ou que le monde le plus chargé ne tient plus 30 TPS (Hytale) |
+| **Charge par monde** | Hytale : tick, éclairage et carte de chaque monde, et le cœur utilisé |
+| **Répartition par activité** | tick, chunks/workers (`Worker-Main`, C2ME, `WorldMap`…), GC, JIT, réseau (Netty, `ServerWorkerGroup`), E/S (`Document Writer`…), pool parallèle (`ForkJoinPool`), autres |
 | **Cœurs** | pour chaque cœur : charge totale, part du serveur et part des autres programmes, threads présents ; les cœurs non alloués sont grisés |
 | **Threads** | les 20 plus actifs, avec leur activité, leur charge et le cœur sur lequel ils tournent |
 | **Mémoire** | heap Java utilisé / Xmx alloué, mémoire du processus, % du temps passé en GC |
@@ -67,12 +68,16 @@ Toutes les valeurs sont rapportées à **ce qui est alloué au serveur**, pas à
 
 Courbes sur 6 minutes (un point toutes les 2 s). Sources : `/proc` et les compteurs `hsperfdata` de la JVM, lus passivement sans surcoût. Si les flags d'Aikar désactivent ces compteurs (`-XX:+PerfDisableSharedMem`), MCSM se rabat sur `jcmd GC.heap_info` toutes les 10 s.
 
+**Noms des threads.** Le noyau limite les noms à 15 caractères : Java ≤ 25 les coupe à la fin (`WorldThread - d`), Java récent les abrège au milieu (`WorldTh..efault`, `C2 Comp..hread0`). MCSM reconnaît les deux formes pour classer les threads, et récupère les vrais noms (`WorldThread - default`) par `jcmd <pid> Thread.print`, lancé en arrière-plan uniquement quand de nouveaux threads ont un nom tronqué, au plus une fois par minute (le vidage marque une pause de quelques millisecondes de la JVM). Sans `jcmd`, les mondes s'affichent avec un nom partiel (`…efault`).
+
 **Diagnostic « d'où vient le lag ? »**, calculé en continu :
-- thread principal saturé (lag de tick : entités, fermes, chunks) ;
+- thread principal (Minecraft) ou monde (Hytale) saturé (lag de tick : entités, fermes, chunks) ;
 - tous les cœurs alloués saturés ;
-- **cœur du thread principal partagé avec d'autres programmes** ;
+- **cœur de la boucle de tick partagé avec d'autres programmes** ;
 - ramasse-miettes trop actif ou heap plein ;
-- génération de chunks intense, réseau chargé, écritures disque massives, compilation JIT au démarrage.
+- génération de chunks intense, pool parallèle chargé, réseau chargé, écritures disque massives, compilation JIT au démarrage.
+
+Seuils et conseils dépendent du jeu (Minecraft : 20 TPS, Hytale : 30 TPS).
 
 **Cœurs alloués** (codes Admin) : coche les processeurs du serveur. Ils sont regroupés par cache L3 (CCD), avec les cœurs `P`/`E` (Intel hybride), `3D` (V-Cache) et `HT` (SMT) repérés. Le choix est appliqué **à chaud** (`taskset -a`) et au démarrage (`taskset -c`), puis enregistré dans `mcsm.toml`.
 
@@ -264,7 +269,7 @@ crates/
 - Avec l'icône de notification, la fenêtre est recréée à chaque réouverture : sur Wayland, le gestionnaire de fenêtres peut la placer ailleurs qu'avant.
 - Quand `mcsm headless` tourne, la GUI ne peut pas héberger le socket local : utilise l'un ou l'autre sur un même PC. L'interface peut en revanche se connecter au headless d'un autre PC via l'accès à distance.
 - À distance, l'onglet Claude ne peut pas lire ni modifier directement les fichiers de l'hôte. Il passe uniquement par les outils MCSM.
-- Les mesures reposent sur `/proc` : Linux uniquement. La part du serveur affichée par cœur est une approximation (dernier cœur utilisé par chaque thread). Le TPS exact n'est pas lu : utilise `spark` pour un profilage fin.
+- Les mesures reposent sur `/proc` : Linux uniquement. La part du serveur affichée par cœur est une approximation (dernier cœur utilisé par chaque thread). Le TPS exact n'est pas lu : utilise `spark` pour un profilage fin. Les threads virtuels Java ne sont pas des threads système : ils s'exécutent sur les workers `ForkJoinPool-N-worker`, et leur charge est comptée dans « Pool parallèle », sans détail par tâche.
 - Les modpacks Quilt ne sont pas supportés. Il n'y a pas encore de restauration de sauvegarde en un clic (le zip est à extraire à la main).
 - Hytale : la liste des joueurs connectés n'est pas encore détectée (format de log non documenté), et l'URL du téléchargeur est repérée par heuristique (`user_code=`). Le téléchargeur officiel n'existe qu'en x86_64 et arm64.
 - Les vieux Forge (< 1.17) se lancent via leur jar universel ; selon la version, il peut être nécessaire de choisir Java 8 dans la configuration.
