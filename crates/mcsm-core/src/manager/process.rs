@@ -256,6 +256,9 @@ impl Manager {
             return Err(Error::NotRunning(entry.config.name));
         }
         guard.push(Stream::Mcsm, format!("> {command}"));
+        if command.starts_with("auth login") {
+            guard.login_requested = Some(Instant::now());
+        }
         guard.write_line(command).at(&entry.dir)?;
         drop(guard);
         self.notify();

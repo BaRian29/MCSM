@@ -103,7 +103,12 @@ fn remote_cmd() -> Command {
                         .help("ip[:port] ou nom d'hôte"),
                 )
                 .arg(Arg::new("code").required(true).help("XXXX-XXXX-XXXX-XXXX"))
-                .arg(Arg::new("name").long("name").help("Nom local de l'hôte")),
+                .arg(Arg::new("name").long("name").help("Nom local de l'hôte"))
+                .arg(
+                    Arg::new("fingerprint")
+                        .long("fingerprint")
+                        .help("Empreinte TLS attendue (affichée par `mcsm host status` sur l'hôte) ; sinon elle est demandée"),
+                ),
         )
         .subcommand(Command::new("list").about("Liste les hôtes appairés"))
         .subcommand(
@@ -247,6 +252,7 @@ fn main() -> anyhow::Result<()> {
                 &arg(p, "address"),
                 &arg(p, "code"),
                 p.get_one::<String>("name").map(String::as_str),
+                p.get_one::<String>("fingerprint").map(String::as_str),
             ),
             Some(("forget", p)) => cli::remote_forget(&paths, &arg(p, "name")),
             _ => cli::remote_list(&paths),

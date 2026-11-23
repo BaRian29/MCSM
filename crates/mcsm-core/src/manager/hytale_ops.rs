@@ -40,6 +40,7 @@ impl Manager {
         );
         guard.push(Stream::Mcsm, "> auth login device".into());
         guard.persist_sent = false;
+        guard.login_requested = Some(std::time::Instant::now());
         guard
             .write_line("auth login device")
             .map_err(|e| Error::Io {

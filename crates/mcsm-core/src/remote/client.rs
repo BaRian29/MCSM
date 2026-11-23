@@ -133,6 +133,9 @@ impl ServerCertVerifier for Pinned {
 
 type TlsClient = StreamOwned<ClientConnection, TcpStream>;
 
+/// Taille maximale d'une réponse de l'hôte.
+const MAX_RESPONSE_LINE: u64 = 64 * 1024 * 1024;
+
 /// Connexion authentifiée à un hôte.
 #[derive(Debug)]
 pub struct Client {
@@ -199,9 +202,17 @@ impl Client {
     }
 
     fn read(&mut self) -> Result<String> {
+        use std::io::Read as _;
         let mut line = String::new();
-        match self.stream.read_line(&mut line) {
-            Ok(n) if n > 0 => Ok(line),
+        // Un hôte malveillant ne doit pas pouvoir épuiser la mémoire du client.
+        match self
+            .stream
+            .by_ref()
+            .take(MAX_RESPONSE_LINE)
+            .read_line(&mut line)
+        {
+            Ok(n) if n > 0 && line.ends_with('\n') => Ok(line),
+            Ok(n) if n > 0 => Err(Error::Remote("réponse de l'hôte trop longue".into())),
             Ok(_) => Err(Error::Remote("connexion fermée par l'hôte".into())),
             Err(e) => Err(Error::Remote(format!("connexion interrompue : {e}"))),
         }

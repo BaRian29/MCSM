@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 
 use crate::error::{Error, IoContext, Result};
-use crate::http::{self, Checksum};
+use crate::http;
 use crate::install::{self, CreateSpec, FlavorRequest};
 use crate::java::JavaInstall;
 use crate::model::ServerConfig;
@@ -150,19 +150,20 @@ pub fn import(
         let dest = safe_join(&dir, &file.path)?;
         let url = file
             .downloads
-            .first()
-            .ok_or_else(|| Error::Invalid(format!("{} : aucune URL", file.path)))?;
+            .iter()
+            .find(|u| modrinth::allowed_download(u))
+            .ok_or_else(|| {
+                Error::Invalid(format!(
+                    "{} : aucune URL autorisée (https vers cdn.modrinth.com, github.com, raw.githubusercontent.com ou gitlab.com)",
+                    file.path
+                ))
+            })?;
         step(&format!(
             "Mod {}/{total} : {}",
             i.saturating_add(1),
             file.path
         ));
-        http::download(
-            url,
-            &dest,
-            Some(&Checksum::Sha1(file.hashes.sha1.clone())),
-            &|_, _| {},
-        )
+        http::download(url, &dest, Some(&file.hashes.best()), &|_, _| {})
     })?;
     step("Application des overrides");
     extract_overrides(&mut archive, &dir)?;
@@ -212,12 +213,7 @@ pub fn download_from_modrinth(
         .ok_or_else(|| Error::NoVersion(format!("{} : aucun fichier", version.name)))?;
     let dest = safe_join(cache, &file.filename)?;
     step(&format!("Téléchargement du modpack {}", file.filename));
-    http::download(
-        &file.url,
-        &dest,
-        Some(&Checksum::Sha1(file.hashes.sha1.clone())),
-        &|_, _| {},
-    )?;
+    http::download(&file.url, &dest, Some(&file.hashes.best()), &|_, _| {})?;
     Ok(dest)
 }
 

@@ -8,6 +8,9 @@ ExecStart=/usr/bin/mcsm headless
 KillMode=control-group
 KillSignal=SIGINT
 TimeoutStopSec=90
+# Durcissement : aucun gain de privilèges (setuid…), fichiers créés privés par défaut.
+NoNewPrivileges=yes
+UMask=0077
 
 [Install]
 WantedBy=default.target

@@ -493,9 +493,10 @@ impl Identity {
     }
 }
 
+/// Écrit un fichier privé (0600) dès sa création : pas d'instant où il serait lisible par
+/// d'autres comptes.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    std::fs::write(path, bytes).at(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).at(path)
+    crate::fsutil::write_atomic(path, bytes, 0o600)
 }
 
 #[cfg(test)]

@@ -63,6 +63,37 @@ pub struct VersionFile {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Hashes {
     pub sha1: String,
+    #[serde(default)]
+    pub sha512: Option<String>,
+}
+
+impl Hashes {
+    /// Empreinte la plus forte disponible (SHA-512 si fournie).
+    #[must_use]
+    pub fn best(&self) -> Checksum {
+        self.sha512
+            .clone()
+            .map_or_else(|| Checksum::Sha1(self.sha1.clone()), Checksum::Sha512)
+    }
+}
+
+/// Domaines autorisés pour les fichiers d'un modpack (liste de la spécification Modrinth).
+const PACK_HOSTS: [&str; 4] = [
+    "cdn.modrinth.com",
+    "github.com",
+    "raw.githubusercontent.com",
+    "gitlab.com",
+];
+
+/// URL de téléchargement acceptable : `https://` vers un domaine autorisé.
+///
+/// Un modpack (fichier envoyé, ou projet tiers) ne doit pas pouvoir faire télécharger
+/// l'hôte depuis n'importe où, par exemple une adresse de son réseau local.
+#[must_use]
+pub fn allowed_download(url: &str) -> bool {
+    url.strip_prefix("https://")
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .is_some_and(|host| PACK_HOSTS.contains(&host.to_ascii_lowercase().as_str()))
 }
 
 /// Dépendance d'une version.
@@ -211,12 +242,7 @@ impl Installer<'_> {
         let dest = self.dir.join(&file.filename);
         if !dest.exists() {
             (self.step)(&format!("Téléchargement de {}", file.filename));
-            http::download(
-                &file.url,
-                &dest,
-                Some(&Checksum::Sha1(file.hashes.sha1.clone())),
-                &|_, _| {},
-            )?;
+            http::download(&file.url, &dest, Some(&file.hashes.best()), &|_, _| {})?;
             self.installed.push(file.filename.clone());
         }
         version
@@ -228,5 +254,26 @@ impl Installer<'_> {
                 (Some(pid), None) if !self.seen.contains(pid) => self.install(pid, None),
                 _ => Ok(()),
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modpack_downloads_are_restricted() {
+        assert!(allowed_download("https://cdn.modrinth.com/data/x/y.jar"));
+        assert!(allowed_download(
+            "https://github.com/a/b/releases/download/x.jar"
+        ));
+        assert!(!allowed_download("http://cdn.modrinth.com/data/x.jar"));
+        assert!(!allowed_download("https://192.168.1.1/admin"));
+        assert!(!allowed_download(
+            "https://cdn.modrinth.com.evil.example/x.jar"
+        ));
+        assert!(!allowed_download(
+            "https://cdn.modrinth.com@evil.example/x.jar"
+        ));
     }
 }

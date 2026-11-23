@@ -53,12 +53,25 @@ pub struct HytaleSpec {
 // ------------------------------------------------------------------ analyse de texte
 
 /// URL d'autorisation « device » (contenant `user_code=`) présente dans une ligne.
+///
+/// Seules les adresses `https://` d'un domaine `hytale.com` sont retenues : un joueur qui
+/// colle un lien dans le chat (repris dans les logs) ne doit pas pouvoir l'afficher comme
+/// lien d'autorisation officiel.
 #[must_use]
 pub fn device_url(line: &str) -> Option<&str> {
     line.split_whitespace()
-        .filter(|t| t.starts_with("https://") && t.contains("user_code="))
         .map(|t| t.trim_end_matches(['.', ',', ')', ']', '"', '\'']))
-        .next()
+        .find(|t| t.contains("user_code=") && is_hytale_https(t))
+}
+
+/// `https://` vers `hytale.com` ou l'un de ses sous-domaines (sans identifiants ni port).
+fn is_hytale_https(url: &str) -> bool {
+    url.strip_prefix("https://")
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .is_some_and(|host| {
+            let host = host.to_ascii_lowercase();
+            !host.contains(['@', ':']) && (host == "hytale.com" || host.ends_with(".hytale.com"))
+        })
 }
 
 /// Code « device » contenu dans une URL d'autorisation (`…?user_code=ABCD-1234`).
@@ -332,6 +345,8 @@ pub fn ensure_downloader(cache_dir: &Path, step: &dyn Fn(&str)) -> Result<PathBu
         return Ok(binary);
     }
     std::fs::create_dir_all(&dir).at(&dir)?;
+    // Les jetons OAuth du téléchargeur sont rangés ici : dossier privé.
+    restrict_dir(&dir)?;
     step("Téléchargement de hytale-downloader");
     let archive_path = dir.join("hytale-downloader.zip");
     http::download(DOWNLOADER_URL, &archive_path, None, &|_, _| {})?;
@@ -356,6 +371,17 @@ pub fn ensure_downloader(cache_dir: &Path, step: &dyn Fn(&str)) -> Result<PathBu
     make_executable(&binary)?;
     let _ = std::fs::remove_file(&archive_path);
     Ok(binary)
+}
+
+#[cfg(unix)]
+fn restrict_dir(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).at(path)
+}
+
+#[cfg(not(unix))]
+fn restrict_dir(_path: &Path) -> Result<()> {
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -387,6 +413,7 @@ fn run_downloader(binary: &Path, patchline: Patchline, step: &dyn Fn(&str)) -> R
     let dir = binary
         .parent()
         .ok_or_else(|| Error::Invalid("dossier du téléchargeur introuvable".into()))?;
+    restrict_dir(dir)?;
     let mut child = Command::new(binary)
         .arg("-patchline")
         .arg(patchline.as_arg())
@@ -670,6 +697,14 @@ mod tests {
             device_url("Or visit: https://accounts.hytale.com/device?user_code=ABCD-1234"),
             Some("https://accounts.hytale.com/device?user_code=ABCD-1234")
         );
+        for fake in [
+            "https://evil.example/device?user_code=X",
+            "https://accounts.hytale.com@evil.example/?user_code=X",
+            "https://hytale.com.evil.example/?user_code=X",
+            "http://accounts.hytale.com/device?user_code=X",
+        ] {
+            assert_eq!(device_url(fake), None, "{fake}");
+        }
         assert_eq!(
             device_url("Visit: https://accounts.hytale.com/device"),
             None

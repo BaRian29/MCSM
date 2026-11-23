@@ -18,6 +18,8 @@ pub struct RemoteForms {
     code: String,
     probe: Remote<(String, String)>,
     probed_for: String,
+    /// L'utilisateur a confirmé avoir comparé l'empreinte (obligatoire avant l'envoi du code).
+    fp_checked: bool,
     pairing: Remote<Profile>,
     new_label: String,
     new_role: Role,
@@ -404,6 +406,7 @@ fn add_host_form(forms: &mut RemoteForms, ui: &mut egui::Ui) {
         {
             let address = forms.address.trim().to_owned();
             forms.probed_for.clone_from(&address);
+            forms.fp_checked = false;
             forms.probe = Remote::load(ui.ctx(), move || {
                 Client::probe(&address).map_err(|e| e.to_string())
             });
@@ -427,9 +430,14 @@ fn add_host_form(forms: &mut RemoteForms, ui: &mut egui::Ui) {
                     ui.label(format!("Hôte « {host} » — empreinte :"));
                     ui.label(RichText::new(&fp).monospace().color(theme::WARN));
                     ui.label(
-                        RichText::new("Vérifie qu'elle est identique à celle affichée dans Paramètres sur l'hôte.")
+                        RichText::new("Vérifie qu'elle est identique à celle affichée dans Paramètres sur l'hôte : \
+si elle diffère, quelqu'un s'intercale peut-être entre les deux PC.")
                             .small()
                             .color(theme::MUTED),
+                    );
+                    ui.checkbox(
+                        &mut forms.fp_checked,
+                        "J'ai comparé : l'empreinte est identique à celle de l'hôte",
                     );
                 });
             ui.horizontal(|ui| {
@@ -446,8 +454,9 @@ fn add_host_form(forms: &mut RemoteForms, ui: &mut egui::Ui) {
                         .font(egui::TextStyle::Monospace)
                         .desired_width(200.0),
                 );
-                let ready =
-                    remote::normalize_code(&forms.code).len() == 16 && !forms.pairing.is_loading();
+                let ready = forms.fp_checked
+                    && remote::normalize_code(&forms.code).len() == 16
+                    && !forms.pairing.is_loading();
                 if ui
                     .add_enabled(ready, theme::primary("2. Appairer"))
                     .clicked()

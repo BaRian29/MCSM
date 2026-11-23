@@ -17,7 +17,7 @@ pub struct Paths {
     pub backups_dir: PathBuf,
     /// `~/.cache/mcsm`
     pub cache_dir: PathBuf,
-    /// `$XDG_RUNTIME_DIR/mcsm.sock`
+    /// `$XDG_RUNTIME_DIR/mcsm.sock` (à défaut `~/.cache/mcsm/mcsm.sock`)
     pub socket: PathBuf,
 }
 
@@ -34,8 +34,10 @@ impl Paths {
         let config = dirs::config_dir().ok_or_else(missing)?.join("mcsm");
         let data = dirs::data_dir().ok_or_else(missing)?.join("mcsm");
         let cache = dirs::cache_dir().ok_or_else(missing)?.join("mcsm");
+        // Jamais dans /tmp (partagé entre utilisateurs) : sans $XDG_RUNTIME_DIR, le socket va
+        // dans le cache privé (0700), sinon un autre compte pourrait piloter MCSM.
         let socket = dirs::runtime_dir()
-            .unwrap_or_else(std::env::temp_dir)
+            .unwrap_or_else(|| cache.clone())
             .join("mcsm.sock");
         Ok(Self {
             servers_dir: data.join("servers"),
@@ -65,6 +67,7 @@ impl Paths {
     /// # Errors
     /// Retourne une erreur d'E/S si la création échoue.
     pub fn ensure(&self) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
         [
             &self.config_dir,
             &self.data_dir,
@@ -73,7 +76,14 @@ impl Paths {
             &self.cache_dir,
         ]
         .into_iter()
-        .try_for_each(|dir| std::fs::create_dir_all(dir).at(dir))
+        .try_for_each(|dir| std::fs::create_dir_all(dir).at(dir))?;
+        // Privés : codes d'accès (config), identifiants Hytale et mondes (data), jetons du
+        // téléchargeur Hytale et socket de secours (cache).
+        [&self.config_dir, &self.data_dir, &self.cache_dir]
+            .into_iter()
+            .try_for_each(|dir| {
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).at(dir)
+            })
     }
 
     /// Fichier de configuration globale.

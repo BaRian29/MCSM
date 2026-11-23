@@ -20,15 +20,31 @@ fn failures() -> &'static Mutex<HashMap<IpAddr, (u32, Instant)>> {
     FAILURES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Clé de blocage : l'adresse IPv4, ou le préfixe /64 en IPv6 (un attaquant dispose en
+/// général de tout un /64 et pourrait sinon changer d'adresse à chaque essai).
+fn failure_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(v6) => {
+            let mut segments = v6.segments();
+            segments.iter_mut().skip(4).for_each(|s| *s = 0);
+            IpAddr::V6(segments.into())
+        }
+    }
+}
+
 fn locked_out(ip: IpAddr) -> bool {
     let mut map = failures().lock().unwrap_or_else(PoisonError::into_inner);
     map.retain(|_, (_, since)| since.elapsed() < FAILURE_WINDOW);
-    map.get(&ip).is_some_and(|(n, _)| *n >= MAX_FAILURES)
+    map.get(&failure_key(ip))
+        .is_some_and(|(n, _)| *n >= MAX_FAILURES)
 }
 
 fn record_failure(ip: IpAddr) {
     let mut map = failures().lock().unwrap_or_else(PoisonError::into_inner);
-    let entry = map.entry(ip).or_insert_with(|| (0, Instant::now()));
+    let entry = map
+        .entry(failure_key(ip))
+        .or_insert_with(|| (0, Instant::now()));
     entry.0 = entry.0.saturating_add(1);
     drop(map);
 }
@@ -61,6 +77,63 @@ fn refused_remotely(m: &Manager, settings: &HostSettings, req: &Request) -> Opti
             Some("à distance, java_path doit être une JVM détectée sur l'hôte (voir list_java)")
         }
         _ => None,
+    }
+}
+
+/// Masque utilisé à la place des secrets.
+const MASK: &str = "••••••";
+
+/// Clé de configuration sensible (mot de passe RCON, secret, jeton de bot…) ?
+fn is_secret_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    [
+        "password", "secret", "token", "apikey", "api_key", "api-key",
+    ]
+    .iter()
+    .any(|w| k.contains(w))
+}
+
+/// Masque la valeur des lignes `clé = valeur` / `clé: valeur` dont la clé est sensible.
+fn redact_text(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let sep = line.find(['=', ':']);
+            match sep.and_then(|i| line.get(..i).map(|k| (i, k))) {
+                Some((i, key)) if is_secret_key(key) => {
+                    let (head, _) = line.split_at(i.saturating_add(1));
+                    format!("{head} {MASK}")
+                }
+                _ => line.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Rôles Lecture et Opérateur : les mots de passe et jetons des fichiers de configuration
+/// (`rcon.password`, `Password` Hytale, jetons de bots Discord dans les configs de mods…)
+/// sont masqués, sinon un simple code Lecture donnerait par exemple l'accès RCON.
+fn redact_secrets(req: &Request, response: &mut Value) {
+    let Some(data) = response.get_mut("data") else {
+        return;
+    };
+    match req {
+        Request::GetProperties { .. } => {
+            if let Some(map) = data.as_object_mut() {
+                map.iter_mut()
+                    .filter(|(k, v)| is_secret_key(k) && v.as_str().is_some_and(|s| !s.is_empty()))
+                    .for_each(|(_, v)| *v = json!(MASK));
+            }
+        }
+        Request::ReadFile { .. } => {
+            if let Some(content) = data.get_mut("content") {
+                let redacted = content.as_str().map(redact_text);
+                if let Some(text) = redacted {
+                    *content = json!(text);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -189,7 +262,13 @@ fn session(
                 )
             }),
             Ok(req) => refused_remotely(&m, &current, &req).map_or_else(
-                || control::respond_value(&m, &line),
+                || {
+                    let mut response = control::respond_value(&m, &line);
+                    if grant.role != Role::Admin {
+                        redact_secrets(&req, &mut response);
+                    }
+                    response
+                },
                 |why| json!({"ok": false, "error": why}),
             ),
             Err(_) => control::respond_value(&m, &line),
@@ -276,4 +355,32 @@ pub fn serve(manager: &Arc<Manager>) -> Result<Listener> {
         fingerprint: identity.fingerprint(),
         stop,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipv6_lockout_uses_prefix() {
+        let a: IpAddr = "2001:db8:1:2:aaaa::1".parse().expect("ip");
+        let b: IpAddr = "2001:db8:1:2:bbbb::9".parse().expect("ip");
+        assert_eq!(failure_key(a), failure_key(b));
+        let v4: IpAddr = "192.168.1.5".parse().expect("ip");
+        assert_eq!(failure_key(v4), v4);
+    }
+
+    #[test]
+    fn masks_secrets_for_limited_roles() {
+        let text = "motd=Salut\nrcon.password=hunter2\n  \"Password\": \"abc\",\ntoken: xoxb-123\nmax-players=20";
+        let out = redact_text(text);
+        assert!(!out.contains("hunter2") && !out.contains("abc") && !out.contains("xoxb"));
+        assert!(out.contains("motd=Salut") && out.contains("max-players=20"));
+        let mut resp =
+            json!({"ok": true, "data": {"rcon.password": "x", "motd": "m", "Password": ""}});
+        redact_secrets(&Request::GetProperties { server: "a".into() }, &mut resp);
+        assert_eq!(resp["data"]["rcon.password"], MASK);
+        assert_eq!(resp["data"]["motd"], "m");
+        assert_eq!(resp["data"]["Password"], "");
+    }
 }

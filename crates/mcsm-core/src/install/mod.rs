@@ -44,7 +44,34 @@ pub enum FlavorRequest {
     },
 }
 
+/// Vérifie une version saisie (Minecraft, chargeur) : elle finit dans des URL et des noms
+/// de fichiers, donc seuls `[A-Za-z0-9._+-]` sont acceptés.
+///
+/// # Errors
+/// Version vide, trop longue ou contenant d'autres caractères.
+pub fn check_version(v: &str) -> Result<()> {
+    let ok = !v.is_empty()
+        && v.len() <= 64
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'));
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Invalid(format!("version invalide : {v:?}")))
+    }
+}
+
 impl FlavorRequest {
+    /// Version de chargeur demandée, le cas échéant.
+    #[must_use]
+    pub fn loader(&self) -> Option<&str> {
+        match self {
+            Self::Fabric { loader } => loader.as_deref(),
+            Self::Forge { version } | Self::NeoForge { version } => version.as_deref(),
+            Self::Vanilla | Self::Paper | Self::Hytale { .. } => None,
+        }
+    }
+
     /// Famille correspondante.
     #[must_use]
     pub const fn kind(&self) -> FlavorKind {
@@ -162,6 +189,7 @@ pub fn game_versions(kind: FlavorKind, include_snapshots: bool) -> Result<Vec<St
 /// # Errors
 /// Erreur réseau.
 pub fn loader_versions(kind: FlavorKind, mc: &str) -> Result<Vec<String>> {
+    check_version(mc)?;
     match kind {
         FlavorKind::Fabric => fabric::loader_versions(mc),
         FlavorKind::Forge => forge::loader_versions(forge::Kind::Forge, mc),
@@ -198,6 +226,9 @@ pub fn create(
     if name.is_empty() {
         return Err(Error::Invalid("le nom du serveur est vide".into()));
     }
+    if let Some(loader) = spec.flavor.loader() {
+        check_version(loader)?;
+    }
     if let FlavorRequest::Hytale { patchline } = spec.flavor {
         let dir = unique_dir(servers_dir, &slugify(name));
         let hspec = HytaleSpec {
@@ -212,6 +243,7 @@ pub fn create(
                 let _ = std::fs::remove_dir_all(&dir);
             });
     }
+    check_version(&spec.mc_version)?;
     let memory = spec
         .memory_mb
         .map_or_else(

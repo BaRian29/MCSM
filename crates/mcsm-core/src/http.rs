@@ -21,6 +21,49 @@ const USER_AGENT: &str = concat!(
 pub enum Checksum {
     Sha1(String),
     Sha256(String),
+    Sha512(String),
+}
+
+/// Calcul de l'empreinte attendue, au fil du téléchargement.
+enum Hasher {
+    None,
+    Sha1(sha1::Sha1),
+    Sha256(sha2::Sha256),
+    Sha512(sha2::Sha512),
+}
+
+impl Hasher {
+    fn new(checksum: Option<&Checksum>) -> Self {
+        match checksum {
+            None => Self::None,
+            Some(Checksum::Sha1(_)) => Self::Sha1(sha1::Sha1::new()),
+            Some(Checksum::Sha256(_)) => Self::Sha256(sha2::Sha256::new()),
+            Some(Checksum::Sha512(_)) => Self::Sha512(sha2::Sha512::new()),
+        }
+    }
+
+    fn update(&mut self, chunk: &[u8]) {
+        match self {
+            Self::None => {}
+            Self::Sha1(h) => h.update(chunk),
+            Self::Sha256(h) => h.update(chunk),
+            Self::Sha512(h) => h.update(chunk),
+        }
+    }
+
+    fn matches(self, checksum: Option<&Checksum>) -> bool {
+        let actual = match self {
+            Self::None => return true,
+            Self::Sha1(h) => to_hex(&h.finalize()),
+            Self::Sha256(h) => to_hex(&h.finalize()),
+            Self::Sha512(h) => to_hex(&h.finalize()),
+        };
+        checksum.is_some_and(|c| match c {
+            Checksum::Sha1(hex) | Checksum::Sha256(hex) | Checksum::Sha512(hex) => {
+                actual.eq_ignore_ascii_case(hex)
+            }
+        })
+    }
 }
 
 fn agent() -> &'static ureq::Agent {
@@ -28,6 +71,8 @@ fn agent() -> &'static ureq::Agent {
     AGENT.get_or_init(|| {
         ureq::Agent::config_builder()
             .user_agent(USER_AGENT)
+            // Jamais de HTTP en clair, y compris après une redirection.
+            .https_only(true)
             .timeout_connect(Some(Duration::from_secs(15)))
             .tls_config(
                 ureq::tls::TlsConfig::builder()
@@ -94,8 +139,7 @@ pub fn download(
     let mut reader = response.body_mut().as_reader();
     let part = dest.with_extension("part");
     let mut file = std::fs::File::create(&part).at(&part)?;
-    let mut sha1 = sha1::Sha1::new();
-    let mut sha256 = sha2::Sha256::new();
+    let mut hasher = Hasher::new(checksum);
     let mut buf = vec![0_u8; 64 * 1024];
     let mut received: u64 = 0;
     loop {
@@ -105,19 +149,13 @@ pub fn download(
             break;
         }
         file.write_all(chunk).at(&part)?;
-        sha1.update(chunk);
-        sha256.update(chunk);
+        hasher.update(chunk);
         received = received.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
         progress(received, total);
     }
     file.flush().at(&part)?;
     drop(file);
-    let ok = match checksum {
-        None => true,
-        Some(Checksum::Sha1(hex)) => to_hex(&sha1.finalize()).eq_ignore_ascii_case(hex),
-        Some(Checksum::Sha256(hex)) => to_hex(&sha256.finalize()).eq_ignore_ascii_case(hex),
-    };
-    if !ok {
+    if !hasher.matches(checksum) {
         let _ = std::fs::remove_file(&part);
         return Err(Error::Checksum(url.to_owned()));
     }

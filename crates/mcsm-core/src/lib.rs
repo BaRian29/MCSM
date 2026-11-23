@@ -13,6 +13,7 @@ pub mod http;
 pub mod hytale;
 pub mod install;
 pub mod java;
+pub mod jvmargs;
 pub mod logparse;
 pub mod manager;
 pub mod metrics;

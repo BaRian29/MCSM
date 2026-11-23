@@ -238,6 +238,8 @@ impl Request {
                 | Self::WriteFile { .. }
                 | Self::EditFile { .. }
                 | Self::DeleteFile { .. }
+                // Un .jar déposé dans mods/ est du code exécuté par le serveur.
+                | Self::AddContentFile { .. }
         )
     }
 
@@ -388,6 +390,15 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             auto_restart,
         } => {
             let current = m.detail(&server)?.config;
+            if let Some(args) = &jvm_args {
+                let refused = crate::jvmargs::rejected(args, &current.jvm_args);
+                if !refused.is_empty() {
+                    return Err(Error::Invalid(format!(
+                        "arguments JVM refusés par sécurité (ils peuvent exécuter du code sur l'hôte) : {} — ils ne peuvent être ajoutés que depuis l'interface de l'hôte",
+                        refused.join(" ")
+                    )));
+                }
+            }
             let memory = Memory::new(
                 min_memory_mb.unwrap_or_else(|| current.memory.min_mb()),
                 max_memory_mb.unwrap_or_else(|| current.memory.max_mb()),

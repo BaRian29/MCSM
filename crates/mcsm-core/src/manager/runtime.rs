@@ -5,7 +5,10 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// Délai pendant lequel une URL d'autorisation est attendue après `auth login device`.
+const LOGIN_WINDOW: Duration = Duration::from_secs(120);
 
 use super::{LOG_CAPACITY, MAX_AUTO_RESTARTS, lock};
 use crate::hytale;
@@ -31,6 +34,10 @@ pub(super) struct Runtime {
     pub(super) auth_status: hytale::AuthStatus,
     /// `auth persistence Encrypted` déjà envoyé pour ce démarrage.
     pub(super) persist_sent: bool,
+    /// Hytale : instant de la dernière demande `auth login device`. Une URL d'autorisation
+    /// n'est retenue que peu après une demande (sinon un joueur pourrait en coller une dans
+    /// le chat pour faire approuver son propre code).
+    pub(super) login_requested: Option<Instant>,
     /// Hytale : fichier d'identifiants chiffrés du serveur démarré.
     pub(super) auth_file: Option<PathBuf>,
 }
@@ -51,6 +58,7 @@ impl Default for Runtime {
             auth_url: None,
             auth_status: hytale::AuthStatus::Unknown,
             persist_sent: false,
+            login_requested: None,
             auth_file: None,
         }
     }
@@ -78,6 +86,17 @@ impl Runtime {
         };
         self.auth_status = match signal {
             AuthSignal::DeviceUrl(url) => {
+                let expected = self
+                    .login_requested
+                    .take()
+                    .is_some_and(|t| t.elapsed() < LOGIN_WINDOW);
+                if !expected {
+                    self.push(
+                        Stream::Mcsm,
+                        "⚠ Lien d'autorisation ignoré : aucune connexion n'a été demandée".into(),
+                    );
+                    return;
+                }
                 self.auth_url = Some(url.to_owned());
                 self.persist_sent = false;
                 AuthStatus::Pending

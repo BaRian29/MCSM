@@ -80,9 +80,25 @@ pub fn is_protected(rel: &Path) -> bool {
             .is_some_and(|c| c.as_os_str() == "libraries")
 }
 
+/// Fichiers d'identifiants (Hytale) : ni lus, ni modifiés, ni supprimés par les outils,
+/// quel que soit le rôle — ils permettraient d'usurper le compte lié au serveur.
+const SECRET_FILES: [&str; 2] = ["auth.enc", "auth.key"];
+
+/// Fichier d'identifiants inaccessible ?
+#[must_use]
+pub fn is_secret(rel: &Path) -> bool {
+    rel.file_name()
+        .is_some_and(|n| SECRET_FILES.iter().any(|s| n == *s))
+}
+
 /// Résout `rel` dans `root` en refusant toute sortie, y compris par lien symbolique.
 fn resolve(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf)> {
     let rel_path = check_relative(rel)?;
+    if is_secret(&rel_path) {
+        return Err(Error::Invalid(format!(
+            "{rel} contient des identifiants : accès refusé"
+        )));
+    }
     let root = root.canonicalize().at(root)?;
     let full = root.join(&rel_path);
     // Ancêtre existant le plus profond, canonicalisé, doit rester dans la racine.
@@ -92,7 +108,9 @@ fn resolve(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf)> {
         .unwrap_or(root.as_path())
         .canonicalize()
         .at(&full)?;
-    if existing.starts_with(&root) {
+    // Un lien symbolique en bout de chemin (même cassé) pourrait faire écrire ailleurs.
+    let leaf_is_link = std::fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_symlink());
+    if existing.starts_with(&root) && !leaf_is_link {
         Ok((full, rel_path))
     } else {
         Err(Error::UnsafePath(rel.to_owned()))

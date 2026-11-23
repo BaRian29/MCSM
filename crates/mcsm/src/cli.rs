@@ -59,12 +59,12 @@ pub fn list(target: &Target) -> anyhow::Result<()> {
     for s in servers {
         println!(
             "{:<24} {:<10} {:<9} {:<8} {:>2} joueur(s)  {}",
-            s.id.0,
+            terminal_safe(&s.id.0),
             s.state.label(),
             s.flavor.label(),
-            s.mc_version,
+            terminal_safe(&s.mc_version),
             s.players.len(),
-            s.dir.display()
+            terminal_safe(&s.dir.display().to_string())
         );
     }
     Ok(())
@@ -102,7 +102,7 @@ pub fn logs(target: &Target, server: &str, follow: bool) -> anyhow::Result<()> {
         })?;
         let lines: Vec<LogLine> = serde_json::from_value(value)?;
         for line in &lines {
-            println!("{}", line.text);
+            println!("{}", terminal_safe(&line.text));
         }
         since = lines.last().map_or(since, |l| l.seq);
         if !follow {
@@ -121,11 +121,26 @@ pub fn remote_pair(
     address: &str,
     code: &str,
     name: Option<&str>,
+    fingerprint: Option<&str>,
 ) -> anyhow::Result<()> {
     let (host, fp) = remote::Client::probe(address)?;
-    println!(
-        "Hôte « {host} » — empreinte TLS :\n  {fp}\nVérifie qu'elle correspond à celle affichée sur l'hôte (`mcsm host status`)."
-    );
+    if let Some(expected) = fingerprint {
+        // Empreinte fournie : elle doit correspondre exactement.
+        if normalize_fingerprint(expected) != normalize_fingerprint(&fp) {
+            anyhow::bail!(
+                "empreinte différente de celle attendue — possible usurpation (reçue : {fp})"
+            );
+        }
+    } else {
+        // Sinon, l'utilisateur la compare avant que le moindre secret ne parte.
+        println!(
+            "Hôte « {} » — empreinte TLS :\n  {fp}\nCompare-la avec celle affichée sur l'hôte (`mcsm host status`).",
+            terminal_safe(&host)
+        );
+        if !confirm("Elle est identique ? Tape « oui » pour appairer : ")? {
+            anyhow::bail!("appairage annulé (empreinte non confirmée)");
+        }
+    }
     let profile = remote::Client::pair(name.unwrap_or_default(), address, code, Some(&fp))?;
     let mut profiles = Profiles::load(paths)?;
     let saved = profile.name.clone();
@@ -313,4 +328,59 @@ pub fn host_status(paths: &Paths) -> anyhow::Result<()> {
     );
     println!("Empreinte    : {}", identity.fingerprint());
     Ok(())
+}
+
+/// Remplace les caractères de contrôle (séquences d'échappement du terminal) venant de
+/// l'hôte ou des joueurs, qui pourraient sinon manipuler l'affichage du terminal.
+#[must_use]
+pub fn terminal_safe(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() && c != '\t' {
+                '�'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Empreinte comparable : hexadécimal majuscule sans séparateurs.
+fn normalize_fingerprint(fp: &str) -> String {
+    fp.chars()
+        .filter(char::is_ascii_hexdigit)
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// Demande une confirmation sur le terminal (refus si l'entrée n'est pas interactive).
+fn confirm(question: &str) -> anyhow::Result<bool> {
+    use std::io::{IsTerminal as _, Write as _};
+    if !std::io::stdin().is_terminal() {
+        anyhow::bail!(
+            "terminal non interactif : passe l'empreinte vérifiée avec --fingerprint \"XXXX XXXX …\""
+        );
+    }
+    print!("{question}");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_lowercase().as_str(),
+        "oui" | "o" | "yes" | "y"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_terminal_output() {
+        assert_eq!(terminal_safe("a\u{1b}[2Jb\tc"), "a�[2Jb\tc");
+        assert_eq!(
+            normalize_fingerprint("c39d 6010-11eb"),
+            normalize_fingerprint("C39D601011EB")
+        );
+    }
 }
