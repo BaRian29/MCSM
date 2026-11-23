@@ -368,7 +368,15 @@ explique-lui quoi changer, ou qu'il peut l'autoriser dans Paramètres → Config
 ///
 /// # Errors
 /// Impossible de lancer `claude`.
-pub fn register_mcp(binary: &Path, exe: &Path, remote: Option<&str>) -> std::io::Result<String> {
+/// Enregistre `mcsm mcp` dans Claude Code (portée utilisateur). `safe` : version protégée
+/// (secrets masqués, ni configuration, ni code, ni console, ni arrêt), pour l'usage courant —
+/// une consigne glissée dans le chat d'un joueur n'y obtient rien de dangereux.
+pub fn register_mcp(
+    binary: &Path,
+    exe: &Path,
+    remote: Option<&str>,
+    safe: bool,
+) -> std::io::Result<String> {
     // `mcsm` pour ce PC, `mcsm-<hôte>` pour un hôte distant.
     let name = remote.map_or_else(|| "mcsm".to_owned(), |r| format!("mcsm-{r}"));
     let _ = Command::new(binary)
@@ -378,6 +386,9 @@ pub fn register_mcp(binary: &Path, exe: &Path, remote: Option<&str>) -> std::io:
     cmd.args(["mcp", "add", "--scope", "user", &name, "--"])
         .arg(exe)
         .arg("mcp");
+    if safe {
+        cmd.args(crate::mcp::Locks::SAFE.args());
+    }
     if let Some(r) = remote {
         cmd.args(["--remote", r]);
     }
@@ -499,5 +510,21 @@ mod tests {
             config.contains(&"mcp__mcsm__send_command")
                 && config.contains(&"mcp__mcsm__write_file")
         );
+    }
+
+    #[test]
+    fn tab_lists_match_mcp_locks() {
+        let prefixed = |tools: &[&str]| -> Vec<String> {
+            let mut v: Vec<String> = tools.iter().map(|t| format!("mcp__mcsm__{t}")).collect();
+            v.sort();
+            v
+        };
+        let sorted = |tools: &[&str]| -> Vec<String> {
+            let mut v: Vec<String> = tools.iter().map(|t| (*t).to_owned()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(&DENIED_CONFIG), prefixed(&crate::mcp::CONFIG_TOOLS));
+        assert_eq!(sorted(&DENIED_CONSOLE), prefixed(&crate::mcp::CONSOLE_TOOLS));
     }
 }

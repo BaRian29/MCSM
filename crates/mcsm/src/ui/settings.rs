@@ -9,6 +9,8 @@ use crate::claude;
 #[derive(Default)]
 pub struct SettingsPage {
     register: Remote<String>,
+    /// Enregistrer la version complète (sans protections) plutôt que la version protégée.
+    register_full: bool,
     pub remote: super::remote_ui::RemoteForms,
 }
 
@@ -42,6 +44,55 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
 }
 
+/// Enregistrement de `mcsm mcp` dans Claude Code (version protégée par défaut).
+fn register_row(app: &mut App, ui: &mut egui::Ui) {
+    ui.checkbox(
+        &mut app.settings.register_full,
+        "Version complète (sans protections) : configuration, mods, console, secrets visibles",
+    )
+    .on_hover_text(
+        "Par défaut, MCSM s'enregistre en version protégée : une consigne glissée dans le chat d'un \
+         joueur (lue dans les journaux) ne peut rien y changer d'important. La version complète convient \
+         à une session où tu valides chaque action, pas à une session sans permissions.",
+    );
+    let flags = if app.settings.register_full {
+        String::new()
+    } else {
+        format!(" {}", crate::mcp::Locks::SAFE.args().join(" "))
+    };
+    let command = format!("claude mcp add --scope user mcsm -- {} mcp{flags}", exe());
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(&command).monospace().color(theme::ACCENT_2));
+        if ui.small_button("Copier").clicked() {
+            ui.ctx().copy_text(command.clone());
+        }
+    });
+    ui.horizontal(|ui| {
+        let can = app.claude_binary().is_some() && !app.settings.register.is_loading();
+        if ui.add_enabled(can, theme::primary("Enregistrer dans Claude Code")).clicked()
+            && let Some(binary) = app.claude_binary()
+        {
+            let exe = std::env::current_exe().unwrap_or_else(|_| "mcsm".into());
+            let safe = !app.settings.register_full;
+            app.settings.register = Remote::load(ui.ctx(), move || {
+                claude::register_mcp(&binary, &exe, None, safe).map_err(|e| e.to_string())
+            });
+        }
+        match &app.settings.register {
+            Remote::Ready(t) => {
+                ui.label(RichText::new(t).color(theme::OK));
+            }
+            Remote::Failed(e) => {
+                ui.label(RichText::new(e).color(theme::ERR));
+            }
+            Remote::Loading(_) => {
+                ui.spinner();
+            }
+            Remote::Idle => {}
+        }
+    });
+}
+
 fn claude_card(app: &mut App, ui: &mut egui::Ui) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -49,36 +100,7 @@ fn claude_card(app: &mut App, ui: &mut egui::Ui) {
         ui.label(
             "MCSM embarque un serveur MCP (`mcsm mcp`). Enregistre-le pour que `claude` dans ton terminal puisse lister, créer, démarrer, configurer et modder tes serveurs.",
         );
-        let command = format!("claude mcp add --scope user mcsm -- {} mcp", exe());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(&command).monospace().color(theme::ACCENT_2));
-            if ui.small_button("Copier").clicked() {
-                ui.ctx().copy_text(command.clone());
-            }
-        });
-        ui.horizontal(|ui| {
-            let can = app.claude_binary().is_some() && !app.settings.register.is_loading();
-            if ui.add_enabled(can, theme::primary("Enregistrer dans Claude Code")).clicked()
-                && let Some(binary) = app.claude_binary()
-            {
-                let exe = std::env::current_exe().unwrap_or_else(|_| "mcsm".into());
-                app.settings.register = Remote::load(ui.ctx(), move || {
-                    claude::register_mcp(&binary, &exe, None).map_err(|e| e.to_string())
-                });
-            }
-            match &app.settings.register {
-                Remote::Ready(t) => {
-                    ui.label(RichText::new(t).color(theme::OK));
-                }
-                Remote::Failed(e) => {
-                    ui.label(RichText::new(e).color(theme::ERR));
-                }
-                Remote::Loading(_) => {
-                    ui.spinner();
-                }
-                Remote::Idle => {}
-            }
-        });
+        register_row(app, ui);
         ui.add_space(6.0);
         let mut global = app.manager.global();
         let before = global.clone();

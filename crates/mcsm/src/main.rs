@@ -48,12 +48,24 @@ fn cli() -> Command {
                     Arg::new("lock-config")
                         .long("lock-config")
                         .action(clap::ArgAction::SetTrue)
-                        .help("Refuse d'écrire les fichiers de configuration et de code (propriétés, op, mods…)"),
+                        .help("Refuse les changements de configuration et l'écriture des fichiers de configuration et de code (propriétés, op, mods…)"),
+                )
+                .arg(
+                    Arg::new("lock-console")
+                        .long("lock-console")
+                        .action(clap::ArgAction::SetTrue)
+                        .help("Refuse les commandes console et l'arrêt des serveurs"),
                 ),
         )
         .subcommand(
             Command::new("register-claude")
-                .about("Enregistre MCSM comme serveur MCP dans Claude Code (portée utilisateur)"),
+                .about("Enregistre MCSM comme serveur MCP dans Claude Code (portée utilisateur)")
+                .arg(
+                    Arg::new("safe")
+                        .long("safe")
+                        .action(clap::ArgAction::SetTrue)
+                        .help("Version protégée : secrets masqués, pas de configuration, de code, de console ni d'arrêt"),
+                ),
         )
         .subcommand(Command::new("list").about("Liste les serveurs"))
         .subcommand(
@@ -213,16 +225,19 @@ fn main() -> anyhow::Result<()> {
         Some(("headless", _)) => headless(paths),
         Some(("mcp", m)) => mcp::run(
             remote_name.as_deref(),
-            m.get_flag("redact"),
-            m.get_flag("lock-config"),
+            mcp::Locks {
+                redact: m.get_flag("redact"),
+                config: m.get_flag("lock-config"),
+                console: m.get_flag("lock-console"),
+            },
         ),
-        Some(("register-claude", _)) => {
+        Some(("register-claude", m)) => {
             let binary = claude::find_binary()
                 .ok_or_else(|| anyhow::anyhow!("`claude` introuvable dans le PATH"))?;
             let exe = std::env::current_exe()?;
             println!(
                 "{}",
-                claude::register_mcp(&binary, &exe, remote_name.as_deref())?
+                claude::register_mcp(&binary, &exe, remote_name.as_deref(), m.get_flag("safe"))?
             );
             Ok(())
         }

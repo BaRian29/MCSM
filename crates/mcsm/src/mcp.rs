@@ -379,11 +379,8 @@ fn to_request(name: &str, arguments: Option<Value>) -> Result<Request, String> {
 struct Router {
     paths: Paths,
     local: Option<Arc<Manager>>,
-    /// Secrets masqués dans les réponses (`--redact`, onglet Claude de l'interface).
-    redact: bool,
-    /// Écriture refusée sur les fichiers de configuration et de code (`--lock-config`, onglet
-    /// Claude sans la case « Configuration »).
-    lock_config: bool,
+    /// Protections demandées (`--redact`, `--lock-config`, `--lock-console`).
+    locks: Locks,
     /// Hôte distant ciblé (`mcsm mcp --remote <nom>`).
     remote: Option<Link>,
 }
@@ -391,6 +388,7 @@ struct Router {
 impl Router {
     /// Outils visibles : à distance, seulement ceux que le rôle du code autorise.
     fn visible_tools(&self) -> Vec<Value> {
+        let locks = self.locks;
         let role = self
             .remote
             .as_ref()
@@ -400,7 +398,7 @@ impl Router {
             .into_iter()
             .filter(|t| {
                 let name = t.get("name").and_then(Value::as_str).unwrap_or_default();
-                role.is_none_or(|r| r.allows_op(name))
+                role.is_none_or(|r| r.allows_op(name)) && locks.refusal(name).is_none()
             })
             .collect()
     }
@@ -408,13 +406,13 @@ impl Router {
     /// Exécute une requête ; avec `--redact`, masque les secrets de la réponse et refuse
     /// d'écrire le masque (Claude ne voit que lui : il remplacerait le vrai secret).
     fn call(&mut self, req: &Request) -> Result<Value, String> {
-        if self.redact && writes_mask(req) {
+        if self.locks.redact && writes_mask(req) {
             return Err(format!(
                 "refusé : le contenu contient le masque « {MASK} » d'un secret ; modifie seulement les \
                  lignes voulues (edit_file) sans recopier les valeurs masquées"
             ));
         }
-        if let Some(path) = touched_config(req).filter(|_| self.lock_config) {
+        if let Some(path) = touched_config(req).filter(|_| self.locks.config) {
             return Err(format!(
                 "refusé : « {path} » règle l'accès au serveur ou ce qu'il exécute (propriétés, op, listes, \
                  datapacks, mods, plugins). L'utilisateur n'a pas autorisé les changements de configuration \
@@ -422,7 +420,7 @@ impl Router {
             ));
         }
         let value = self.run(req).map_err(|e| e.to_string())?;
-        if !self.redact {
+        if !self.locks.redact {
             return Ok(value);
         }
         let mut wrapped = json!({"ok": true, "data": value});
@@ -506,10 +504,12 @@ fn dispatch(router: &mut Router, msg: &Value) -> Option<Value> {
             let known = tools()
                 .iter()
                 .any(|t| t.get("name").and_then(Value::as_str) == Some(name));
-            let outcome = if known {
-                Ok(())
-            } else {
+            let outcome = if !known {
                 Err(format!("outil inconnu : {name}"))
+            } else if let Some(why) = router.locks.refusal(name) {
+                Err(why.to_owned())
+            } else {
+                Ok(())
             }
             .and_then(|()| to_request(name, params.get("arguments").cloned()))
             .and_then(|req| router.call(&req));
@@ -545,6 +545,81 @@ fn writes_mask(req: &Request) -> bool {
     }
 }
 
+/// Outils qui changent la configuration ou ajoutent du code (verrou `--lock-config`, case
+/// « Configuration » de l'onglet).
+pub const CONFIG_TOOLS: [&str; 13] = [
+    "add_content_file",
+    "set_properties",
+    "update_settings",
+    "install_content",
+    "remove_content",
+    "set_content_enabled",
+    "accept_eula",
+    "set_cpu_cores",
+    "create_server",
+    "import_modpack",
+    "configure_hytale",
+    "update_hytale",
+    "hytale_login",
+];
+
+/// Outils qui parlent aux joueurs ou coupent le serveur (verrou `--lock-console`, case
+/// « Console » de l'onglet).
+pub const CONSOLE_TOOLS: [&str; 4] = ["send_command", "stop_server", "restart_server", "kill_server"];
+
+/// Protections du serveur MCP, appliquées par lui-même : elles valent aussi pour Claude Code
+/// dans un terminal (`mcsm register-claude --safe`), où les outils interdits de l'onglet ne
+/// s'appliquent pas.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Locks {
+    /// Secrets masqués dans les réponses, écriture du masque refusée.
+    pub redact: bool,
+    /// Configuration et code : outils [`CONFIG_TOOLS`] et fichiers protégés refusés.
+    pub config: bool,
+    /// Console et arrêt : outils [`CONSOLE_TOOLS`] refusés.
+    pub console: bool,
+}
+
+impl Locks {
+    /// Toutes les protections (`register-claude --safe`).
+    pub const SAFE: Self = Self {
+        redact: true,
+        config: true,
+        console: true,
+    };
+
+    /// Arguments de `mcsm mcp` correspondants.
+    #[must_use]
+    pub fn args(self) -> Vec<&'static str> {
+        [
+            (self.redact, "--redact"),
+            (self.config, "--lock-config"),
+            (self.console, "--lock-console"),
+        ]
+        .into_iter()
+        .filter_map(|(on, arg)| on.then_some(arg))
+        .collect()
+    }
+
+    /// Raison du refus d'un outil, s'il est verrouillé.
+    #[must_use]
+    pub fn refusal(self, tool: &str) -> Option<&'static str> {
+        if self.config && CONFIG_TOOLS.contains(&tool) {
+            Some(
+                "refusé : les changements de configuration ne sont pas autorisés ici (MCSM en mode protégé) ; \
+                 explique à l'utilisateur quoi changer",
+            )
+        } else if self.console && CONSOLE_TOOLS.contains(&tool) {
+            Some(
+                "refusé : les commandes console et l'arrêt des serveurs ne sont pas autorisés ici (MCSM en mode \
+                 protégé) ; donne à l'utilisateur la commande à taper",
+            )
+        } else {
+            None
+        }
+    }
+}
+
 /// Fichier de configuration ou de code que la requête modifierait.
 fn touched_config(req: &Request) -> Option<&str> {
     match req {
@@ -561,7 +636,7 @@ fn touched_config(req: &Request) -> Option<&str> {
 ///
 /// # Errors
 /// Chemins introuvables ou stdout fermé.
-pub fn run(remote: Option<&str>, redact: bool, lock_config: bool) -> anyhow::Result<()> {
+pub fn run(remote: Option<&str>, locks: Locks) -> anyhow::Result<()> {
     let paths = Paths::discover()?;
     let remote = match remote {
         Some(name) => {
@@ -576,8 +651,7 @@ pub fn run(remote: Option<&str>, redact: bool, lock_config: bool) -> anyhow::Res
     let mut router = Router {
         paths,
         local: None,
-        redact,
-        lock_config,
+        locks,
         remote,
     };
     let stdin = std::io::stdin();
@@ -633,5 +707,24 @@ mod tests {
                 .collect();
             to_request(name, Some(Value::Object(args))).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
+    }
+
+    #[test]
+    fn locks_hide_and_refuse_tools() {
+        let names: Vec<String> = tools()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_owned))
+            .collect();
+        // Chaque outil verrouillable existe vraiment.
+        for tool in CONFIG_TOOLS.iter().chain(&CONSOLE_TOOLS) {
+            assert!(names.iter().any(|n| n == tool), "{tool}");
+        }
+        let safe = Locks::SAFE;
+        assert_eq!(safe.args(), ["--redact", "--lock-config", "--lock-console"]);
+        assert!(safe.refusal("set_properties").is_some());
+        assert!(safe.refusal("send_command").is_some());
+        assert!(safe.refusal("get_logs").is_none() && safe.refusal("start_server").is_none());
+        assert!(Locks::default().refusal("add_content_file").is_none());
+        assert!(Locks::default().args().is_empty());
     }
 }

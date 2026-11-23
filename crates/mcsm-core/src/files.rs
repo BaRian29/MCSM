@@ -329,8 +329,14 @@ const CONFIG_FILES: [&str; 16] = [
 /// Dossiers dont le contenu est exécuté par le serveur (mods, plugins, scripts, datapacks).
 const CODE_DIRS: [&str; 6] = ["mods", "plugins", "kubejs", "scripts", "global_packs", "earlyplugins"];
 
-/// Extensions de code ou d'archives chargées par le serveur.
-const CODE_EXTENSIONS: [&str; 5] = ["jar", "zip", "class", "mcfunction", "js"];
+/// Extensions de code, de scripts ou d'archives chargés par le serveur (`KubeJS`, `CraftTweaker`,
+/// `ComputerCraft`, scripts Groovy/Python/shell…).
+const CODE_EXTENSIONS: [&str; 13] = [
+    "jar", "zip", "class", "mcfunction", "js", "mjs", "cjs", "ts", "zs", "lua", "groovy", "py", "sh",
+];
+
+/// Données de mods de permissions (rangs, groupes) stockées en texte.
+const PERMISSION_DIRS: [&str; 2] = ["luckperms", "ftbranks"];
 
 /// Chemin dont la modification change la configuration du serveur ou y ajoute du code.
 ///
@@ -351,17 +357,28 @@ pub fn is_config_path(rel: &Path) -> bool {
         return false;
     };
     let top_level = parts.len() == 1;
+    // Copies de sauvegarde (`config.json.bak`, `ops.json.old`) : protégées comme l'original.
+    let name = name
+        .strip_suffix(".bak")
+        .or_else(|| name.strip_suffix(".old"))
+        .unwrap_or(name);
     let ext = Path::new(name)
         .extension()
         .map(|e| e.to_string_lossy().into_owned())
         .unwrap_or_default();
-    (top_level && CONFIG_FILES.contains(&name.as_str()))
+    (top_level && CONFIG_FILES.contains(&name))
         // config/paper-global.yml, config/paper-world-defaults.yml (Paper récent)
         || (parts.first().is_some_and(|d| d == "config") && name.starts_with("paper-"))
         // Hytale : universe/worlds/<monde>/config.json
         || (parts.first().is_some_and(|d| d == "universe") && name == "config.json")
         || parts.first().is_some_and(|d| CODE_DIRS.contains(&d.as_str()))
         || parts.iter().any(|p| p == "datapacks")
+        // LuckPerms (config/luckperms/), FTB Ranks (world/serverconfig/ftbranks/…)
+        || parts.iter().any(|p| PERMISSION_DIRS.iter().any(|d| p.contains(d)))
+        // Configs « serveur » par monde de Forge/NeoForge (world*/serverconfig/)
+        || parts
+            .windows(2)
+            .any(|w| matches!(w, [world, dir] if world.starts_with("world") && dir == "serverconfig"))
         || CODE_EXTENSIONS.contains(&ext.as_str())
 }
 
@@ -452,6 +469,17 @@ mod tests {
             "kubejs/server_scripts/a.js",
             "config/paper-global.yml",
             "config/whatever.jar",
+            "config.json.bak",
+            "ops.json.old",
+            "config/luckperms/luckperms.conf",
+            "config/luckperms/yaml-storage/users/abc.yml",
+            "world/serverconfig/ftbranks/ranks.snbt",
+            "defaultconfigs/ftbranks/ranks.snbt",
+            "world/serverconfig/somemod-server.toml",
+            "config/computercraft/startup.lua",
+            "config/a.zs",
+            "tools/run.sh",
+            "web/app.mjs",
         ] {
             assert!(is_config_path(Path::new(rel)), "{rel}");
         }
