@@ -202,7 +202,7 @@ impl Manager {
         let (id, _) = self.entry(key)?;
         let deadline = Instant::now().checked_add(timeout);
         loop {
-            let (state, ..) = self.snapshot(&id);
+            let state = self.state(&id);
             let timed_out = deadline.is_none_or(|d| Instant::now() >= d);
             if matches!(state, RunState::Running) || !state.is_alive() || timed_out {
                 return Ok(state);
@@ -214,7 +214,7 @@ impl Manager {
     pub(super) fn wait_stopped(&self, id: &ServerId, timeout: Duration) -> bool {
         let deadline = Instant::now().checked_add(timeout);
         loop {
-            let (state, ..) = self.snapshot(id);
+            let state = self.state(id);
             if !state.is_alive() {
                 return true;
             }
@@ -231,7 +231,7 @@ impl Manager {
     /// Voir [`Self::stop`] et [`Self::start`].
     pub fn restart(&self, key: &str) -> Result<()> {
         let (id, entry) = self.entry(key)?;
-        if self.snapshot(&id).0.is_alive() {
+        if self.state(&id).is_alive() {
             self.stop(key)?;
             if !self.wait_stopped(&id, STOP_GRACE.saturating_add(Duration::from_secs(5))) {
                 return Err(Error::Invalid(format!(
@@ -270,15 +270,18 @@ impl Manager {
         let (id, _) = self.entry(key)?;
         let rt = self.runtime(&id);
         let guard = lock(&rt);
-        let fresh: Vec<LogLine> = guard
+        // Les numéros sont croissants : on ne parcourt que la fin du tampon.
+        let mut fresh: Vec<LogLine> = guard
             .log
             .iter()
-            .filter(|l| l.seq > since)
+            .rev()
+            .take_while(|l| l.seq > since)
+            .take(max)
             .cloned()
             .collect();
         drop(guard);
-        let skip = fresh.len().saturating_sub(max);
-        Ok(fresh.into_iter().skip(skip).collect())
+        fresh.reverse();
+        Ok(fresh)
     }
 
     /// Lit `logs/latest.log` (utile quand le serveur a été lancé hors de MCSM).
@@ -287,7 +290,20 @@ impl Manager {
     /// Serveur inconnu ou fichier absent.
     pub fn latest_log_file(&self, key: &str, max_lines: usize) -> Result<Vec<String>> {
         let (_, entry) = self.entry(key)?;
-        let file = entry.dir.join("logs/latest.log");
+        let logs = entry.dir.join("logs");
+        let latest = logs.join("latest.log");
+        // Hytale n'écrit pas de latest.log : on prend le journal le plus récent.
+        let file = if latest.is_file() {
+            latest
+        } else {
+            std::fs::read_dir(&logs)
+                .at(&logs)?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "log"))
+                .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+                .ok_or_else(|| Error::Invalid(format!("aucun journal dans {}", logs.display())))?
+        };
         let text = std::fs::read_to_string(&file).at(&file)?;
         let lines: Vec<&str> = text.lines().collect();
         let skip = lines.len().saturating_sub(max_lines);
@@ -299,7 +315,7 @@ impl Manager {
         let alive: Vec<ServerId> = lock(&self.registry)
             .iter()
             .map(|(id, _)| id.clone())
-            .filter(|id| self.snapshot(id).0.is_alive())
+            .filter(|id| self.state(id).is_alive())
             .collect();
         for id in &alive {
             let _ = self.stop(&id.0);

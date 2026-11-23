@@ -8,8 +8,9 @@ use zip::write::SimpleFileOptions;
 
 use crate::error::{IoContext, Result};
 
-/// Dossiers régénérables ignorés.
-const SKIP: [&str; 8] = [
+/// Dossiers et fichiers régénérables ignorés (premier élément du chemin relatif).
+const SKIP: [&str; 13] = [
+    // Minecraft
     "libraries",
     "versions",
     "cache",
@@ -18,7 +19,35 @@ const SKIP: [&str; 8] = [
     ".fabric",
     "debug",
     ".mixin.out",
+    // Hytale : assets et binaires retéléchargeables (plusieurs Gio), sauvegardes intégrées.
+    "Assets.zip",
+    "HytaleServer.jar",
+    "HytaleServer.aot",
+    "hytale-backups",
+    ".cache",
 ];
+
+/// Le chemin relatif est-il ignoré ?
+fn skipped(rel: &Path) -> bool {
+    let first = rel.components().next();
+    first.is_some_and(|c| SKIP.iter().any(|s| c.as_os_str() == *s))
+        || rel.extension().is_some_and(|x| x == "mcsm-part")
+}
+
+/// Les archives (`.jar`, `.zip`) sont déjà compressées : les recompresser coûte du temps
+/// sans rien gagner.
+fn compression_for(path: &Path) -> zip::CompressionMethod {
+    let packed = path.extension().and_then(|x| x.to_str()).is_some_and(|x| {
+        ["jar", "zip", "gz", "png", "ogg"]
+            .iter()
+            .any(|p| x.eq_ignore_ascii_case(p))
+    });
+    if packed {
+        zip::CompressionMethod::Stored
+    } else {
+        zip::CompressionMethod::Deflated
+    }
+}
 
 /// Une sauvegarde existante.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,11 +62,7 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         .flatten()
         .try_for_each(|entry| {
             let path = entry.path();
-            let skip = path
-                .strip_prefix(root)
-                .ok()
-                .and_then(|rel| rel.components().next())
-                .is_some_and(|first| SKIP.iter().any(|s| first.as_os_str() == *s));
+            let skip = path.strip_prefix(root).is_ok_and(skipped);
             if skip || path.is_symlink() {
                 Ok(())
             } else if path.is_dir() {
@@ -61,12 +86,13 @@ pub fn create(server_dir: &Path, dest_dir: &Path, id: &str) -> Result<PathBuf> {
     walk(server_dir, server_dir, &mut files)?;
     let file = std::fs::File::create(&dest).at(&dest)?;
     let mut zip = zip::ZipWriter::new(file);
-    let options = SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated)
-        .large_file(true);
+    let options = SimpleFileOptions::default().large_file(true);
     files.iter().try_for_each(|path| -> Result<()> {
         let rel = path.strip_prefix(server_dir).unwrap_or(path);
-        zip.start_file(rel.to_string_lossy(), options)?;
+        zip.start_file(
+            rel.to_string_lossy(),
+            options.compression_method(compression_for(path)),
+        )?;
         // Un fichier verrouillé (session.lock) ne doit pas faire échouer la sauvegarde.
         if let Ok(mut src) = std::fs::File::open(path) {
             std::io::copy(&mut src, &mut zip).at(path)?;
@@ -92,4 +118,26 @@ pub fn list(dest_dir: &Path) -> Vec<BackupInfo> {
         .collect();
     all.sort_by(|a, b| b.file.cmp(&a.file));
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_regenerable_files() {
+        assert!(skipped(Path::new("Assets.zip")));
+        assert!(skipped(Path::new("libraries/x.jar")));
+        assert!(skipped(Path::new("mods/a.mcsm-part")));
+        assert!(!skipped(Path::new("universe/worlds/default/config.json")));
+        assert!(!skipped(Path::new("world/level.dat")));
+        assert_eq!(
+            compression_for(Path::new("mods/a.jar")),
+            zip::CompressionMethod::Stored
+        );
+        assert_eq!(
+            compression_for(Path::new("level.dat")),
+            zip::CompressionMethod::Deflated
+        );
+    }
 }

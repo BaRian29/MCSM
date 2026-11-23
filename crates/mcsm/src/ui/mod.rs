@@ -3,6 +3,7 @@
 mod claude_tab;
 mod create;
 mod hytale;
+mod poller;
 mod remote_ui;
 mod resources;
 mod servers;
@@ -120,13 +121,16 @@ pub struct App {
     /// Code fraîchement généré, affiché une seule fois.
     revealed_code: Option<remote_ui::Revealed>,
     jobs: Vec<JobInfo>,
-    jobs_at: Option<Instant>,
     host: Host,
     page: Page,
     servers: Vec<ServerSummary>,
     refreshed: Option<Instant>,
     selected: Option<ServerId>,
     server_view: servers::ServerView,
+    /// Interrogation en arrière-plan quand la cible est distante.
+    poller: Option<poller::Poller>,
+    /// Contexte de la fenêtre courante (pour réveiller l'interface depuis un thread).
+    ctx: Option<egui::Context>,
     create: Option<create::CreateDialog>,
     claude: claude_tab::ClaudeTab,
     settings: settings::SettingsPage,
@@ -156,7 +160,6 @@ impl App {
             listener_error: None,
             revealed_code: None,
             jobs: Vec::new(),
-            jobs_at: None,
             claude: claude_tab::ClaudeTab::new(),
             settings: settings::SettingsPage::default(),
             manager,
@@ -166,6 +169,8 @@ impl App {
             refreshed: None,
             selected: None,
             server_view: servers::ServerView::default(),
+            poller: None,
+            ctx: None,
             create: None,
             toasts: Vec::new(),
             quitting: false,
@@ -190,6 +195,8 @@ impl App {
         if let Some(shell) = &self.shell {
             shell.set_window(Some(cc.egui_ctx.clone()));
         }
+        self.ctx = Some(cc.egui_ctx.clone());
+        self.restart_poller();
         self.quitting = false;
         self.refresh(true);
     }
@@ -281,9 +288,22 @@ impl App {
         self.selected = None;
         self.server_view = servers::ServerView::default();
         self.jobs.clear();
+        self.restart_poller();
         let label = self.target.label();
         self.claude.on_target_change(&label);
         self.refresh(true);
+    }
+
+    /// Hôte distant : liste et tâches sont lues dans un thread pour ne pas figer la fenêtre.
+    fn restart_poller(&mut self) {
+        self.poller = match (&self.target, &self.ctx) {
+            (Target::Remote(_), Some(ctx)) => Some(poller::Poller::start(
+                self.target.clone(),
+                ctx.clone(),
+                Duration::from_millis(1500),
+            )),
+            _ => None,
+        };
     }
 
     /// Bascule sur un hôte mémorisé.
@@ -326,28 +346,41 @@ impl App {
     }
 
     fn refresh(&mut self, force: bool) {
-        let period = Duration::from_millis(if self.target.is_remote() { 1500 } else { 700 });
-        let stale = self.refreshed.is_none_or(|t| t.elapsed() > period);
+        if let Some(poller) = &self.poller {
+            if force {
+                poller.poke();
+            }
+            if let Some(poll) = poller.take() {
+                self.jobs = poll.jobs;
+                self.apply_list(poll.servers);
+            }
+            return;
+        }
+        let stale = self
+            .refreshed
+            .is_none_or(|t| t.elapsed() > Duration::from_millis(700));
         if force || stale {
-            match self.target.list() {
-                Ok(list) => {
-                    self.servers = list;
-                    self.target_error = None;
-                }
-                Err(e) => self.target_error = Some(e.to_string()),
+            let list = self.target.list().map_err(|e| e.to_string());
+            self.jobs = self.target.jobs();
+            self.apply_list(list);
+        }
+    }
+
+    fn apply_list(&mut self, list: Result<Vec<ServerSummary>, String>) {
+        match list {
+            Ok(list) => {
+                self.servers = list;
+                self.target_error = None;
             }
-            if self.jobs_at.is_none_or(|t| t.elapsed() > period) {
-                self.jobs = self.target.jobs();
-                self.jobs_at = Some(Instant::now());
-            }
-            self.refreshed = Some(Instant::now());
-            let still_there = self
-                .selected
-                .as_ref()
-                .is_some_and(|id| self.servers.iter().any(|s| &s.id == id));
-            if !still_there {
-                self.selected = self.servers.first().map(|s| s.id.clone());
-            }
+            Err(e) => self.target_error = Some(e),
+        }
+        self.refreshed = Some(Instant::now());
+        let still_there = self
+            .selected
+            .as_ref()
+            .is_some_and(|id| self.servers.iter().any(|s| &s.id == id));
+        if !still_there {
+            self.selected = self.servers.first().map(|s| s.id.clone());
         }
     }
 
@@ -517,7 +550,8 @@ impl App {
                         && ui.small_button("Effacer").clicked()
                     {
                         self.target.clear_jobs();
-                        self.jobs_at = None;
+                        self.jobs
+                            .retain(|j| matches!(j.status, JobStatus::Running { .. }));
                     }
                 });
             });

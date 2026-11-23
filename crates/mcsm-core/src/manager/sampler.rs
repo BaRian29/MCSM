@@ -46,8 +46,14 @@ impl Manager {
             lock(&self.registry)
                 .iter()
                 .filter_map(|(id, e)| {
-                    let (_, _, pid, _) = self.snapshot(id);
-                    pid.map(|p| (id.clone(), p, self.java_for(&e.config).ok()))
+                    let pid = self.snapshot(id).pid?;
+                    // Le chemin Java ne sert qu'à créer un nouveau suivi (jcmd).
+                    let known = lock(&self.trackers).get(id).is_some_and(|t| t.pid() == pid);
+                    Some((
+                        id.clone(),
+                        pid,
+                        (!known).then(|| self.java_for(&e.config).ok()).flatten(),
+                    ))
                 })
                 .collect()
         };
@@ -81,7 +87,7 @@ impl Manager {
     pub fn metrics(&self, key: &str) -> Result<ServerMetrics> {
         let (id, entry) = self.entry(key)?;
         let live = lock(&self.live).get(&id).cloned();
-        let (_, _, _, started) = self.snapshot(&id);
+        let started = self.snapshot(&id).started_at;
         let findings = live.as_ref().map_or_else(Vec::new, |l| {
             metrics::diagnose(
                 l,
@@ -120,7 +126,7 @@ impl Manager {
         if let Some(e) = lock(&self.registry).get_mut(&id) {
             e.config.cpu = entry.config.cpu.clone();
         }
-        if let (_, _, Some(pid), _) = self.snapshot(&id) {
+        if let Some(pid) = self.snapshot(&id).pid {
             let list = topology::format_cpu_list(entry.config.cpu.cores().unwrap_or(&online));
             let out = Command::new("taskset")
                 .args(["-a", "-p", "-c", &list, &pid.to_string()])

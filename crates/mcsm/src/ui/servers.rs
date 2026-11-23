@@ -37,6 +37,8 @@ struct ConfigForm {
     jvm_args: String,
     auto_restart: bool,
     hytale: Option<HytaleForm>,
+    /// JVM de l'hôte, lues une fois avec le formulaire (pas à chaque image).
+    javas: Vec<mcsm_core::java::JavaInstall>,
 }
 
 /// État de la vue d'un serveur ; réinitialisé quand la sélection change.
@@ -48,6 +50,10 @@ pub struct ServerView {
     last_seq: u64,
     input: String,
     detail: Option<(Instant, ServerDetail)>,
+    /// Dernière tentative de chargement du détail / du formulaire (même en cas d'échec,
+    /// pour ne pas réessayer à chaque image, surtout à distance).
+    detail_tried: Option<Instant>,
+    config_tried: Option<Instant>,
     config: Option<ConfigForm>,
     content: Option<(Instant, Vec<ContentItem>)>,
     query: String,
@@ -62,9 +68,20 @@ impl ServerView {
     /// Oublie les données en cache pour les recharger à la prochaine image.
     pub fn invalidate(&mut self) {
         self.detail = None;
+        self.detail_tried = None;
         self.content = None;
         self.config = None;
+        self.config_tried = None;
     }
+}
+
+/// `true` (et note l'instant) si la dernière tentative date de plus de `secs` secondes.
+pub fn due(tried: &mut Option<Instant>, secs: u64) -> bool {
+    let stale = tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(secs));
+    if stale {
+        *tried = Some(Instant::now());
+    }
+    stale
 }
 
 fn fresh<T>(slot: Option<&(Instant, T)>, secs: u64) -> bool {
@@ -225,8 +242,13 @@ fn reset_if_changed(view: &mut ServerView, id: &ServerId) {
 
 fn server_page(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
     reset_if_changed(&mut app.server_view, &s.id);
-    if !fresh(app.server_view.detail.as_ref(), 2) {
-        app.server_view.detail = app.target.detail(&s.id.0).ok().map(|d| (Instant::now(), d));
+    if due(&mut app.server_view.detail_tried, 2) {
+        match app.target.detail(&s.id.0) {
+            Ok(d) => app.server_view.detail = Some((Instant::now(), d)),
+            // Garder le dernier détail connu : l'erreur s'affiche déjà en tête de page.
+            Err(_) if app.server_view.detail.is_some() => {}
+            Err(_) => app.server_view.detail = None,
+        }
     }
     header(app, ui, s);
     ui.add_space(6.0);
@@ -437,11 +459,12 @@ fn load_form(app: &App, id: &str) -> Option<ConfigForm> {
         jvm_args: detail.config.jvm_args.join(" "),
         auto_restart: detail.config.auto_restart,
         hytale: HytaleForm::from_launch(&detail.config.launch),
+        javas: app.target.javas(),
     })
 }
 
 fn config(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
-    if app.server_view.config.is_none() {
+    if app.server_view.config.is_none() && due(&mut app.server_view.config_tried, 3) {
         app.server_view.config = load_form(app, &s.id.0);
     }
     let eula = app
@@ -454,7 +477,12 @@ fn config(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         .detail
         .as_ref()
         .and_then(|(_, d)| d.config.java_major);
-    let javas = app.target.javas();
+    let javas = app
+        .server_view
+        .config
+        .as_ref()
+        .map(|f| f.javas.clone())
+        .unwrap_or_default();
     let admin = app.can("update_settings");
     let mut actions: Vec<ConfigAction> = Vec::new();
     let mut hytale_actions: Vec<HytaleAction> = Vec::new();

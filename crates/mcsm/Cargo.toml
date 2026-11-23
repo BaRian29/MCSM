@@ -15,7 +15,6 @@ ksni = { version = "0.3.7", default-features = false, features = ["blocking", "a
 mcsm-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 eframe.workspace = true

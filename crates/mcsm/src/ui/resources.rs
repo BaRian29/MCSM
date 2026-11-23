@@ -17,6 +17,7 @@ use super::{App, theme};
 #[derive(Default)]
 pub struct ResourcesView {
     metrics: Option<(Instant, ServerMetrics)>,
+    metrics_tried: Option<Instant>,
     topology: Option<Vec<CpuInfo>>,
     /// Sélection en cours d'édition (`None` = pas modifiée).
     selection: Option<BTreeSet<u32>>,
@@ -126,13 +127,9 @@ fn stat_card(
 
 /// Affiche l'onglet.
 pub fn show(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
-    let fresh = app
-        .server_view
-        .resources
-        .metrics
-        .as_ref()
-        .is_some_and(|(t, _)| t.elapsed() < Duration::from_secs(2));
-    if !fresh && let Ok(m) = app.target.metrics(&s.id.0) {
+    if super::servers::due(&mut app.server_view.resources.metrics_tried, 2)
+        && let Ok(m) = app.target.metrics(&s.id.0)
+    {
         app.server_view.resources.metrics = Some((Instant::now(), m));
     }
     if app.server_view.resources.topology.is_none() {
@@ -568,6 +565,7 @@ fn allocation(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, m: &ServerMet
         let r = app.target.set_cpu(&s.id.0, cores);
         app.server_view.resources.selection = None;
         app.server_view.resources.metrics = None;
+        app.server_view.resources.metrics_tried = None;
         app.report("Cœurs alloués mis à jour", r);
     }
 }

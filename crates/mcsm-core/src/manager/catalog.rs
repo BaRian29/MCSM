@@ -103,11 +103,10 @@ impl Manager {
     /// Serveur en marche, inconnu, ou erreur de suppression.
     pub fn delete(&self, key: &str, delete_files: bool) -> Result<()> {
         let (id, entry) = self.entry(key)?;
-        if self.snapshot(&id).0.is_alive() {
+        if self.state(&id).is_alive() {
             return Err(Error::AlreadyRunning(entry.config.name));
         }
-        lock(&self.registry).remove(&id);
-        lock(&self.runtimes).remove(&id);
+        self.forget(&id);
         self.update_global(|g| g.imported.retain(|d| d != &entry.dir))?;
         if delete_files && entry.dir.starts_with(&self.paths.servers_dir) {
             std::fs::remove_dir_all(&entry.dir).at(&entry.dir)?;

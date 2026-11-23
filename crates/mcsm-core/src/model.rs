@@ -438,14 +438,17 @@ impl CpuAllocation {
 }
 
 /// Cycle de vie d'un processus serveur.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum RunState {
+    #[default]
     Stopped,
     Starting,
     Running,
     Stopping,
-    Crashed { code: Option<i32> },
+    Crashed {
+        code: Option<i32>,
+    },
 }
 
 impl RunState {

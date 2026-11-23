@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::Manager;
+use super::{Manager, is_hytale};
 use crate::backup::{self, BackupInfo};
 use crate::error::Result;
 use crate::files;
@@ -85,7 +85,8 @@ impl Manager {
     /// Erreur d'E/S.
     pub fn backup(&self, key: &str, step: &dyn Fn(&str)) -> Result<PathBuf> {
         let (id, entry) = self.entry(key)?;
-        let live = self.snapshot(&id).0 == RunState::Running;
+        // Les commandes save-off / save-all n'existent que sur Minecraft.
+        let live = self.state(&id) == RunState::Running && !is_hytale(&entry);
         if live {
             step("Sauvegarde du monde en cours (save-all)");
             let _ = self.send_command(key, "save-off");

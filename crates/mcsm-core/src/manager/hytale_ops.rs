@@ -97,7 +97,7 @@ impl Manager {
     /// Serveur démarré, pas Hytale, ou échec du téléchargeur.
     pub fn update_hytale(&self, key: &str, step: &dyn Fn(&str)) -> Result<String> {
         let (id, mut entry) = self.hytale_entry(key)?;
-        if self.snapshot(&id).0.is_alive() {
+        if self.state(&id).is_alive() {
             return Err(Error::AlreadyRunning(entry.config.name));
         }
         let message = hytale::update(&self.paths.cache_dir, &entry.dir, &mut entry.config, step)?;

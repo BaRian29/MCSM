@@ -10,11 +10,11 @@
 //! - régénérer le code révoque immédiatement tous les clients, y compris les sessions ouvertes.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -558,10 +558,41 @@ fn send_line(stream: &mut BufReader<TlsServer>, value: &Value) -> std::io::Resul
     w.flush()
 }
 
-fn read_line(stream: &mut BufReader<TlsServer>) -> Option<String> {
+/// Taille maximale de la ligne d'authentification (avant authentification).
+const MAX_AUTH_LINE: u64 = 4 * 1024;
+/// Taille maximale d'une requête authentifiée (fichiers de mods envoyés en base64).
+const MAX_REQUEST_LINE: u64 = 160 * 1024 * 1024;
+/// Connexions simultanées au plus (protège des connexions laissées ouvertes).
+const MAX_SESSIONS: usize = 64;
+
+static SESSIONS: AtomicUsize = AtomicUsize::new(0);
+
+/// Compte une session ouverte tant qu'il existe.
+struct SessionSlot;
+
+impl SessionSlot {
+    fn acquire() -> Option<Self> {
+        SESSIONS
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < MAX_SESSIONS).then(|| n.saturating_add(1))
+            })
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for SessionSlot {
+    fn drop(&mut self) {
+        let _ = SESSIONS.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+    }
+}
+
+/// Lit une ligne complète d'au plus `limit` octets ; `None` si la connexion se ferme ou si
+/// la ligne est trop longue (la session est alors abandonnée).
+fn read_line(stream: &mut BufReader<TlsServer>, limit: u64) -> Option<String> {
     let mut line = String::new();
-    match stream.read_line(&mut line) {
-        Ok(n) if n > 0 => Some(line),
+    match stream.by_ref().take(limit).read_line(&mut line) {
+        Ok(n) if n > 0 && line.ends_with('\n') => Some(line),
         _ => None,
     }
 }
@@ -587,7 +618,7 @@ fn session(
         return;
     }
     // Pas de ligne d'authentification (simple vérification d'empreinte) : pas un échec.
-    let Some(auth_line) = read_line(&mut stream) else {
+    let Some(auth_line) = read_line(&mut stream, MAX_AUTH_LINE) else {
         return;
     };
     if locked_out(ip) {
@@ -620,9 +651,8 @@ fn session(
         .get_ref()
         .sock
         .set_read_timeout(Some(Duration::from_secs(30 * 60)));
-    while let Some(line) = read_line(&mut stream) {
+    while let Some(line) = read_line(&mut stream, MAX_REQUEST_LINE) {
         let Some(m) = manager.upgrade() else { return };
-        // Code régénéré ou accès coupé : la session tombe.
         // Code révoqué ou accès coupé : la session tombe. Le rôle est relu à chaque requête.
         let current = current_settings(&m);
         let Some(grant) = current.current_grant(&grant.id).filter(|_| current.enabled) else {
@@ -644,10 +674,11 @@ fn session(
                     if Role::Operator.allows(&req) { "Opérateur" } else { "Admin" }
                 )
             }),
-            Ok(req) if refused_remotely(&m, &current, &req).is_some() => {
-                json!({"ok": false, "error": refused_remotely(&m, &current, &req)})
-            }
-            Ok(_) | Err(_) => control::respond_value(&m, &line),
+            Ok(req) => refused_remotely(&m, &current, &req).map_or_else(
+                || control::respond_value(&m, &line),
+                |why| json!({"ok": false, "error": why}),
+            ),
+            Err(_) => control::respond_value(&m, &line),
         };
         drop(m);
         if send_line(&mut stream, &response).is_err() {
@@ -711,9 +742,16 @@ pub fn serve(manager: &Arc<Manager>) -> Result<Listener> {
         while !flag.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((tcp, peer)) => {
+                    // Trop de connexions ouvertes : on refuse simplement (fermeture).
+                    let Some(slot) = SessionSlot::acquire() else {
+                        continue;
+                    };
                     let _ = tcp.set_nonblocking(false);
                     let (weak, config) = (Weak::clone(&weak), Arc::clone(&config));
-                    std::thread::spawn(move || session(&weak, tcp, peer, config));
+                    std::thread::spawn(move || {
+                        session(&weak, tcp, peer, config);
+                        drop(slot);
+                    });
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(200)),
             }

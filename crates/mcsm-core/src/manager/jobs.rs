@@ -6,13 +6,22 @@ use std::sync::atomic::Ordering;
 use super::{JobInfo, JobStatus, Manager, lock};
 use crate::error::Result;
 
+/// Tâches terminées conservées au plus.
+const MAX_FINISHED_JOBS: usize = 20;
+
 impl Manager {
     // ---------------------------------------------------------------- tâches
 
     pub(super) fn set_job(&self, id: u64, status: JobStatus) {
-        if let Some(job) = lock(&self.jobs).iter_mut().find(|j| j.id == id) {
+        let finished = !matches!(status, JobStatus::Running { .. });
+        let mut jobs = lock(&self.jobs);
+        if let Some(job) = jobs.iter_mut().find(|j| j.id == id) {
             job.status = status;
         }
+        if finished {
+            prune_finished(&mut jobs);
+        }
+        drop(jobs);
         self.notify();
     }
 
@@ -85,5 +94,48 @@ impl Manager {
     /// Oublie les tâches terminées.
     pub fn clear_finished_jobs(&self) {
         lock(&self.jobs).retain(|j| matches!(j.status, JobStatus::Running { .. }));
+    }
+}
+
+/// Ne garde que les [`MAX_FINISHED_JOBS`] dernières tâches terminées (les appels de Claude
+/// en créent une par outil long).
+fn prune_finished(jobs: &mut Vec<JobInfo>) {
+    let is_done = |j: &JobInfo| !matches!(j.status, JobStatus::Running { .. });
+    let mut excess = jobs
+        .iter()
+        .filter(|j| is_done(j))
+        .count()
+        .saturating_sub(MAX_FINISHED_JOBS);
+    jobs.retain(|j| {
+        let drop_it = excess > 0 && is_done(j);
+        excess = excess.saturating_sub(usize::from(drop_it));
+        !drop_it
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_running_and_latest_finished_jobs() {
+        let job = |id: u64, running: bool| JobInfo {
+            id,
+            title: String::new(),
+            status: if running {
+                JobStatus::Running {
+                    step: String::new(),
+                }
+            } else {
+                JobStatus::Done {
+                    message: String::new(),
+                }
+            },
+        };
+        let mut jobs: Vec<JobInfo> = (0..30).map(|i| job(i, i == 3)).collect();
+        prune_finished(&mut jobs);
+        assert_eq!(jobs.len(), MAX_FINISHED_JOBS + 1);
+        assert!(jobs.iter().any(|j| j.id == 3));
+        assert_eq!(jobs.last().map(|j| j.id), Some(29));
     }
 }

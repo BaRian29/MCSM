@@ -90,6 +90,15 @@ pub struct ServerDetail {
 
 type Notify = Box<dyn Fn() + Send + Sync>;
 
+/// Vue instantanée de l'exécution d'un serveur.
+#[derive(Debug, Default)]
+struct Snapshot {
+    state: RunState,
+    players: Vec<String>,
+    pid: Option<u32>,
+    started_at: Option<Instant>,
+}
+
 /// Point d'entrée unique pour toutes les opérations.
 pub struct Manager {
     paths: Paths,
@@ -212,12 +221,30 @@ impl Manager {
         *lock(&self.javas) = java::detect();
         let global = self.global();
         let (fresh, warnings) = Registry::scan(&self.paths, &global);
+        let gone: Vec<ServerId> = lock(&self.registry)
+            .iter()
+            .filter(|(_, e)| !e.dir.is_dir())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in gone.iter().filter(|id| !self.state(id).is_alive()) {
+            self.forget(id);
+        }
         let mut registry = lock(&self.registry);
         for (_, e) in fresh.iter() {
             registry.insert(e.dir.clone(), e.config.clone());
         }
         drop(registry);
         lock(&self.warnings).extend(warnings);
+        self.notify();
+    }
+
+    /// Oublie un serveur (registre, console, mesures).
+    fn forget(&self, id: &ServerId) {
+        lock(&self.registry).remove(id);
+        lock(&self.runtimes).remove(id);
+        lock(&self.trackers).remove(id);
+        lock(&self.live).remove(id);
+        lock(&self.storage).remove(id);
     }
 
     fn entry(&self, key: &str) -> Result<(ServerId, Entry)> {
@@ -229,22 +256,25 @@ impl Manager {
         Arc::clone(lock(&self.runtimes).entry(id.clone()).or_default())
     }
 
-    fn snapshot(&self, id: &ServerId) -> (RunState, Vec<String>, Option<u32>, Option<Instant>) {
-        lock(&self.runtimes)
-            .get(id)
-            .map_or((RunState::Stopped, Vec::new(), None, None), |rt| {
-                let rt = lock(rt);
-                (
-                    rt.state,
-                    rt.players.iter().cloned().collect(),
-                    rt.child.as_ref().map(Child::id),
-                    rt.started_at,
-                )
-            })
+    fn snapshot(&self, id: &ServerId) -> Snapshot {
+        let runtime = lock(&self.runtimes).get(id).map(Arc::clone);
+        runtime.map_or_else(Snapshot::default, |rt| {
+            let rt = lock(&rt);
+            Snapshot {
+                state: rt.state,
+                players: rt.players.iter().cloned().collect(),
+                pid: rt.child.as_ref().map(Child::id),
+                started_at: rt.started_at,
+            }
+        })
+    }
+
+    fn state(&self, id: &ServerId) -> RunState {
+        self.snapshot(id).state
     }
 
     fn summarize(&self, id: &ServerId, entry: &Entry) -> ServerSummary {
-        let (state, players, _, _) = self.snapshot(id);
+        let Snapshot { state, players, .. } = self.snapshot(id);
         let port = entry.config.launch.port().or_else(|| {
             std::fs::read_to_string(entry.dir.join("server.properties"))
                 .ok()
@@ -282,7 +312,9 @@ impl Manager {
     /// Serveur inconnu.
     pub fn detail(&self, key: &str) -> Result<ServerDetail> {
         let (id, entry) = self.entry(key)?;
-        let (_, _, pid, started) = self.snapshot(&id);
+        let Snapshot {
+            pid, started_at, ..
+        } = self.snapshot(&id);
         // Verrou relâché avant de construire le détail (summarize le reprend).
         let (auth_url, observed) = {
             let rt = self.runtime(&id);
@@ -302,7 +334,7 @@ impl Manager {
             auth_url,
             auth_status,
             rss_mb: pid.and_then(logparse::rss_mb),
-            uptime_secs: started.map(|s| s.elapsed().as_secs()),
+            uptime_secs: started_at.map(|s| s.elapsed().as_secs()),
             java: self.java_for(&entry.config).ok(),
             content: content_kind(&entry),
             config: entry.config,
