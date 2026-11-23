@@ -10,12 +10,29 @@ use std::borrow::Cow;
 const ESC: char = '\u{1b}';
 const BEL: char = '\u{7}';
 
-/// Retire les séquences d'échappement (CSI `ESC [ … lettre`, OSC `ESC ] … BEL/ESC \`, et
-/// séquences à deux caractères) ainsi que les autres caractères de contrôle, tabulation
-/// exceptée.
+/// Nettoie une ligne de console : séquences d'échappement et caractères de contrôle.
+///
+/// Séquences retirées : CSI `ESC [ … lettre`, OSC `ESC ] … BEL/ESC \`, et séquences à deux
+/// caractères. La tabulation est conservée.
 #[must_use]
 pub fn strip(text: &str) -> Cow<'_, str> {
-    if !text.chars().any(|c| c.is_control() && c != '\t') {
+    clean(text, false)
+}
+
+/// Retire seulement les séquences d'échappement (couleurs…) : retours à la ligne et autres
+/// caractères de contrôle sont conservés. Pour un fichier entier (journaux sur disque).
+#[must_use]
+pub fn strip_escapes(text: &str) -> Cow<'_, str> {
+    clean(text, true)
+}
+
+fn clean(text: &str, keep_controls: bool) -> Cow<'_, str> {
+    let dirty = if keep_controls {
+        text.contains(ESC)
+    } else {
+        text.chars().any(|c| c.is_control() && c != '\t')
+    };
+    if !dirty {
         return Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len());
@@ -51,7 +68,7 @@ pub fn strip(text: &str) -> Cow<'_, str> {
                 _ => {}
             },
             '\t' => out.push(c),
-            c if c.is_control() => {}
+            c if c.is_control() && !keep_controls => {}
             c => out.push(c),
         }
     }
@@ -76,5 +93,10 @@ mod tests {
         assert_eq!(strip("\u{1b}]0;titre\u{7}a\u{1b}]8;;https://x\u{1b}\\b"), "ab");
         assert_eq!(strip("a\u{1b}(Bb\rc\u{0}"), "abc");
         assert_eq!(strip("fin coupée \u{1b}["), "fin coupée ");
+        assert_eq!(
+            strip_escapes("a\u{1b}[1mb\u{1b}[m\nc\r\n"),
+            "ab\nc\r\n"
+        );
+        assert!(matches!(strip_escapes("x\ny"), Cow::Borrowed(_)));
     }
 }

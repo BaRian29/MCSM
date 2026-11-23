@@ -154,21 +154,102 @@ pub fn mask_device_codes(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// Retire le lien d'autorisation (`auth_url`) et masque les codes « device » partout dans
-/// une réponse : console, journaux, tâches, détail du serveur.
-fn hide_device_codes(value: &mut Value) {
+/// Mots qui annoncent un secret dans un texte libre (`token: abc`, `password=xyz`).
+const INLINE_WORDS: [&str; 8] = [
+    "password", "passwd", "secret", "token", "apikey", "api_key", "api-key", "webhook",
+];
+
+/// Zones (début, fin) d'un texte libre à masquer : valeur qui suit un mot sensible et son
+/// séparateur (`token: abc`, `"apiKey": "…"`), et URL de webhooks.
+fn inline_spans(text: &str) -> Vec<(usize, usize)> {
+    let lower = text.to_ascii_lowercase();
+    let value_end = |from: usize| {
+        lower
+            .get(from..)
+            .and_then(|r| r.find(|c: char| c.is_whitespace() || "\"',;}]".contains(c)))
+            .map_or(lower.len(), |n| from.saturating_add(n))
+    };
+    let after_key = INLINE_WORDS.iter().flat_map(|w| {
+        lower.match_indices(w).filter_map(|(at, _)| {
+            let rest = lower.get(at.saturating_add(w.len())..)?;
+            // Suite du nom de clé (`token_id`, `apiKey"`), puis espaces, puis `:` ou `=`.
+            let key = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || "_.-\"'".contains(c)))
+                .unwrap_or(rest.len());
+            let rest2 = rest.get(key..)?;
+            let sep = rest2.trim_start();
+            if !sep.starts_with([':', '=']) {
+                return None;
+            }
+            let value = sep.get(1..)?;
+            let skip = value.len().saturating_sub(value.trim_start_matches([' ', '"', '\'']).len());
+            let start = lower
+                .len()
+                .saturating_sub(value.len())
+                .saturating_add(skip);
+            let end = value_end(start);
+            (end > start).then_some((start, end))
+        })
+    });
+    let urls = SECRET_URLS.iter().flat_map(|u| {
+        lower.match_indices(u).map(|(at, _)| {
+            let start = lower
+                .get(..at)
+                .and_then(|h| h.rfind(|c: char| c.is_whitespace() || "\"'=(".contains(c)))
+                .map_or(0, |n| n.saturating_add(1));
+            (start, value_end(at))
+        })
+    });
+    let mut spans: Vec<(usize, usize)> = after_key.chain(urls).collect();
+    spans.sort_unstable();
+    spans
+}
+
+/// Masque les secrets d'un texte libre (journaux, sortie de commande).
+#[must_use]
+pub fn mask_inline_secrets(text: &str) -> Cow<'_, str> {
+    let spans = inline_spans(text);
+    if spans.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, end) in spans {
+        if end <= at {
+            continue;
+        }
+        let start = start.max(at);
+        out.push_str(text.get(at..start).unwrap_or_default());
+        out.push_str(MASK);
+        at = end;
+    }
+    out.push_str(text.get(at..).unwrap_or_default());
+    Cow::Owned(out)
+}
+
+/// Applique `f` à chaque texte d'une réponse JSON.
+fn each_string(value: &mut Value, f: &dyn Fn(&str) -> Option<String>) {
     match value {
         Value::String(s) => {
-            if let Cow::Owned(masked) = mask_device_codes(s) {
-                *s = masked;
+            if let Some(new) = f(s) {
+                *s = new;
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(hide_device_codes),
+        Value::Array(items) => items.iter_mut().for_each(|v| each_string(v, f)),
+        Value::Object(map) => map.values_mut().for_each(|v| each_string(v, f)),
+        _ => {}
+    }
+}
+
+/// Retire le lien d'autorisation (`auth_url`) d'une réponse, à toute profondeur.
+fn drop_auth_urls(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(drop_auth_urls),
         Value::Object(map) => {
             if let Some(url) = map.get_mut("auth_url") {
                 *url = Value::Null;
             }
-            map.values_mut().for_each(hide_device_codes);
+            map.values_mut().for_each(drop_auth_urls);
         }
         _ => {}
     }
@@ -181,6 +262,12 @@ fn hide_device_codes(value: &mut Value) {
 /// - code d'autorisation Hytale retiré : approuvé le premier par un autre compte, il lierait
 ///   le serveur à ce compte.
 pub fn for_limited_role(req: &Request, response: &mut Value) {
+    // Couleurs ANSI retirées d'abord (journaux lus sur disque) : `user_code=\x1b[1mABCD`
+    // échapperait sinon au masquage. Les retours à la ligne des fichiers sont conservés.
+    each_string(response, &|s| match crate::ansi::strip_escapes(s) {
+        Cow::Owned(clean) => Some(clean),
+        Cow::Borrowed(_) => None,
+    });
     if let Some(data) = response.get_mut("data") {
         match req {
             Request::GetProperties { .. } => {
@@ -212,7 +299,15 @@ pub fn for_limited_role(req: &Request, response: &mut Value) {
             _ => {}
         }
     }
-    hide_device_codes(response);
+    drop_auth_urls(response);
+    // Codes « device » et secrets écrits dans les journaux (jeton affiché par un mod…).
+    each_string(response, &|s| {
+        let codes = mask_device_codes(s);
+        match mask_inline_secrets(&codes) {
+            Cow::Owned(masked) => Some(masked),
+            Cow::Borrowed(_) => matches!(codes, Cow::Owned(_)).then(|| codes.into_owned()),
+        }
+    });
 }
 
 #[cfg(test)]
@@ -277,5 +372,34 @@ mod tests {
         assert_eq!(resp["data"]["auth_url"], Value::Null);
         let text = resp.to_string();
         assert!(!text.contains("=Q\"") && !text.contains("QQ-1"), "{text}");
+
+        // Journal brut lu sur disque, avec couleurs autour du code.
+        let mut log = json!({"ok": true, "data": {"lines": [
+            "Or visit: https://x.hytale.com/v?user_code=\u{1b}[1mABCD\u{1b}[m",
+            "Enter code: \u{1b}[32mWXYZ-99\u{1b}[0m"
+        ]}});
+        for_limited_role(&Request::ListServers, &mut log);
+        let text = log.to_string();
+        assert!(!text.contains("ABCD") && !text.contains("WXYZ"), "{text}");
+    }
+
+    #[test]
+    fn masks_secrets_in_logs() {
+        let line = "[12:00:01 INFO] [DiscordBot]: Bot token: MTA4.xyz.abc loaded; \
+                    \"apiKey\": \"K-123\", password=hunter2 hook https://discord.com/api/webhooks/1/zz ok";
+        let out = mask_inline_secrets(line);
+        for secret in ["MTA4", "K-123", "hunter2", "webhooks/1"] {
+            assert!(!out.contains(secret), "{secret} visible : {out}");
+        }
+        assert!(out.contains("[12:00:01 INFO]") && out.ends_with(" ok"), "{out}");
+        assert!(matches!(
+            mask_inline_secrets("Token bucket refilled, 20 TPS"),
+            Cow::Borrowed(_)
+        ));
+        // Fichier : retours à la ligne conservés après le nettoyage des couleurs.
+        let mut file = json!({"ok": true, "data": {"content": "a=1\n\u{1b}[1mb\u{1b}[m=2\n"}});
+        let req = Request::ReadFile { server: "s".into(), path: "c.properties".into() };
+        for_limited_role(&req, &mut file);
+        assert_eq!(file["data"]["content"], "a=1\nb=2");
     }
 }

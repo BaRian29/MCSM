@@ -123,17 +123,15 @@ pub enum AuthSignal<'a> {
 }
 
 /// Message d'une ligne de log, sans ses préfixes entre crochets (`[2026/11/23 12:52:06 INFO]`,
-/// `[HytaleServer]`…).
-fn log_message(line: &str) -> &str {
+/// `[HytaleServer]`…), et ces préfixes.
+fn log_message(line: &str) -> (Vec<&str>, &str) {
+    let mut tags = Vec::new();
     let mut rest = line.trim_start();
-    while let Some(after) = rest
-        .strip_prefix('[')
-        .and_then(|r| r.split_once(']'))
-        .map(|(_, after)| after)
-    {
+    while let Some((tag, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
+        tags.push(tag);
         rest = after.trim_start();
     }
-    rest
+    (tags, rest)
 }
 
 /// Libellés acceptés devant le lien d'autorisation affiché par le serveur lui-même.
@@ -154,7 +152,11 @@ const DEVICE_LABELS: [&str; 7] = [
 /// après une demande de connexion.
 #[must_use]
 pub fn server_device_url(line: &str) -> Option<&str> {
-    let message = log_message(line);
+    let (tags, message) = log_message(line);
+    // Ligne de chat (`[Chat] Visit: https://…` d'un joueur nommé « Visit ») : jamais retenue.
+    if tags.iter().any(|t| t.to_ascii_lowercase().contains("chat")) {
+        return None;
+    }
     let url = device_url(message)?;
     let (label, _) = message.split_once(url)?;
     let label = label.trim().to_ascii_lowercase();
@@ -791,6 +793,10 @@ mod tests {
             "[2026/11/23 12:52:07   INFO]    [Chat] Bob: Or visit: https://accounts.hytale.com/device?user_code=EVIL",
             "[Chat] <Bob> https://accounts.hytale.com/device?user_code=EVIL",
             "Bob: https://accounts.hytale.com/device?user_code=EVIL",
+            // Joueur nommé comme un libellé accepté.
+            "[2026/11/23 12:52:07   INFO]    [Chat] Visit: https://accounts.hytale.com/device?user_code=EVIL",
+            "[chat] Url: https://accounts.hytale.com/device?user_code=EVIL",
+            "[PlayerChatEvent] Open: https://accounts.hytale.com/device?user_code=EVIL",
         ] {
             assert_eq!(server_device_url(chat), None, "{chat}");
             assert_eq!(auth_signal(chat), None, "{chat}");

@@ -134,6 +134,12 @@ pub fn import(
 ) -> Result<(PathBuf, ServerConfig)> {
     let mut archive = open(pack)?;
     let index = read_index(&mut archive)?;
+    // Vérifié avant de créer quoi que ce soit : un fichier mal placé annule l'import.
+    index
+        .files
+        .iter()
+        .filter(|f| wanted_on_server(f))
+        .try_for_each(|f| check_pack_file(&f.path))?;
     let info = inspect(pack)?;
     let spec = CreateSpec {
         name: name.map_or_else(|| index.name.clone(), str::to_owned),
@@ -147,6 +153,7 @@ pub fn import(
     let files: Vec<&PackFile> = index.files.iter().filter(|f| wanted_on_server(f)).collect();
     let total = files.len();
     files.iter().enumerate().try_for_each(|(i, file)| {
+        check_pack_file(&file.path)?;
         let dest = safe_join(&dir, &file.path)?;
         let url = file
             .downloads
@@ -202,6 +209,48 @@ pub fn is_protected_override(rel: &str) -> bool {
         || crate::files::is_secret(path)
         || name.ends_with(".mcsm-part")
         || name.ends_with(".mcsm-tmp")
+}
+
+/// Dossiers où un modpack peut déposer les fichiers listés dans `modrinth.index.json`.
+const PACK_FILE_DIRS: [&str; 11] = [
+    "mods",
+    "plugins",
+    "config",
+    "defaultconfigs",
+    "kubejs",
+    "scripts",
+    "resourcepacks",
+    "shaderpacks",
+    "datapacks",
+    "global_packs",
+    "openloader",
+];
+
+/// Vérifie un fichier de `files[]` : dossier de contenu ([`PACK_FILE_DIRS`]), jamais protégé.
+///
+/// Sinon, un modpack pourrait télécharger son propre `mcsm.toml` (Java arbitraire),
+/// `eula.txt` ou `libraries/…/unix_args.txt` en contournant le filtre des `overrides`.
+///
+/// # Errors
+/// Chemin protégé ou hors des dossiers de contenu.
+pub fn check_pack_file(rel: &str) -> Result<()> {
+    let first = Path::new(rel)
+        .components()
+        .find(|c| !matches!(c, Component::CurDir))
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let nested = Path::new(rel)
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .count()
+        > 1;
+    if is_protected_override(rel) || !nested || !PACK_FILE_DIRS.contains(&first.as_str()) {
+        return Err(Error::UnsafePath(format!(
+            "{rel} (un modpack ne peut déposer des fichiers que dans {})",
+            PACK_FILE_DIRS.join("/, ")
+        )));
+    }
+    Ok(())
 }
 
 fn extract_overrides(archive: &mut zip::ZipArchive<std::fs::File>, dir: &Path) -> Result<()> {
@@ -313,6 +362,24 @@ mod tests {
         }
         for rel in ["config/mod.toml", "mods/a.jar", "server.properties", "world/eula.txt"] {
             assert!(!is_protected_override(rel), "{rel}");
+        }
+    }
+
+    #[test]
+    fn restricts_pack_files() {
+        for ok in ["mods/sodium.jar", "./mods/a.jar", "config/x/y.toml", "plugins/p.jar"] {
+            assert!(check_pack_file(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "mcsm.toml",
+            "eula.txt",
+            "libraries/net/minecraftforge/forge/1/unix_args.txt",
+            "server.jar",
+            "mods",
+            "world/level.dat",
+            "config/auth.enc",
+        ] {
+            assert!(check_pack_file(bad).is_err(), "{bad}");
         }
     }
 }
