@@ -1,0 +1,27 @@
+[package]
+name = "mcsm-core"
+description = "Cœur de MCSM : registre, installeurs, supervision des serveurs Minecraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+zip.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+rustls.workspace = true
+rcgen.workspace = true
+argon2.workspace = true
+getrandom.workspace = true
+base64.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+
+[lints]
+workspace = true

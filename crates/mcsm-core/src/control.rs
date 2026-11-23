@@ -1,0 +1,707 @@
+//! Protocole de contrôle (JSON par ligne sur socket Unix) partagé par la GUI, la CLI et le serveur MCP.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::error::{Error, IoContext, Result};
+use crate::install::{self, CreateSpec};
+use crate::manager::{Manager, Settings};
+use crate::model::{FlavorKind, HytaleAuth, Memory};
+use crate::modrinth;
+
+/// Une requête. Le nom de l'opération sert aussi de nom d'outil MCP.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Request {
+    ListServers,
+    ServerInfo {
+        server: String,
+    },
+    StartServer {
+        server: String,
+    },
+    StopServer {
+        server: String,
+    },
+    RestartServer {
+        server: String,
+    },
+    KillServer {
+        server: String,
+    },
+    WaitUntilReady {
+        server: String,
+        #[serde(default)]
+        timeout_secs: Option<u64>,
+    },
+    SendCommand {
+        server: String,
+        command: String,
+        /// Ne pas attendre la sortie de la commande (interface graphique).
+        #[serde(default)]
+        no_wait: bool,
+    },
+    GetLogs {
+        server: String,
+        #[serde(default)]
+        lines: Option<usize>,
+        #[serde(default)]
+        since: Option<u64>,
+    },
+    ReadLogFile {
+        server: String,
+        #[serde(default)]
+        lines: Option<usize>,
+    },
+    CreateServer(CreateSpec),
+    ImportModpack {
+        project: String,
+        #[serde(default)]
+        mc_version: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        memory_mb: Option<u32>,
+        #[serde(default)]
+        accept_eula: bool,
+    },
+    ImportExisting {
+        path: PathBuf,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    AcceptEula {
+        server: String,
+    },
+    GetProperties {
+        server: String,
+    },
+    SetProperties {
+        server: String,
+        properties: BTreeMap<String, String>,
+    },
+    UpdateSettings {
+        server: String,
+        #[serde(default)]
+        min_memory_mb: Option<u32>,
+        #[serde(default)]
+        max_memory_mb: Option<u32>,
+        #[serde(default)]
+        java_path: Option<PathBuf>,
+        #[serde(default)]
+        jvm_args: Option<Vec<String>>,
+        #[serde(default)]
+        auto_restart: Option<bool>,
+    },
+    ListContent {
+        server: String,
+    },
+    SearchContent {
+        server: String,
+        query: String,
+    },
+    InstallContent {
+        server: String,
+        project: String,
+    },
+    SetContentEnabled {
+        server: String,
+        file: String,
+        enabled: bool,
+    },
+    RemoveContent {
+        server: String,
+        file: String,
+    },
+    Backup {
+        server: String,
+    },
+    ListBackups {
+        server: String,
+    },
+    ListVersions {
+        flavor: FlavorKind,
+        #[serde(default)]
+        mc_version: Option<String>,
+        #[serde(default)]
+        snapshots: bool,
+    },
+    SearchModpacks {
+        query: String,
+        #[serde(default)]
+        mc_version: Option<String>,
+    },
+    ListJava,
+    ListJobs,
+    ListFiles {
+        server: String,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        recursive: bool,
+    },
+    ReadFile {
+        server: String,
+        path: String,
+    },
+    WriteFile {
+        server: String,
+        path: String,
+        content: String,
+    },
+    EditFile {
+        server: String,
+        path: String,
+        old_text: String,
+        new_text: String,
+    },
+    DeleteFile {
+        server: String,
+        path: String,
+    },
+    GetMetrics {
+        server: String,
+        /// Historique complet et tous les threads (interface) ; sinon résumé (Claude).
+        #[serde(default)]
+        detailed: bool,
+    },
+    SetCpuCores {
+        server: String,
+        /// Processeurs logiques ; vide = tous.
+        #[serde(default)]
+        cores: Vec<u32>,
+    },
+    CpuTopology,
+    // --- Réservé à l'interface (non exposé à Claude) ---
+    DeleteServer {
+        server: String,
+        #[serde(default)]
+        delete_files: bool,
+    },
+    ImportMrpackData {
+        file_name: String,
+        data_b64: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        memory_mb: Option<u32>,
+        #[serde(default)]
+        accept_eula: bool,
+    },
+    /// Dépose un fichier de mod/plugin (`.jar`, `.zip`) encodé en base64.
+    AddContentFile {
+        server: String,
+        file: String,
+        data_b64: String,
+    },
+    /// Hytale : `/auth persistence Encrypted` puis `/auth login device` (serveur démarré).
+    HytaleLogin {
+        server: String,
+    },
+    /// Hytale : options de lancement.
+    ConfigureHytale {
+        server: String,
+        #[serde(default)]
+        port: Option<u16>,
+        #[serde(default)]
+        auth_mode: Option<HytaleAuth>,
+        /// 0 = désactive les sauvegardes intégrées.
+        #[serde(default)]
+        backup_minutes: Option<u32>,
+    },
+    /// Hytale : télécharge la dernière version du canal (serveur arrêté).
+    UpdateHytale {
+        server: String,
+    },
+    ClearJobs,
+    Rescan,
+    /// Droits de la session courante.
+    WhoAmI,
+}
+
+impl Request {
+    /// Opération sur les fichiers d'un serveur ?
+    #[must_use]
+    pub const fn is_file_op(&self) -> bool {
+        matches!(
+            self,
+            Self::ListFiles { .. }
+                | Self::ReadFile { .. }
+                | Self::WriteFile { .. }
+                | Self::EditFile { .. }
+                | Self::DeleteFile { .. }
+        )
+    }
+
+    /// L'opération agit-elle sur un processus vivant (donc doit passer par l'hôte) ?
+    #[must_use]
+    pub const fn needs_host(&self) -> bool {
+        matches!(
+            self,
+            Self::StartServer { .. }
+                | Self::StopServer { .. }
+                | Self::RestartServer { .. }
+                | Self::KillServer { .. }
+                | Self::WaitUntilReady { .. }
+                | Self::SendCommand { .. }
+                | Self::GetLogs { .. }
+                | Self::HytaleLogin { .. }
+        )
+    }
+}
+
+fn to_value<T: Serialize>(v: &T) -> Result<Value> {
+    serde_json::to_value(v).map_err(|source| Error::Json {
+        context: "réponse".into(),
+        source,
+    })
+}
+
+/// Exécute une requête sur le gestionnaire.
+///
+/// # Errors
+/// Celles de l'opération demandée.
+#[allow(clippy::too_many_lines)]
+pub fn handle(m: &Manager, req: Request) -> Result<Value> {
+    match req {
+        Request::ListServers => to_value(&m.list()),
+        Request::ServerInfo { server } => to_value(&m.detail(&server)?),
+        Request::StartServer { server } => {
+            m.start(&server)?;
+            Ok(
+                json!({"started": server, "hint": "utilise wait_until_ready pour attendre la fin du démarrage"}),
+            )
+        }
+        Request::StopServer { server } => m.stop(&server).map(|()| json!({"stopping": server})),
+        Request::RestartServer { server } => {
+            m.tracked(format!("Redémarrage de {server}"), |_| m.restart(&server))?;
+            Ok(json!({"restarted": server}))
+        }
+        Request::KillServer { server } => m.kill(&server).map(|()| json!({"killed": server})),
+        Request::WaitUntilReady {
+            server,
+            timeout_secs,
+        } => {
+            let timeout = Duration::from_secs(timeout_secs.unwrap_or(180).min(900));
+            let state = m.wait_ready(&server, timeout)?;
+            to_value(&state)
+        }
+        Request::SendCommand {
+            server,
+            command,
+            no_wait,
+        } => {
+            let before = m.logs(&server, 0, 1)?.last().map_or(0, |l| l.seq);
+            m.send_command(&server, &command)?;
+            if no_wait {
+                return Ok(json!({"sent": command}));
+            }
+            std::thread::sleep(Duration::from_millis(800));
+            let output: Vec<String> = m
+                .logs(&server, before, 50)?
+                .into_iter()
+                .map(|l| l.text)
+                .collect();
+            Ok(json!({"sent": command, "output": output}))
+        }
+        Request::GetLogs {
+            server,
+            lines,
+            since,
+        } => to_value(&m.logs(&server, since.unwrap_or(0), lines.unwrap_or(100).min(2000))?),
+        Request::ReadLogFile { server, lines } => {
+            to_value(&m.latest_log_file(&server, lines.unwrap_or(200).min(5000))?)
+        }
+        Request::CreateServer(spec) => {
+            let title = match &spec.flavor {
+                install::FlavorRequest::Hytale { patchline } => {
+                    format!("Création de {} (Hytale {})", spec.name, patchline.label())
+                }
+                other => format!(
+                    "Création de {} ({} {})",
+                    spec.name,
+                    other.kind(),
+                    spec.mc_version
+                ),
+            };
+            to_value(&m.tracked(title, |step| m.create(&spec, step))?)
+        }
+        Request::ImportModpack {
+            project,
+            mc_version,
+            name,
+            memory_mb,
+            accept_eula,
+        } => {
+            let summary = m.tracked(format!("Import du modpack {project}"), |step| {
+                m.import_modrinth_pack(
+                    &project,
+                    mc_version.as_deref(),
+                    name.as_deref(),
+                    memory_mb,
+                    accept_eula,
+                    step,
+                )
+            })?;
+            to_value(&summary)
+        }
+        Request::ImportExisting { path, name } => {
+            to_value(&m.import_existing(&path, name.as_deref())?)
+        }
+        Request::AcceptEula { server } => {
+            m.accept_eula(&server).map(|()| json!({"eula": "acceptée"}))
+        }
+        Request::GetProperties { server } => {
+            let map: BTreeMap<String, String> = m.properties(&server)?.into_iter().collect();
+            to_value(&map)
+        }
+        Request::SetProperties { server, properties } => {
+            let changes: Vec<(String, String)> = properties.into_iter().collect();
+            m.set_properties(&server, &changes)?;
+            Ok(json!({"updated": changes.len(), "note": "redémarre le serveur pour appliquer"}))
+        }
+        Request::UpdateSettings {
+            server,
+            min_memory_mb,
+            max_memory_mb,
+            java_path,
+            jvm_args,
+            auto_restart,
+        } => {
+            let current = m.detail(&server)?.config;
+            let memory = Memory::new(
+                min_memory_mb.unwrap_or_else(|| current.memory.min_mb()),
+                max_memory_mb.unwrap_or_else(|| current.memory.max_mb()),
+            )
+            .map_err(Error::Invalid)?;
+            m.update_settings(
+                &server,
+                Settings {
+                    memory,
+                    java_path: java_path.or(current.java_path),
+                    jvm_args: jvm_args.unwrap_or(current.jvm_args),
+                    auto_restart: auto_restart.unwrap_or(current.auto_restart),
+                },
+            )?;
+            to_value(&m.detail(&server)?.config)
+        }
+        Request::ListContent { server } => to_value(&m.content(&server)?),
+        Request::SearchContent { server, query } => to_value(&m.search_content(&server, &query)?),
+        Request::InstallContent { server, project } => {
+            let files = m.tracked(format!("Installation de {project} sur {server}"), |step| {
+                m.install_content(&server, &project, step)
+            })?;
+            Ok(
+                json!({"installed": files, "note": "redémarre le serveur pour charger les nouveaux mods"}),
+            )
+        }
+        Request::SetContentEnabled {
+            server,
+            file,
+            enabled,
+        } => m
+            .set_content_enabled(&server, &file, enabled)
+            .map(|()| json!({"file": file, "enabled": enabled})),
+        Request::RemoveContent { server, file } => m
+            .remove_content(&server, &file)
+            .map(|()| json!({"removed": file})),
+        Request::Backup { server } => {
+            let file = m.tracked(format!("Sauvegarde de {server}"), |step| {
+                m.backup(&server, step)
+            })?;
+            Ok(json!({"backup": file}))
+        }
+        Request::ListBackups { server } => to_value(&m.backups(&server)?),
+        Request::ListVersions {
+            flavor,
+            mc_version,
+            snapshots,
+        } => match mc_version {
+            Some(mc) => to_value(&json!({
+                "minecraft": mc,
+                "loader_versions": install::loader_versions(flavor, &mc)?.into_iter().take(30).collect::<Vec<_>>()
+            })),
+            None => to_value(
+                &install::game_versions(flavor, snapshots)?
+                    .into_iter()
+                    .take(60)
+                    .collect::<Vec<_>>(),
+            ),
+        },
+        Request::SearchModpacks { query, mc_version } => to_value(&modrinth::search(
+            &query,
+            "modpack",
+            &[],
+            mc_version.as_deref(),
+            15,
+        )?),
+        Request::ListJava => to_value(&m.javas()),
+        Request::ListJobs => to_value(&m.jobs()),
+        Request::ListFiles {
+            server,
+            path,
+            recursive,
+        } => to_value(&m.list_files(&server, path.as_deref(), recursive)?),
+        Request::ReadFile { server, path } => to_value(&m.read_file(&server, &path)?),
+        Request::WriteFile {
+            server,
+            path,
+            content,
+        } => {
+            let w = m.write_file(&server, &path, &content)?;
+            Ok(
+                json!({"written": w, "note": "les fichiers de config sont relus au redémarrage du serveur"}),
+            )
+        }
+        Request::EditFile {
+            server,
+            path,
+            old_text,
+            new_text,
+        } => to_value(&m.edit_file(&server, &path, &old_text, &new_text)?),
+        Request::DeleteFile { server, path } => {
+            let saved = m.delete_file(&server, &path)?;
+            Ok(json!({"deleted": path, "previous_saved_to": saved}))
+        }
+        Request::GetMetrics { server, detailed } => {
+            let mut metrics = m.metrics(&server)?;
+            if !detailed && let Some(live) = metrics.live.as_mut() {
+                let skip = live.history.len().saturating_sub(15);
+                live.history.drain(..skip);
+                live.threads.truncate(15);
+            }
+            to_value(&metrics)
+        }
+        Request::SetCpuCores { server, cores } => {
+            m.set_cpu(&server, crate::model::CpuAllocation::from_cores(cores))?;
+            Ok(json!({"cpu": m.metrics(&server)?.cpu}))
+        }
+        Request::CpuTopology => to_value(&crate::topology::detect()),
+        Request::DeleteServer {
+            server,
+            delete_files,
+        } => m
+            .delete(&server, delete_files)
+            .map(|()| json!({"deleted": server})),
+        Request::ImportMrpackData {
+            file_name,
+            data_b64,
+            name,
+            memory_mb,
+            accept_eula,
+        } => {
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data_b64.as_bytes())
+                .map_err(|e| Error::Invalid(format!("modpack mal encodé : {e}")))?;
+            let safe: String = file_name
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                .collect();
+            let path = m.paths().cache_dir.join(format!("upload-{safe}"));
+            std::fs::write(&path, bytes).at(&path)?;
+            let result = m.tracked(format!("Import de {file_name}"), |step| {
+                m.import_mrpack(&path, name.as_deref(), memory_mb, accept_eula, step)
+            });
+            let _ = std::fs::remove_file(&path);
+            to_value(&result?)
+        }
+        Request::AddContentFile {
+            server,
+            file,
+            data_b64,
+        } => {
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data_b64.as_bytes())
+                .map_err(|e| Error::Invalid(format!("fichier mal encodé : {e}")))?;
+            let added = m.add_content_file(&server, &file, &bytes)?;
+            Ok(json!({"added": added}))
+        }
+        Request::HytaleLogin { server } => {
+            m.hytale_login(&server)?;
+            Ok(json!({
+                "requested": server,
+                "hint": "l'URL d'autorisation apparaît dans les logs et dans server_info.auth_url (valable 15 min)"
+            }))
+        }
+        Request::ConfigureHytale {
+            server,
+            port,
+            auth_mode,
+            backup_minutes,
+        } => to_value(&m.configure_hytale(&server, port, auth_mode, backup_minutes)?),
+        Request::UpdateHytale { server } => {
+            let message = m.tracked(format!("Mise à jour Hytale de {server}"), |step| {
+                m.update_hytale(&server, step)
+            })?;
+            Ok(json!({"updated": message}))
+        }
+        Request::ClearJobs => {
+            m.clear_finished_jobs();
+            Ok(json!({"cleared": true}))
+        }
+        Request::WhoAmI => Ok(json!({"id": "local", "label": "ce PC", "role": "admin"})),
+        Request::Rescan => {
+            m.rescan();
+            Ok(json!({"rescanned": true}))
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Wire {
+    ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// Traite une ligne de requête et renvoie la réponse JSON (`{"ok":…}`).
+#[must_use]
+pub fn respond_value(manager: &Manager, line: &str) -> Value {
+    serde_json::to_value(respond(manager, line)).unwrap_or(Value::Null)
+}
+
+/// Interprète une ligne de réponse.
+///
+/// # Errors
+/// Réponse illisible ou erreur renvoyée par l'hôte.
+pub fn parse_wire(line: &str) -> Result<Value> {
+    let wire: Wire = serde_json::from_str(line).map_err(|source| Error::Json {
+        context: "réponse de l'hôte".into(),
+        source,
+    })?;
+    if wire.ok {
+        Ok(wire.data.unwrap_or(Value::Null))
+    } else {
+        Err(Error::Invalid(
+            wire.error.unwrap_or_else(|| "erreur inconnue".into()),
+        ))
+    }
+}
+
+fn respond(manager: &Manager, line: &str) -> Wire {
+    let result = serde_json::from_str::<Request>(line)
+        .map_err(|e| Error::Invalid(format!("requête invalide : {e}")))
+        .and_then(|req| handle(manager, req));
+    match result {
+        Ok(data) => Wire {
+            ok: true,
+            data: Some(data),
+            error: None,
+        },
+        Err(e) => Wire {
+            ok: false,
+            data: None,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+/// Publie le gestionnaire sur le socket Unix (thread en arrière-plan).
+///
+/// # Errors
+/// Une autre instance écoute déjà, ou le socket ne peut pas être créé.
+pub fn serve(manager: &Arc<Manager>) -> Result<()> {
+    let path = manager.paths().socket.clone();
+    if UnixStream::connect(&path).is_ok() {
+        return Err(Error::HostAlreadyRunning(path));
+    }
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).at(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).at(&path)?;
+    let manager = Arc::downgrade(manager);
+    std::thread::spawn(move || {
+        listener.incoming().flatten().for_each(|stream| {
+            let manager = std::sync::Weak::clone(&manager);
+            std::thread::spawn(move || {
+                let Ok(read_half) = stream.try_clone() else {
+                    return;
+                };
+                let mut writer = stream;
+                BufReader::new(read_half)
+                    .lines()
+                    .map_while(std::result::Result::ok)
+                    .filter(|l| !l.trim().is_empty())
+                    .try_for_each(|line| {
+                        let Some(m) = manager.upgrade() else {
+                            return Err(());
+                        };
+                        let wire = respond(&m, &line);
+                        let text = serde_json::to_string(&wire).map_err(drop)?;
+                        writeln!(writer, "{text}").map_err(drop)
+                    })
+                    .ok();
+            });
+        });
+    });
+    Ok(())
+}
+
+/// Client du socket de contrôle.
+#[derive(Debug)]
+pub struct Client {
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
+}
+
+impl Client {
+    /// Se connecte à l'instance hôte.
+    ///
+    /// # Errors
+    /// [`Error::NeedsHost`] si aucune instance n'écoute.
+    pub fn connect(socket: &Path) -> Result<Self> {
+        let stream = UnixStream::connect(socket).map_err(|_| Error::NeedsHost)?;
+        let reader = BufReader::new(stream.try_clone().at(socket)?);
+        Ok(Self {
+            reader,
+            writer: stream,
+        })
+    }
+
+    /// Envoie une requête et attend la réponse.
+    ///
+    /// # Errors
+    /// Erreur de transport ou erreur renvoyée par l'hôte.
+    pub fn call(&mut self, req: &Request) -> Result<Value> {
+        let text = serde_json::to_string(req).map_err(|source| Error::Json {
+            context: "requête".into(),
+            source,
+        })?;
+        writeln!(self.writer, "{text}").map_err(|_| Error::NeedsHost)?;
+        let mut line = String::new();
+        self.reader
+            .read_line(&mut line)
+            .map_err(|_| Error::NeedsHost)?;
+        parse_wire(&line)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_from_tool_arguments() {
+        let req: Request = serde_json::from_value(json!({
+            "op": "create_server", "name": "Test", "mc_version": "1.21.1",
+            "flavor": {"type": "neoforge"}, "accept_eula": true
+        }))
+        .expect("requête valide");
+        assert!(matches!(req, Request::CreateServer(ref s) if s.name == "Test"));
+        assert!(!req.needs_host());
+        let logs: Request =
+            serde_json::from_value(json!({"op": "get_logs", "server": "a"})).expect("ok");
+        assert!(logs.needs_host());
+    }
+}

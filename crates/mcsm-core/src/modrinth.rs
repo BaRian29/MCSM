@@ -1,0 +1,231 @@
+//! Client Modrinth : recherche et installation de mods/plugins (avec dépendances) et de modpacks.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+use crate::http::{self, Checksum, urlencode};
+
+const API: &str = "https://api.modrinth.com/v2";
+
+/// Résultat de recherche.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hit {
+    pub project_id: String,
+    pub slug: String,
+    pub title: String,
+    pub description: String,
+    pub downloads: u64,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub server_side: String,
+    #[serde(default)]
+    pub categories: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchResponse {
+    hits: Vec<Hit>,
+}
+
+/// Une version publiée d'un projet.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Version {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub version_number: String,
+    #[serde(default)]
+    pub version_type: String,
+    #[serde(default)]
+    pub game_versions: Vec<String>,
+    #[serde(default)]
+    pub loaders: Vec<String>,
+    pub files: Vec<VersionFile>,
+    #[serde(default)]
+    pub dependencies: Vec<Dependency>,
+}
+
+/// Fichier d'une version.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct VersionFile {
+    pub url: String,
+    pub filename: String,
+    #[serde(default)]
+    pub primary: bool,
+    pub hashes: Hashes,
+}
+
+/// Empreintes d'un fichier.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Hashes {
+    pub sha1: String,
+}
+
+/// Dépendance d'une version.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Dependency {
+    pub project_id: Option<String>,
+    pub version_id: Option<String>,
+    pub dependency_type: String,
+}
+
+impl Version {
+    /// Fichier principal (ou le premier).
+    #[must_use]
+    pub fn primary_file(&self) -> Option<&VersionFile> {
+        self.files
+            .iter()
+            .find(|f| f.primary)
+            .or_else(|| self.files.first())
+    }
+}
+
+fn json_list(items: &[&str]) -> String {
+    let quoted: Vec<String> = items.iter().map(|i| format!("\"{i}\"")).collect();
+    format!("[{}]", quoted.join(","))
+}
+
+/// Recherche des projets côté serveur.
+/// `project_type` : `mod`, `plugin` ou `modpack`. `loaders` vide = pas de filtre.
+///
+/// # Errors
+/// Erreur réseau ou JSON.
+pub fn search(
+    query: &str,
+    project_type: &str,
+    loaders: &[&str],
+    mc: Option<&str>,
+    limit: u8,
+) -> Result<Vec<Hit>> {
+    let mut facets = vec![
+        format!("[\"project_type:{project_type}\"]"),
+        "[\"server_side:required\",\"server_side:optional\"]".to_owned(),
+    ];
+    if !loaders.is_empty() {
+        let cats: Vec<String> = loaders.iter().map(|l| format!("categories:{l}")).collect();
+        facets.push(json_list(
+            &cats.iter().map(String::as_str).collect::<Vec<_>>(),
+        ));
+    }
+    if let Some(mc) = mc {
+        facets.push(format!("[\"versions:{mc}\"]"));
+    }
+    let facets = format!("[{}]", facets.join(","));
+    let url = format!(
+        "{API}/search?query={}&limit={limit}&index=relevance&facets={}",
+        urlencode(query),
+        urlencode(&facets)
+    );
+    Ok(http::get_json::<SearchResponse>(&url)?.hits)
+}
+
+/// Versions d'un projet compatibles avec ces chargeurs / cette version de jeu (récentes d'abord).
+///
+/// # Errors
+/// Erreur réseau ou JSON.
+pub fn versions(project: &str, loaders: &[&str], mc: Option<&str>) -> Result<Vec<Version>> {
+    let loaders =
+        (!loaders.is_empty()).then(|| format!("loaders={}", urlencode(&json_list(loaders))));
+    let games = mc.map(|mc| format!("game_versions={}", urlencode(&json_list(&[mc]))));
+    let query: Vec<String> = loaders.into_iter().chain(games).collect();
+    http::get_json(&format!(
+        "{API}/project/{}/version?{}",
+        urlencode(project),
+        query.join("&")
+    ))
+}
+
+/// Meilleure version : release d'abord, sinon la plus récente.
+///
+/// # Errors
+/// Aucune version compatible.
+pub fn best_version(project: &str, loaders: &[&str], mc: Option<&str>) -> Result<Version> {
+    let list = versions(project, loaders, mc)?;
+    list.iter()
+        .find(|v| v.version_type == "release")
+        .or_else(|| list.first())
+        .cloned()
+        .ok_or_else(|| {
+            Error::NoVersion(format!(
+                "« {project} » n'a pas de version pour {} / {}",
+                loaders.join(","),
+                mc.unwrap_or("?")
+            ))
+        })
+}
+
+/// Installe un projet et ses dépendances obligatoires dans `target_dir`.
+/// Renvoie les fichiers téléchargés.
+///
+/// # Errors
+/// Projet introuvable, erreur réseau ou checksum.
+pub fn install(
+    target_dir: &Path,
+    project: &str,
+    loaders: &[&str],
+    mc: &str,
+    step: &dyn Fn(&str),
+) -> Result<Vec<String>> {
+    let mut seen = BTreeSet::new();
+    let mut installed = Vec::new();
+    install_rec(
+        target_dir,
+        project,
+        None,
+        loaders,
+        mc,
+        step,
+        &mut seen,
+        &mut installed,
+    )?;
+    Ok(installed)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_rec(
+    dir: &Path,
+    project: &str,
+    version_id: Option<&str>,
+    loaders: &[&str],
+    mc: &str,
+    step: &dyn Fn(&str),
+    seen: &mut BTreeSet<String>,
+    installed: &mut Vec<String>,
+) -> Result<()> {
+    let version = match version_id {
+        Some(id) => http::get_json::<Version>(&format!("{API}/version/{}", urlencode(id)))?,
+        None => best_version(project, loaders, Some(mc))?,
+    };
+    if !seen.insert(version.project_id.clone()) {
+        return Ok(());
+    }
+    let file = version
+        .primary_file()
+        .ok_or_else(|| Error::NoVersion(format!("{} : aucun fichier", version.name)))?;
+    let dest = dir.join(&file.filename);
+    if !dest.exists() {
+        step(&format!("Téléchargement de {}", file.filename));
+        http::download(
+            &file.url,
+            &dest,
+            Some(&Checksum::Sha1(file.hashes.sha1.clone())),
+            &|_, _| {},
+        )?;
+        installed.push(file.filename.clone());
+    }
+    version
+        .dependencies
+        .iter()
+        .filter(|d| d.dependency_type == "required")
+        .try_for_each(|dep| match (&dep.project_id, &dep.version_id) {
+            (_, Some(vid)) => install_rec(dir, "", Some(vid), loaders, mc, step, seen, installed),
+            (Some(pid), None) if !seen.contains(pid) => {
+                install_rec(dir, pid, None, loaders, mc, step, seen, installed)
+            }
+            _ => Ok(()),
+        })
+}

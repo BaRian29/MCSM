@@ -1,0 +1,63 @@
+[workspace]
+resolver = "3"
+members = ["crates/mcsm-core", "crates/mcsm"]
+
+[workspace.package]
+version = "0.7.2"
+edition = "2024"
+license = "MIT"
+rust-version = "1.88"
+
+[workspace.dependencies]
+mcsm-core = { path = "crates/mcsm-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+toml = "0.9"
+thiserror = "2"
+anyhow = "1"
+ureq = { version = "3", features = ["json", "platform-verifier"] }
+sha2 = "0.10"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+argon2 = "0.5"
+getrandom = "0.3"
+base64 = "0.22"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+sha1 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "6"
+clap = "4"
+eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
+egui = { version = "0.37", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
+rfd = "0.15"
+
+[workspace.lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+
+# Deny panic-prone operations
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+unreachable = "deny"
+unimplemented = "deny"
+string_slice = "deny"
+panic_in_result_fn = "deny"
+panic = "deny"
+exit = "deny"
+as_conversions = "deny"
+
+# Already part of `pedantic`, repeated here for documentation
+enum_glob_use = "deny"
+unchecked_time_subtraction = "deny"
+
+# Additional opinionated idiom lints
+clone_on_ref_ptr = "deny"
+clone_on_copy = "deny"
+undocumented_unsafe_blocks = "forbid"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

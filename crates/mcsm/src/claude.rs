@@ -1,0 +1,351 @@
+//! Pilotage de Claude Code en mode non interactif (`claude -p --output-format stream-json`)
+//! pour l'onglet Claude, et enregistrement du serveur MCP dans Claude Code.
+
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde_json::{Value, json};
+
+/// Préfixe des outils MCSM vus par Claude.
+pub const TOOL_PREFIX: &str = "mcp__mcsm__";
+
+/// Ce que Claude renvoie au fil de l'eau.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Session(String),
+    Text(String),
+    ToolUse {
+        name: String,
+        input: String,
+    },
+    ToolResult {
+        is_error: bool,
+        text: String,
+    },
+    Done {
+        cost_usd: Option<f64>,
+        error: Option<String>,
+    },
+    Stderr(String),
+}
+
+/// Trouve l'exécutable `claude` (PATH, puis emplacements d'installation courants).
+#[must_use]
+pub fn find_binary() -> Option<PathBuf> {
+    let from_path = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .map(|dir| dir.join("claude"));
+    let home = dirs::home_dir();
+    let usual = [
+        ".local/bin/claude",
+        ".claude/local/claude",
+        ".npm-global/bin/claude",
+    ]
+    .into_iter()
+    .filter_map(|rel| home.as_ref().map(|h| h.join(rel)));
+    from_path
+        .chain(usual)
+        .chain(std::iter::once(PathBuf::from("/usr/bin/claude")))
+        .find(|p| p.is_file())
+}
+
+fn text_of(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|i| i.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => other.to_string(),
+    }
+}
+
+/// Traduit une ligne `stream-json` en événements.
+#[must_use]
+pub fn parse_line(line: &str) -> Vec<Event> {
+    let Ok(msg) = serde_json::from_str::<Value>(line) else {
+        return Vec::new();
+    };
+    let blocks = || {
+        msg.pointer("/message/content")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    match msg.get("type").and_then(Value::as_str) {
+        Some("system") => msg
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(|s| Event::Session(s.to_owned()))
+            .into_iter()
+            .collect(),
+        Some("assistant") => blocks()
+            .iter()
+            .filter_map(|b| match b.get("type").and_then(Value::as_str) {
+                Some("text") => b
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .filter(|t| !t.trim().is_empty())
+                    .map(|t| Event::Text(t.to_owned())),
+                Some("tool_use") => Some(Event::ToolUse {
+                    name: b
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("?")
+                        .to_owned(),
+                    input: b.get("input").map(Value::to_string).unwrap_or_default(),
+                }),
+                _ => None,
+            })
+            .collect(),
+        Some("user") => blocks()
+            .iter()
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+            .map(|b| Event::ToolResult {
+                is_error: b.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+                text: b.get("content").map(text_of).unwrap_or_default(),
+            })
+            .collect(),
+        Some("result") => {
+            let is_error = msg
+                .get("is_error")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            vec![Event::Done {
+                cost_usd: msg.get("total_cost_usd").and_then(Value::as_f64),
+                error: is_error.then(|| {
+                    msg.get("result")
+                        .and_then(Value::as_str)
+                        .or_else(|| msg.get("subtype").and_then(Value::as_str))
+                        .unwrap_or("erreur")
+                        .to_owned()
+                }),
+            }]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Options d'une requête à Claude.
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub binary: PathBuf,
+    pub exe: PathBuf,
+    pub workdir: PathBuf,
+    pub mcp_config: PathBuf,
+    /// Arguments de `mcsm` pour le serveur MCP (`["mcp"]` ou `["mcp", "--remote", nom]`).
+    pub mcp_args: Vec<String>,
+    pub model: String,
+    pub file_access: bool,
+    pub resume: Option<String>,
+    pub context: String,
+}
+
+/// Une requête en cours.
+#[derive(Debug)]
+pub struct Run {
+    child: Arc<Mutex<Child>>,
+    pub events: Receiver<Event>,
+}
+
+impl Run {
+    /// Interrompt Claude.
+    pub fn cancel(&self) {
+        let _ = self
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .kill();
+    }
+
+    /// Le processus est-il terminé ?
+    #[must_use]
+    pub fn finished(&self) -> bool {
+        self.child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .try_wait()
+            .is_ok_and(|s| s.is_some())
+    }
+}
+
+/// Écrit la config MCP pointant vers `mcsm mcp`.
+///
+/// # Errors
+/// Erreur d'écriture.
+pub fn write_mcp_config(path: &Path, exe: &Path, args: &[String]) -> std::io::Result<()> {
+    let config = json!({
+        "mcpServers": {"mcsm": {"type": "stdio", "command": exe, "args": args}}
+    });
+    std::fs::write(path, serde_json::to_vec_pretty(&config)?)
+}
+
+/// Lance `claude -p` et diffuse ses événements ; `wake` est appelé à chaque événement.
+///
+/// # Errors
+/// Impossible de lancer `claude`.
+pub fn spawn(
+    opts: &Options,
+    prompt: &str,
+    wake: impl Fn() + Send + Sync + 'static,
+) -> std::io::Result<Run> {
+    write_mcp_config(&opts.mcp_config, &opts.exe, &opts.mcp_args)?;
+    // Fichiers : uniquement via les outils MCSM (confinés au dossier du serveur, historisés),
+    // en local comme sur un hôte distant. Sans autorisation, les outils d'écriture sont bloqués.
+    let denied = [
+        "mcp__mcsm__write_file",
+        "mcp__mcsm__edit_file",
+        "mcp__mcsm__delete_file",
+    ];
+    let system = format!(
+        "Tu es l'assistant intégré à MCSM, un gestionnaire de serveurs Minecraft sur CachyOS (Arch Linux). \
+Agis via les outils mcp__mcsm__* (liste d'abord les serveurs si besoin). Réponds en français, \
+de façon concise. N'accepte jamais l'EULA Minecraft sans l'accord explicite de l'utilisateur. \
+Pour les fichiers des serveurs, utilise list_files/read_file/edit_file de MCSM. {}{}",
+        if opts.file_access {
+            ""
+        } else {
+            "L'utilisateur n'a PAS autorisé la modification des fichiers : tu peux les lire, pas les écrire. "
+        },
+        opts.context
+    );
+    let mut cmd = Command::new(&opts.binary);
+    cmd.arg("-p")
+        .arg(prompt)
+        .args(["--output-format", "stream-json", "--verbose"])
+        .arg("--mcp-config")
+        .arg(&opts.mcp_config)
+        .arg("--allowedTools")
+        .arg("mcp__mcsm")
+        .arg("--append-system-prompt")
+        .arg(system)
+        .current_dir(&opts.workdir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if !opts.file_access {
+        cmd.arg("--disallowedTools").arg(denied.join(","));
+    }
+    if !opts.model.trim().is_empty() {
+        cmd.arg("--model").arg(opts.model.trim());
+    }
+    if let Some(session) = &opts.resume {
+        cmd.arg("--resume").arg(session);
+    }
+    let mut child = cmd.spawn()?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (tx, rx) = mpsc::channel();
+    let wake = Arc::new(wake);
+    if let Some(out) = stdout {
+        let tx = tx.clone();
+        let wake = Arc::clone(&wake);
+        std::thread::spawn(move || {
+            BufReader::new(out)
+                .lines()
+                .map_while(Result::ok)
+                .flat_map(|l| parse_line(&l))
+                .try_for_each(|ev| {
+                    let sent = tx.send(ev);
+                    wake();
+                    sent
+                })
+                .ok();
+        });
+    }
+    if let Some(err) = stderr {
+        std::thread::spawn(move || {
+            BufReader::new(err)
+                .lines()
+                .map_while(Result::ok)
+                .filter(|l| !l.trim().is_empty())
+                .try_for_each(|l| {
+                    let sent = tx.send(Event::Stderr(l));
+                    wake();
+                    sent
+                })
+                .ok();
+        });
+    }
+    Ok(Run {
+        child: Arc::new(Mutex::new(child)),
+        events: rx,
+    })
+}
+
+/// `claude mcp add --scope user mcsm -- <exe> mcp` (après suppression d'une ancienne entrée).
+///
+/// # Errors
+/// Impossible de lancer `claude`.
+pub fn register_mcp(binary: &Path, exe: &Path, remote: Option<&str>) -> std::io::Result<String> {
+    // `mcsm` pour ce PC, `mcsm-<hôte>` pour un hôte distant.
+    let name = remote.map_or_else(|| "mcsm".to_owned(), |r| format!("mcsm-{r}"));
+    let _ = Command::new(binary)
+        .args(["mcp", "remove", "--scope", "user", &name])
+        .output();
+    let mut cmd = Command::new(binary);
+    cmd.args(["mcp", "add", "--scope", "user", &name, "--"])
+        .arg(exe)
+        .arg("mcp");
+    if let Some(r) = remote {
+        cmd.args(["--remote", r]);
+    }
+    let out = cmd.output()?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(if out.status.success() {
+        format!("✔ {}", text.trim())
+    } else {
+        format!("✖ {}", text.trim())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_stream_json() {
+        assert_eq!(
+            parse_line(r#"{"type":"system","subtype":"init","session_id":"abc"}"#),
+            [Event::Session("abc".into())]
+        );
+        let assistant = r#"{"type":"assistant","message":{"content":[
+            {"type":"text","text":"Je regarde."},
+            {"type":"tool_use","id":"t1","name":"mcp__mcsm__list_servers","input":{}}]}}"#;
+        assert_eq!(
+            parse_line(&assistant.replace('\n', "")),
+            [
+                Event::Text("Je regarde.".into()),
+                Event::ToolUse {
+                    name: "mcp__mcsm__list_servers".into(),
+                    input: "{}".into()
+                }
+            ]
+        );
+        let user = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"[]"}]}]}}"#;
+        assert_eq!(
+            parse_line(user),
+            [Event::ToolResult {
+                is_error: false,
+                text: "[]".into()
+            }]
+        );
+        let done = r#"{"type":"result","subtype":"success","is_error":false,"result":"ok","total_cost_usd":0.01}"#;
+        assert_eq!(
+            parse_line(done),
+            [Event::Done {
+                cost_usd: Some(0.01),
+                error: None
+            }]
+        );
+    }
+}

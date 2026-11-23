@@ -1,0 +1,28 @@
+[package]
+name = "mcsm"
+description = "Minecraft Server Manager — GUI thème CachyOS, serveurs moddés, intégration Claude Code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "mcsm"
+path = "src/main.rs"
+
+[dependencies]
+ksni = { version = "0.3.7", default-features = false, features = ["blocking", "async-io"] }
+mcsm-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+eframe.workspace = true
+egui.workspace = true
+rfd.workspace = true
+dirs.workspace = true
+base64.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,230 @@
+//! Registre des serveurs connus : dossiers gérés + serveurs importés.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, IoContext, Result};
+use crate::install::slugify;
+use crate::model::{Flavor, Launch, ServerConfig, ServerId};
+use crate::paths::Paths;
+
+/// Nom du fichier de configuration d'un serveur.
+pub const CONFIG_FILE: &str = "mcsm.toml";
+
+/// Configuration globale (`~/.config/mcsm/config.toml`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlobalConfig {
+    /// Serveurs importés hors de `servers_dir`.
+    #[serde(default)]
+    pub imported: Vec<PathBuf>,
+    /// Modèle Claude à utiliser dans l'onglet Claude (vide = défaut de Claude Code).
+    #[serde(default)]
+    pub claude_model: String,
+    /// Autoriser Claude à lire/éditer les fichiers des serveurs depuis l'onglet Claude.
+    #[serde(default)]
+    pub claude_file_access: bool,
+    /// Accès distant (côté hôte).
+    #[serde(default)]
+    pub remote: crate::remote::HostSettings,
+}
+
+impl GlobalConfig {
+    /// Charge la configuration (défaut si absente).
+    ///
+    /// # Errors
+    /// Fichier illisible ou TOML invalide.
+    pub fn load(paths: &Paths) -> Result<Self> {
+        let file = paths.config_file();
+        if !file.exists() {
+            return Ok(Self::default());
+        }
+        let text = std::fs::read_to_string(&file).at(&file)?;
+        toml::from_str(&text).map_err(|source| Error::TomlDe { path: file, source })
+    }
+
+    /// Sauvegarde la configuration.
+    ///
+    /// # Errors
+    /// Erreur d'écriture.
+    pub fn save(&self, paths: &Paths) -> Result<()> {
+        let file = paths.config_file();
+        std::fs::write(&file, toml::to_string_pretty(self)?).at(&file)
+    }
+}
+
+/// Lit `mcsm.toml` dans un dossier serveur.
+///
+/// # Errors
+/// Fichier illisible ou TOML invalide.
+pub fn load_config(dir: &Path) -> Result<ServerConfig> {
+    let file = dir.join(CONFIG_FILE);
+    let text = std::fs::read_to_string(&file).at(&file)?;
+    toml::from_str(&text).map_err(|source| Error::TomlDe { path: file, source })
+}
+
+/// Écrit `mcsm.toml` dans un dossier serveur.
+///
+/// # Errors
+/// Erreur d'écriture.
+pub fn save_config(dir: &Path, config: &ServerConfig) -> Result<()> {
+    let file = dir.join(CONFIG_FILE);
+    std::fs::write(&file, toml::to_string_pretty(config)?).at(&file)
+}
+
+/// Un serveur enregistré.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub dir: PathBuf,
+    pub config: ServerConfig,
+}
+
+/// Ensemble des serveurs connus, indexés par identifiant.
+#[derive(Debug, Default)]
+pub struct Registry {
+    entries: BTreeMap<ServerId, Entry>,
+}
+
+impl Registry {
+    /// Scanne `servers_dir` et les dossiers importés.
+    #[must_use]
+    pub fn scan(paths: &Paths, global: &GlobalConfig) -> (Self, Vec<String>) {
+        let managed = std::fs::read_dir(&paths.servers_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.join(CONFIG_FILE).is_file());
+        let mut registry = Self::default();
+        let warnings = managed
+            .chain(global.imported.iter().cloned())
+            .filter_map(|dir| match load_config(&dir) {
+                Ok(config) => {
+                    registry.insert(dir, config);
+                    None
+                }
+                Err(e) => Some(e.to_string()),
+            })
+            .collect();
+        (registry, warnings)
+    }
+
+    /// Ajoute un serveur ; l'identifiant est dérivé du nom du dossier.
+    pub fn insert(&mut self, dir: PathBuf, config: ServerConfig) -> ServerId {
+        if let Some((id, _)) = self.entries.iter().find(|(_, e)| e.dir == dir) {
+            let id = id.clone();
+            if let Some(entry) = self.entries.get_mut(&id) {
+                entry.config = config;
+            }
+            return id;
+        }
+        let base = dir
+            .file_name()
+            .map_or_else(|| slugify(&config.name), |n| slugify(&n.to_string_lossy()));
+        let id = std::iter::once(base.clone())
+            .chain((2_u32..10_000).map(|i| format!("{base}-{i}")))
+            .map(ServerId)
+            .find(|id| !self.entries.contains_key(id))
+            .unwrap_or(ServerId(base));
+        self.entries.insert(id.clone(), Entry { dir, config });
+        id
+    }
+
+    /// Retire un serveur du registre.
+    pub fn remove(&mut self, id: &ServerId) -> Option<Entry> {
+        self.entries.remove(id)
+    }
+
+    /// Recherche par identifiant ou, à défaut, par nom (insensible à la casse).
+    ///
+    /// # Errors
+    /// [`Error::UnknownServer`].
+    pub fn resolve(&self, key: &str) -> Result<(&ServerId, &Entry)> {
+        self.entries
+            .get_key_value(&ServerId(key.to_owned()))
+            .or_else(|| {
+                self.entries
+                    .iter()
+                    .find(|(_, e)| e.config.name.eq_ignore_ascii_case(key))
+            })
+            .ok_or_else(|| Error::UnknownServer(key.to_owned()))
+    }
+
+    /// Accès mutable par identifiant exact.
+    pub fn get_mut(&mut self, id: &ServerId) -> Option<&mut Entry> {
+        self.entries.get_mut(id)
+    }
+
+    /// Itère sur les serveurs.
+    pub fn iter(&self) -> impl Iterator<Item = (&ServerId, &Entry)> {
+        self.entries.iter()
+    }
+}
+
+/// Devine comment lancer un serveur existant non géré par MCSM.
+///
+/// # Errors
+/// Aucun jar ou fichier d'arguments trouvé.
+pub fn guess_existing(dir: &Path, name: &str) -> Result<ServerConfig> {
+    const PREFERRED: [&str; 4] = [
+        "fabric-server-launch.jar",
+        "paper.jar",
+        "server.jar",
+        "minecraft_server.jar",
+    ];
+    if dir.join(CONFIG_FILE).is_file() {
+        return load_config(dir);
+    }
+    if let Some((jar, assets)) = crate::hytale::looks_like_hytale(dir) {
+        let spec = crate::hytale::HytaleSpec {
+            name: name.to_owned(),
+            patchline: crate::model::Patchline::Release,
+            memory_mb: None,
+            port: None,
+        };
+        let memory = crate::model::Memory::new(4096, 4096).map_err(Error::Invalid)?;
+        let mut config = crate::hytale::initial_config(name, "?", &spec, memory);
+        if let Launch::Hytale {
+            jar: j, assets: a, ..
+        } = &mut config.launch
+        {
+            *j = jar;
+            *a = assets;
+        }
+        save_config(dir, &config)?;
+        return Ok(config);
+    }
+    let launch = crate::install::forge::find_launch(dir).or_else(|_| {
+        let jars: Vec<String> = std::fs::read_dir(dir)
+            .at(dir)?
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| {
+                Path::new(n)
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("jar"))
+            })
+            .collect();
+        PREFERRED
+            .iter()
+            .find_map(|p| jars.iter().find(|j| j.eq_ignore_ascii_case(p)))
+            .or_else(|| jars.first())
+            .map(|jar| Launch::Jar { jar: jar.into() })
+            .ok_or_else(|| Error::Invalid(format!("aucun .jar trouvé dans {}", dir.display())))
+    })?;
+    let config = ServerConfig {
+        name: name.to_owned(),
+        mc_version: "?".into(),
+        flavor: Flavor::Custom,
+        launch,
+        java_major: None,
+        java_path: None,
+        memory: crate::model::Memory::default(),
+        jvm_args: Vec::new(),
+        auto_restart: false,
+        cpu: crate::model::CpuAllocation::All,
+    };
+    save_config(dir, &config)?;
+    Ok(config)
+}

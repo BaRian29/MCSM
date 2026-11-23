@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=MCSM
+GenericName=Minecraft & Hytale Server Manager
+Comment=Gérer les serveurs Minecraft (vanilla, Paper, Fabric, Forge, NeoForge) avec Claude
+Exec=mcsm
+Icon=mcsm
+Terminal=false
+Categories=Game;Utility;
+Keywords=minecraft;server;serveur;fabric;forge;neoforge;paper;modrinth;claude;
+StartupWMClass=mcsm

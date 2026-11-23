@@ -1,0 +1,39 @@
+# Maintainer: BaRian29
+# Construction locale : `cd packaging && makepkg -si`
+pkgname=mcsm
+pkgver=0.7.2
+pkgrel=1
+pkgdesc="Gestionnaire de serveurs Minecraft (moddés) et Hytale — GUI thème CachyOS, intégration Claude Code"
+arch=('x86_64' 'x86_64_v3' 'x86_64_v4')
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'libxkbcommon' 'libgl' 'xdg-utils')
+makedepends=('cargo')
+optdepends=(
+  'gnome-shell-extension-appindicator: icône de notification sous GNOME'
+  'jdk21-openjdk: Minecraft 1.20.5 à 1.21.x'
+  'jdk17-openjdk: Minecraft 1.18 à 1.20.4'
+  'jdk8-openjdk: Minecraft ≤ 1.16 et vieux Forge'
+  'jdk-openjdk: dernières versions de Minecraft (26.x) et serveurs Hytale (Java 25)'
+  'xdg-desktop-portal: boîtes de dialogue « Parcourir… »'
+  'claude-code: onglet Claude et pilotage depuis le terminal'
+)
+options=('!lto')
+
+build() {
+  cd "$startdir/.."
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --locked
+}
+
+check() {
+  cd "$startdir/.."
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo test --release --locked
+}
+
+package() {
+  install -Dm755 "$srcdir/target/release/mcsm" "$pkgdir/usr/bin/mcsm"
+  install -Dm644 "$startdir/mcsm.desktop" "$pkgdir/usr/share/applications/mcsm.desktop"
+  install -Dm644 "$startdir/mcsm.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/mcsm.svg"
+  install -Dm644 "$startdir/mcsm-headless.service" "$pkgdir/usr/lib/systemd/user/mcsm-headless.service"
+}

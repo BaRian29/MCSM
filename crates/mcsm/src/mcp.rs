@@ -1,0 +1,562 @@
+//! Serveur MCP (stdio, JSON-RPC 2.0) exposant MCSM à Claude Code.
+//!
+//! Chaque outil correspond à une [`Request`] du protocole de contrôle. Les appels sont relayés
+//! à l'application ouverte via le socket Unix ; si elle est fermée, les opérations qui ne
+//! touchent pas à un processus en cours sont exécutées localement.
+
+use std::io::{BufRead, Write};
+use std::sync::Arc;
+
+use mcsm_core::control::{self, Client, Request};
+use mcsm_core::remote::{Link, Profiles};
+use mcsm_core::{Error, Manager, Paths};
+use serde_json::{Value, json};
+
+const PROTOCOL: &str = "2025-06-18";
+
+const INSTRUCTIONS: &str = "MCSM gère les serveurs Minecraft et Hytale installés sur ce PC (CachyOS/Arch). \
+Commence par list_servers. Le paramètre `server` accepte l'id ou le nom. \
+Après start_server, appelle wait_until_ready. Les mods/plugins viennent de Modrinth \
+(search_content puis install_content). Ne crée un serveur avec accept_eula=true que si l'utilisateur \
+a accepté l'EULA Minecraft (https://aka.ms/MinecraftEULA). \
+Paramètres : get_properties/set_properties (server.properties), update_settings (mémoire, Java, \
+arguments JVM, redémarrage auto). Fichiers (configs de mods, ops.json…) : list_files, read_file puis \
+edit_file de préférence à write_file ; les chemins sont relatifs au dossier du serveur. \
+La plupart des changements s'appliquent au redémarrage (restart_server). \
+Hytale (flavor.type=\"hytale\", Java 25, ≥ 4 Gio, port UDP 5520) : create_server télécharge via le \
+hytale-downloader officiel — si la tâche (list_jobs) affiche une URL user_code, donne-la à l'utilisateur pour \
+qu'il autorise. Au premier démarrage, appelle hytale_login puis transmets server_info.auth_url. \
+get/set_properties agissent sur config.json (clés à plat, ex. MaxPlayers, Update.Enabled) ; \
+les mondes sont dans universe/worlds/<monde>/config.json ; mods = .zip/.jar via add_content_file (pas Modrinth).";
+
+fn server_prop() -> Value {
+    json!({"type": "string", "description": "Identifiant ou nom du serveur"})
+}
+
+fn schema(props: &Value, required: &[&str]) -> Value {
+    json!({"type": "object", "properties": props, "required": required, "additionalProperties": false})
+}
+
+fn only_server() -> Value {
+    schema(&json!({"server": server_prop()}), &["server"])
+}
+
+/// Définitions des outils exposés.
+#[allow(clippy::too_many_lines)]
+fn tools() -> Vec<Value> {
+    let flavor_enum = json!(["vanilla", "paper", "fabric", "forge", "neoforge", "hytale"]);
+    let defs: Vec<(&str, &str, Value)> = vec![
+        (
+            "list_servers",
+            "Liste les serveurs (état, version, joueurs, port).",
+            schema(&json!({}), &[]),
+        ),
+        (
+            "server_info",
+            "Détails d'un serveur : configuration, EULA, mémoire utilisée, Java, uptime.",
+            only_server(),
+        ),
+        (
+            "start_server",
+            "Démarre un serveur (l'application MCSM doit être ouverte).",
+            only_server(),
+        ),
+        (
+            "stop_server",
+            "Arrêt propre (commande `stop`).",
+            only_server(),
+        ),
+        (
+            "restart_server",
+            "Arrête puis redémarre un serveur (bloquant).",
+            only_server(),
+        ),
+        (
+            "kill_server",
+            "Tue le processus immédiatement (dernier recours).",
+            only_server(),
+        ),
+        (
+            "wait_until_ready",
+            "Attend la fin du démarrage (`Done (…)!`) ou l'arrêt du serveur. Renvoie l'état final.",
+            schema(
+                &json!({"server": server_prop(), "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 900}}),
+                &["server"],
+            ),
+        ),
+        (
+            "send_command",
+            "Envoie une commande console (sans `/`) et renvoie les lignes produites dans la seconde.",
+            schema(
+                &json!({"server": server_prop(), "command": {"type": "string"}}),
+                &["server", "command"],
+            ),
+        ),
+        (
+            "get_logs",
+            "Lignes de console capturées par MCSM. `since` = dernier `seq` déjà lu.",
+            schema(
+                &json!({"server": server_prop(), "lines": {"type": "integer"}, "since": {"type": "integer"}}),
+                &["server"],
+            ),
+        ),
+        (
+            "read_log_file",
+            "Lit logs/latest.log sur disque (fonctionne même si l'app est fermée).",
+            schema(
+                &json!({"server": server_prop(), "lines": {"type": "integer"}}),
+                &["server"],
+            ),
+        ),
+        (
+            "create_server",
+            "Crée un serveur Minecraft (vanilla, Paper, Fabric, Forge, NeoForge) ou Hytale (télécharge tout, peut prendre plusieurs minutes). \
+Pour Hytale, mc_version est ignoré (mets \"latest\") et l'utilisateur doit autoriser le téléchargement via l'URL affichée dans list_jobs.",
+            schema(
+                &json!({
+                    "name": {"type": "string"},
+                    "mc_version": {"type": "string", "description": "ex. 1.21.1 ou 26.1"},
+                    "flavor": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string", "enum": flavor_enum},
+                            "loader": {"type": "string", "description": "Fabric : version du chargeur (optionnel)"},
+                            "version": {"type": "string", "description": "Forge/NeoForge : version (optionnel)"},
+                            "patchline": {"type": "string", "enum": ["release", "pre-release"], "description": "Hytale : canal (défaut release)"}
+                        },
+                        "required": ["type"]
+                    },
+                    "memory_mb": {"type": "integer", "minimum": 512},
+                    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                    "accept_eula": {"type": "boolean"}
+                }),
+                &["name", "mc_version", "flavor"],
+            ),
+        ),
+        (
+            "import_modpack",
+            "Crée un serveur depuis un modpack Modrinth (slug ou id), mods côté serveur et overrides inclus.",
+            schema(
+                &json!({
+                    "project": {"type": "string"}, "mc_version": {"type": "string"}, "name": {"type": "string"},
+                    "memory_mb": {"type": "integer", "minimum": 512}, "accept_eula": {"type": "boolean"}
+                }),
+                &["project"],
+            ),
+        ),
+        (
+            "import_existing",
+            "Enregistre un serveur déjà présent sur le disque.",
+            schema(
+                &json!({"path": {"type": "string"}, "name": {"type": "string"}}),
+                &["path"],
+            ),
+        ),
+        (
+            "accept_eula",
+            "Accepte l'EULA Minecraft pour un serveur (uniquement si l'utilisateur l'a acceptée).",
+            only_server(),
+        ),
+        (
+            "get_properties",
+            "Contenu de server.properties.",
+            only_server(),
+        ),
+        (
+            "set_properties",
+            "Modifie des clés de server.properties (effectif au redémarrage).",
+            schema(
+                &json!({"server": server_prop(), "properties": {"type": "object", "additionalProperties": {"type": "string"}}}),
+                &["server", "properties"],
+            ),
+        ),
+        (
+            "update_settings",
+            "Modifie mémoire JVM, chemin Java, arguments JVM ou redémarrage automatique.",
+            schema(
+                &json!({
+                    "server": server_prop(),
+                    "min_memory_mb": {"type": "integer"}, "max_memory_mb": {"type": "integer"},
+                    "java_path": {"type": "string"},
+                    "jvm_args": {"type": "array", "items": {"type": "string"}},
+                    "auto_restart": {"type": "boolean"}
+                }),
+                &["server"],
+            ),
+        ),
+        (
+            "list_content",
+            "Mods (ou plugins pour Paper) installés.",
+            only_server(),
+        ),
+        (
+            "search_content",
+            "Recherche sur Modrinth des mods/plugins compatibles (chargeur + version de jeu du serveur).",
+            schema(
+                &json!({"server": server_prop(), "query": {"type": "string"}}),
+                &["server", "query"],
+            ),
+        ),
+        (
+            "install_content",
+            "Installe un projet Modrinth (slug ou id) et ses dépendances obligatoires.",
+            schema(
+                &json!({"server": server_prop(), "project": {"type": "string"}}),
+                &["server", "project"],
+            ),
+        ),
+        (
+            "set_content_enabled",
+            "Active/désactive un mod (renommage .jar.disabled).",
+            schema(
+                &json!({"server": server_prop(), "file": {"type": "string"}, "enabled": {"type": "boolean"}}),
+                &["server", "file", "enabled"],
+            ),
+        ),
+        (
+            "remove_content",
+            "Supprime un fichier de mods/ ou plugins/.",
+            schema(
+                &json!({"server": server_prop(), "file": {"type": "string"}}),
+                &["server", "file"],
+            ),
+        ),
+        (
+            "backup",
+            "Crée une sauvegarde zip (monde + config).",
+            only_server(),
+        ),
+        (
+            "list_backups",
+            "Liste les sauvegardes d'un serveur.",
+            only_server(),
+        ),
+        (
+            "list_versions",
+            "Sans mc_version : versions de Minecraft disponibles pour une saveur. Avec : versions du chargeur.",
+            schema(
+                &json!({
+                    "flavor": {"type": "string", "enum": flavor_enum},
+                    "mc_version": {"type": "string"}, "snapshots": {"type": "boolean"}
+                }),
+                &["flavor"],
+            ),
+        ),
+        (
+            "search_modpacks",
+            "Recherche de modpacks sur Modrinth.",
+            schema(
+                &json!({"query": {"type": "string"}, "mc_version": {"type": "string"}}),
+                &["query"],
+            ),
+        ),
+        (
+            "list_java",
+            "JVM détectées sur la machine.",
+            schema(&json!({}), &[]),
+        ),
+        (
+            "list_jobs",
+            "Tâches en cours / terminées dans MCSM.",
+            schema(&json!({}), &[]),
+        ),
+        (
+            "get_metrics",
+            "Ressources ALLOUÉES et consommées par un serveur : CPU rapporté aux cœurs autorisés, charge du thread de \
+tick, répartition par activité (tick, chunks, GC, JIT, réseau, E/S), threads les plus actifs avec leur cœur, \
+charge de chaque cœur (part du serveur vs autres programmes), heap/GC, E/S disque, stockage, et un diagnostic \
+« d'où vient le lag ». À utiliser en cas de lag.",
+            only_server(),
+        ),
+        (
+            "cpu_topology",
+            "Topologie CPU de l'hôte : processeurs logiques, cœurs physiques (SMT), groupes de cache L3 (CCD), cœurs P/E ou 3D V-Cache.",
+            schema(&json!({}), &[]),
+        ),
+        (
+            "set_cpu_cores",
+            "Épingle un serveur sur des processeurs logiques (taskset), appliqué à chaud. Liste vide = tous les cœurs. \
+Conseil : cœurs physiques entiers, sur le même CCD (3D V-Cache si dispo), éviter les cœurs E.",
+            schema(
+                &json!({"server": server_prop(), "cores": {"type": "array", "items": {"type": "integer", "minimum": 0}}}),
+                &["server", "cores"],
+            ),
+        ),
+        (
+            "list_files",
+            "Liste les fichiers du dossier d'un serveur (chemins relatifs). recursive=true pour l'arborescence (config/, world/datapacks…).",
+            schema(
+                &json!({"server": server_prop(), "path": {"type": "string", "description": "Sous-dossier, ex. config"}, "recursive": {"type": "boolean"}}),
+                &["server"],
+            ),
+        ),
+        (
+            "read_file",
+            "Lit un fichier texte du serveur (≤ 1 Mio) : configs de mods, server.properties, ops.json, whitelist.json…",
+            schema(
+                &json!({"server": server_prop(), "path": {"type": "string"}}),
+                &["server", "path"],
+            ),
+        ),
+        (
+            "edit_file",
+            "Remplace une occurrence UNIQUE de old_text par new_text dans un fichier du serveur (lire avant). L'ancienne version est historisée.",
+            schema(
+                &json!({"server": server_prop(), "path": {"type": "string"}, "old_text": {"type": "string"}, "new_text": {"type": "string"}}),
+                &["server", "path", "old_text", "new_text"],
+            ),
+        ),
+        (
+            "write_file",
+            "Crée ou remplace entièrement un fichier texte du serveur. L'ancienne version est historisée. mcsm.toml et libraries/ sont protégés.",
+            schema(
+                &json!({"server": server_prop(), "path": {"type": "string"}, "content": {"type": "string"}}),
+                &["server", "path", "content"],
+            ),
+        ),
+        (
+            "delete_file",
+            "Supprime un fichier (pas un dossier) du serveur ; une copie est gardée dans l'historique.",
+            schema(
+                &json!({"server": server_prop(), "path": {"type": "string"}}),
+                &["server", "path"],
+            ),
+        ),
+        (
+            "add_content_file",
+            "Ajoute un mod/plugin fourni en base64 (.jar, ou .zip pour Hytale) dans mods/ ou plugins/.",
+            schema(
+                &json!({"server": server_prop(), "file": {"type": "string", "description": "Nom du fichier, ex. MonMod.zip"}, "data_b64": {"type": "string"}}),
+                &["server", "file", "data_b64"],
+            ),
+        ),
+        (
+            "hytale_login",
+            "Hytale (serveur démarré) : active la persistance chiffrée des identifiants puis lance /auth login device. \
+Récupère ensuite l'URL via server_info (auth_url) ou get_logs et donne-la à l'utilisateur (valable 15 min).",
+            only_server(),
+        ),
+        (
+            "configure_hytale",
+            "Hytale : port UDP (--bind), mode d'authentification (authenticated/offline) et sauvegardes intégrées (minutes, 0 = off). Appliqué au redémarrage.",
+            schema(
+                &json!({
+                    "server": server_prop(),
+                    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                    "auth_mode": {"type": "string", "enum": ["authenticated", "offline"]},
+                    "backup_minutes": {"type": "integer", "minimum": 0}
+                }),
+                &["server"],
+            ),
+        ),
+        (
+            "update_hytale",
+            "Hytale (serveur arrêté) : télécharge la dernière version de son canal ; config.json, mondes et mods sont conservés.",
+            only_server(),
+        ),
+    ];
+    defs.into_iter()
+        .map(|(name, description, input_schema)| {
+            json!({"name": name, "description": description, "inputSchema": input_schema})
+        })
+        .collect()
+}
+
+/// Construit la requête de contrôle à partir d'un appel d'outil.
+fn to_request(name: &str, arguments: Option<Value>) -> Result<Request, String> {
+    let mut object = match arguments {
+        Some(Value::Object(map)) => map,
+        Some(Value::Null) | None => serde_json::Map::new(),
+        Some(other) => return Err(format!("arguments invalides : {other}")),
+    };
+    object.insert("op".into(), Value::String(name.to_owned()));
+    serde_json::from_value(Value::Object(object)).map_err(|e| format!("outil « {name} » : {e}"))
+}
+
+/// Exécute les requêtes via l'hôte, ou localement si possible.
+struct Router {
+    paths: Paths,
+    local: Option<Arc<Manager>>,
+    /// Hôte distant ciblé (`mcsm mcp --remote <nom>`).
+    remote: Option<Link>,
+}
+
+impl Router {
+    /// Outils visibles : à distance, seulement ceux que le rôle du code autorise.
+    fn visible_tools(&self) -> Vec<Value> {
+        let role = self
+            .remote
+            .as_ref()
+            .and_then(|l| l.grant().ok())
+            .map(|g| g.role);
+        tools()
+            .into_iter()
+            .filter(|t| {
+                let name = t.get("name").and_then(Value::as_str).unwrap_or_default();
+                role.is_none_or(|r| r.allows_op(name))
+            })
+            .collect()
+    }
+
+    fn run(&mut self, req: &Request) -> Result<Value, Error> {
+        if let Some(link) = &self.remote {
+            // Connexion dédiée : certaines opérations (création…) durent plusieurs minutes.
+            return link.call_dedicated(req);
+        }
+        match Client::connect(&self.paths.socket) {
+            Ok(mut client) => client.call(req),
+            Err(_) if req.needs_host() => Err(Error::NeedsHost),
+            Err(_) => {
+                let manager = if let Some(m) = &self.local {
+                    Arc::clone(m)
+                } else {
+                    let m = Manager::open(self.paths.clone())?;
+                    self.local = Some(Arc::clone(&m));
+                    m
+                };
+                control::handle(&manager, req.clone())
+            }
+        }
+    }
+}
+
+fn reply(id: &Value, result: &Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn tool_result(text: &str, is_error: bool) -> Value {
+    json!({"content": [{"type": "text", "text": text}], "isError": is_error})
+}
+
+fn dispatch(router: &mut Router, msg: &Value) -> Option<Value> {
+    let id = msg.get("id")?.clone();
+    let method = msg
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+    let result = match method {
+        "initialize" => {
+            let version = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or(PROTOCOL);
+            json!({
+                "protocolVersion": version,
+                "capabilities": {"tools": {"listChanged": false}},
+                "serverInfo": {"name": "mcsm", "title": "Minecraft & Hytale Server Manager", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": INSTRUCTIONS
+            })
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({"tools": router.visible_tools()}),
+        "tools/call" => {
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            // Seuls les outils annoncés sont appelables (pas de suppression, etc.).
+            let known = tools()
+                .iter()
+                .any(|t| t.get("name").and_then(Value::as_str) == Some(name));
+            let outcome = if known {
+                Ok(())
+            } else {
+                Err(format!("outil inconnu : {name}"))
+            }
+            .and_then(|()| to_request(name, params.get("arguments").cloned()))
+            .and_then(|req| router.run(&req).map_err(|e| e.to_string()));
+            match outcome {
+                Ok(value) => tool_result(
+                    &serde_json::to_string_pretty(&value).unwrap_or_default(),
+                    false,
+                ),
+                Err(message) => tool_result(&message, true),
+            }
+        }
+        other => {
+            return Some(json!({
+                "jsonrpc": "2.0", "id": id,
+                "error": {"code": -32601, "message": format!("méthode inconnue : {other}")}
+            }));
+        }
+    };
+    Some(reply(&id, &result))
+}
+
+/// Boucle principale du serveur MCP sur stdin/stdout.
+///
+/// # Errors
+/// Chemins introuvables ou stdout fermé.
+pub fn run(remote: Option<&str>) -> anyhow::Result<()> {
+    let paths = Paths::discover()?;
+    let remote = match remote {
+        Some(name) => {
+            let profiles = Profiles::load(&paths)?;
+            let profile = profiles.get(name).cloned().ok_or_else(|| {
+                anyhow::anyhow!("hôte distant inconnu : {name} (voir `mcsm remote list`)")
+            })?;
+            Some(Link::new(profile))
+        }
+        None => None,
+    };
+    let mut router = Router {
+        paths,
+        local: None,
+        remote,
+    };
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let response = match serde_json::from_str::<Value>(&line) {
+            Ok(msg) => dispatch(&mut router, &msg),
+            Err(e) => Some(json!({
+                "jsonrpc": "2.0", "id": null,
+                "error": {"code": -32700, "message": format!("JSON invalide : {e}")}
+            })),
+        };
+        if let Some(resp) = response {
+            writeln!(stdout, "{resp}")?;
+            stdout.flush()?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_maps_to_a_request_op() {
+        for tool in &tools() {
+            let name = tool["name"].as_str().expect("nom");
+            let props = tool["inputSchema"]["properties"]
+                .as_object()
+                .expect("propriétés");
+            // Remplit les champs obligatoires avec des valeurs plausibles.
+            let args: serde_json::Map<String, Value> = tool["inputSchema"]["required"]
+                .as_array()
+                .expect("required")
+                .iter()
+                .map(|k| {
+                    let key = k.as_str().expect("clé");
+                    let value = match props[key]["type"].as_str() {
+                        Some("boolean") => json!(true),
+                        Some("object") if key == "flavor" => json!({"type": "fabric"}),
+                        Some("object") => json!({}),
+                        Some("array") => json!([]),
+                        _ if key == "flavor" => json!("fabric"),
+                        _ => json!("x"),
+                    };
+                    (key.to_owned(), value)
+                })
+                .collect();
+            to_request(name, Some(Value::Object(args))).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+}

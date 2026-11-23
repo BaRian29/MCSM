@@ -1,0 +1,674 @@
+//! Fenêtre de création / import de serveur.
+
+use std::path::PathBuf;
+
+use eframe::egui::{self, RichText};
+use mcsm_core::control::Request;
+use mcsm_core::install::{self, CreateSpec, FlavorRequest};
+use mcsm_core::model::{FlavorKind, Game, HYTALE_DEFAULT_PORT, Patchline};
+use mcsm_core::modrinth::{self, Hit};
+use mcsm_core::mrpack::{self, PackInfo};
+
+use super::{App, Remote, theme};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    New,
+    Modpack,
+    MrpackFile,
+    Existing,
+}
+
+/// État du formulaire.
+pub struct CreateDialog {
+    /// Jeu choisi ; `None` = écran de choix du jeu.
+    game: Option<Game>,
+    mode: Mode,
+    name: String,
+    flavor: FlavorKind,
+    snapshots: bool,
+    versions: Remote<Vec<String>>,
+    versions_for: Option<(FlavorKind, bool)>,
+    mc: String,
+    loaders: Remote<Vec<String>>,
+    loaders_for: Option<(FlavorKind, String)>,
+    loader: Option<String>,
+    memory_mb: u32,
+    port: String,
+    eula: bool,
+    pack_query: String,
+    packs: Remote<Vec<Hit>>,
+    pack: Option<Hit>,
+    pack_mc: String,
+    path: String,
+    inspected: Remote<PackInfo>,
+    inspected_for: String,
+    patchline: Patchline,
+}
+
+impl CreateDialog {
+    pub const fn new() -> Self {
+        Self {
+            game: None,
+            mode: Mode::New,
+            name: String::new(),
+            flavor: FlavorKind::Fabric,
+            snapshots: false,
+            versions: Remote::Idle,
+            versions_for: None,
+            mc: String::new(),
+            loaders: Remote::Idle,
+            loaders_for: None,
+            loader: None,
+            memory_mb: 4096,
+            port: String::new(),
+            eula: false,
+            pack_query: String::new(),
+            packs: Remote::Idle,
+            pack: None,
+            pack_mc: String::new(),
+            path: String::new(),
+            inspected: Remote::Idle,
+            inspected_for: String::new(),
+            patchline: Patchline::Release,
+        }
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        [&mut self.versions, &mut self.loaders]
+            .into_iter()
+            .for_each(Remote::poll);
+        self.packs.poll();
+        self.inspected.poll();
+        if self.game != Some(Game::Minecraft) {
+            return;
+        }
+        if self.mode == Mode::New && self.versions_for != Some((self.flavor, self.snapshots)) {
+            let (flavor, snapshots) = (self.flavor, self.snapshots);
+            self.versions_for = Some((flavor, snapshots));
+            self.versions = Remote::load(ctx, move || {
+                install::game_versions(flavor, snapshots).map_err(|e| e.to_string())
+            });
+            self.mc.clear();
+        }
+        if self.mc.is_empty()
+            && let Some(first) = self.versions.ready().and_then(|v| v.first())
+        {
+            self.mc.clone_from(first);
+        }
+        let wants_loader = matches!(
+            self.flavor,
+            FlavorKind::Fabric | FlavorKind::Forge | FlavorKind::NeoForge
+        );
+        let key = (self.flavor, self.mc.clone());
+        if self.mode == Mode::New
+            && wants_loader
+            && !self.mc.is_empty()
+            && self.loaders_for.as_ref() != Some(&key)
+        {
+            self.loaders_for = Some(key);
+            self.loader = None;
+            let (flavor, mc) = (self.flavor, self.mc.clone());
+            self.loaders = Remote::load(ctx, move || {
+                install::loader_versions(flavor, &mc).map_err(|e| e.to_string())
+            });
+        }
+        if self.mode == Mode::MrpackFile && self.inspected_for != self.path && !self.path.is_empty()
+        {
+            self.inspected_for.clone_from(&self.path);
+            let path = PathBuf::from(&self.path);
+            self.inspected = Remote::load(ctx, move || {
+                mrpack::inspect(&path).map_err(|e| e.to_string())
+            });
+        }
+    }
+}
+
+enum Submit {
+    Job(Request),
+    Existing(PathBuf, Option<String>),
+    Error(String),
+}
+
+fn opt_name(name: &str) -> Option<String> {
+    let n = name.trim();
+    (!n.is_empty()).then(|| n.to_owned())
+}
+
+/// Affiche la fenêtre si elle est ouverte.
+pub fn show(app: &mut App, ctx: &egui::Context) {
+    let remote = app.target.is_remote();
+    let Some(dialog) = app.create.as_mut() else {
+        return;
+    };
+    dialog.poll(ctx);
+    let mut open = true;
+    let mut submit = None;
+    let title = dialog.game.map_or_else(
+        || "Nouveau serveur".to_owned(),
+        |g| format!("Nouveau serveur {}", g.label()),
+    );
+    egui::Window::new(RichText::new(title).strong())
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_width(560.0)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .show(ctx, |ui| {
+            let Some(game) = dialog.game else {
+                game_picker(dialog, ui);
+                return;
+            };
+            ui.horizontal(|ui| {
+                if ui
+                    .button("← Jeu")
+                    .on_hover_text("Revenir au choix du jeu")
+                    .clicked()
+                {
+                    dialog.game = None;
+                    dialog.mode = Mode::New;
+                }
+                theme::badge(ui, game.label(), game_color(game));
+                ui.separator();
+                for (mode, label) in modes(game) {
+                    if !(remote && *mode == Mode::Existing) {
+                        ui.selectable_value(&mut dialog.mode, *mode, *label);
+                    }
+                }
+            });
+            ui.separator();
+            submit = match (game, dialog.mode) {
+                (Game::Minecraft, Mode::New) => new_form(dialog, ui),
+                (Game::Minecraft, Mode::Modpack) => modpack_form(dialog, ui),
+                (Game::Minecraft, Mode::MrpackFile) => file_form(dialog, ui),
+                (Game::Hytale, Mode::New | Mode::Modpack | Mode::MrpackFile) => {
+                    hytale_form(dialog, ui)
+                }
+                (_, Mode::Existing) => existing_form(dialog, game, ui),
+            };
+        });
+    match submit {
+        Some(Submit::Error(e)) => app.toast_error(e),
+        Some(Submit::Job(req)) => {
+            app.target.spawn(req);
+            app.toast("Installation lancée — progression en bas de la fenêtre");
+            app.create = None;
+        }
+        Some(Submit::Existing(path, name)) => {
+            let result = app.target.import_existing(&path, name.as_deref());
+            if let Ok(s) = &result {
+                app.selected = Some(s.id.clone());
+            }
+            app.report("Serveur importé", result);
+            app.refresh(true);
+            app.create = None;
+        }
+        None if !open => app.create = None,
+        None => {}
+    }
+}
+
+/// Onglets proposés pour un jeu.
+const fn modes(game: Game) -> &'static [(Mode, &'static str)] {
+    match game {
+        Game::Minecraft => &[
+            (Mode::New, "Nouveau"),
+            (Mode::Modpack, "Modpack Modrinth"),
+            (Mode::MrpackFile, "Fichier .mrpack"),
+            (Mode::Existing, "Serveur existant"),
+        ],
+        Game::Hytale => &[(Mode::New, "Nouveau"), (Mode::Existing, "Serveur existant")],
+    }
+}
+
+const fn game_color(game: Game) -> egui::Color32 {
+    match game {
+        Game::Minecraft => theme::flavor_color(FlavorKind::Vanilla),
+        Game::Hytale => theme::flavor_color(FlavorKind::Hytale),
+    }
+}
+
+/// Premier écran : choix du jeu, avec deux grandes cartes cliquables.
+fn game_picker(d: &mut CreateDialog, ui: &mut egui::Ui) {
+    ui.label(RichText::new("Pour quel jeu ?").size(16.0));
+    ui.add_space(6.0);
+    ui.columns(2, |cols| {
+        for (ui, game) in cols.iter_mut().zip(Game::ALL) {
+            let (summary, details) = match game {
+                Game::Minecraft => (
+                    "Java Edition",
+                    "Vanilla, Paper (plugins), Fabric, Forge, NeoForge (mods), modpacks Modrinth ou .mrpack, import d'un serveur existant.",
+                ),
+                Game::Hytale => (
+                    "Serveur dédié officiel",
+                    "Téléchargé avec l'outil officiel (compte Hytale requis). Java 25, 4 Gio minimum, port UDP 5520, mods .zip ou .jar.",
+                ),
+            };
+            let color = game_color(game);
+            let response = theme::card()
+                .stroke(egui::Stroke::new(1.5, color.gamma_multiply(0.7)))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.set_min_height(150.0);
+                    ui.label(RichText::new(game.label()).size(22.0).strong().color(color));
+                    ui.label(RichText::new(summary).color(theme::TEXT));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(details).small().color(theme::MUTED));
+                })
+                .response
+                .interact(egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if response.clicked() {
+                d.game = Some(game);
+                d.mode = Mode::New;
+                match game {
+                    Game::Minecraft => {
+                        if d.flavor.game() != Game::Minecraft {
+                            d.flavor = FlavorKind::Fabric;
+                        }
+                    }
+                    Game::Hytale => {
+                        d.flavor = FlavorKind::Hytale;
+                        d.memory_mb = d.memory_mb.max(4096);
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn common_fields(d: &mut CreateDialog, ui: &mut egui::Ui, name_hint: &str) {
+    egui::Grid::new("common")
+        .num_columns(2)
+        .spacing([16.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Nom");
+            ui.add(
+                egui::TextEdit::singleline(&mut d.name)
+                    .hint_text(name_hint)
+                    .desired_width(320.0),
+            );
+            ui.end_row();
+            ui.label("Mémoire max");
+            ui.add(
+                egui::DragValue::new(&mut d.memory_mb)
+                    .range(1024..=65_536)
+                    .speed(128)
+                    .suffix(" Mio"),
+            );
+            ui.end_row();
+        });
+}
+
+fn eula_box(d: &mut CreateDialog, ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut d.eula, "J'accepte l'EULA Minecraft");
+        ui.hyperlink_to("(lire)", "https://aka.ms/MinecraftEULA");
+    });
+}
+
+fn combo(ui: &mut egui::Ui, id: &str, value: &mut String, list: &Remote<Vec<String>>) {
+    match list {
+        Remote::Loading(_) | Remote::Idle => {
+            ui.spinner();
+        }
+        Remote::Failed(e) => {
+            ui.label(RichText::new(e).color(theme::ERR).small());
+        }
+        Remote::Ready(items) => {
+            egui::ComboBox::from_id_salt(id)
+                .width(220.0)
+                .selected_text(value.as_str())
+                .show_ui(ui, |ui| {
+                    for v in items {
+                        ui.selectable_value(value, v.clone(), v);
+                    }
+                });
+        }
+    }
+}
+
+fn loader_row(d: &mut CreateDialog, ui: &mut egui::Ui) {
+    match &d.loaders {
+        Remote::Ready(list) => {
+            let shown = d.loader.clone().unwrap_or_else(|| "Recommandé".to_owned());
+            egui::ComboBox::from_id_salt("loader")
+                .width(220.0)
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut d.loader, None, "Recommandé");
+                    for v in list.iter().take(80) {
+                        ui.selectable_value(&mut d.loader, Some(v.clone()), v);
+                    }
+                });
+        }
+        Remote::Failed(e) => {
+            ui.label(RichText::new(e).color(theme::ERR).small());
+        }
+        Remote::Loading(_) => {
+            ui.spinner();
+        }
+        Remote::Idle => {
+            ui.label(
+                RichText::new("choisis d'abord une version")
+                    .small()
+                    .color(theme::MUTED),
+            );
+        }
+    }
+}
+
+fn new_form(d: &mut CreateDialog, ui: &mut egui::Ui) -> Option<Submit> {
+    common_fields(d, ui, "Mon serveur");
+    egui::Grid::new("new")
+        .num_columns(2)
+        .spacing([16.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Type");
+            ui.horizontal(|ui| {
+                for k in FlavorKind::MINECRAFT {
+                    let text = RichText::new(k.label()).color(theme::flavor_color(k));
+                    ui.selectable_value(&mut d.flavor, k, text);
+                }
+            });
+            ui.end_row();
+            ui.label("Version Minecraft");
+            ui.horizontal(|ui| {
+                let mut mc = d.mc.clone();
+                combo(ui, "mc", &mut mc, &d.versions);
+                d.mc = mc;
+                if matches!(d.flavor, FlavorKind::Vanilla | FlavorKind::Fabric) {
+                    ui.checkbox(&mut d.snapshots, "snapshots");
+                }
+            });
+            ui.end_row();
+            if matches!(
+                d.flavor,
+                FlavorKind::Fabric | FlavorKind::Forge | FlavorKind::NeoForge
+            ) {
+                ui.label("Chargeur");
+                loader_row(d, ui);
+                ui.end_row();
+            }
+            ui.label("Port TCP");
+            ui.add(
+                egui::TextEdit::singleline(&mut d.port)
+                    .hint_text("25565")
+                    .desired_width(100.0),
+            );
+            ui.end_row();
+        });
+    if matches!(d.flavor, FlavorKind::Forge | FlavorKind::NeoForge) {
+        ui.label(
+            RichText::new(
+                "L'installeur officiel sera exécuté avec le Java requis par cette version.",
+            )
+            .small()
+            .color(theme::MUTED),
+        );
+    }
+    eula_box(d, ui);
+    let port = d.port.trim().parse::<u16>().ok();
+    let ready = !d.name.trim().is_empty()
+        && !d.mc.is_empty()
+        && d.eula
+        && (d.port.trim().is_empty() || port.is_some());
+    if !ui
+        .add_enabled(ready, theme::primary("Créer le serveur"))
+        .clicked()
+    {
+        return None;
+    }
+    let flavor = FlavorRequest::from_kind(d.flavor, d.loader.clone())?;
+    let spec = CreateSpec {
+        name: d.name.trim().to_owned(),
+        mc_version: d.mc.clone(),
+        flavor,
+        memory_mb: Some(d.memory_mb),
+        port,
+        accept_eula: d.eula,
+    };
+    Some(Submit::Job(Request::CreateServer(spec)))
+}
+
+fn hytale_form(d: &mut CreateDialog, ui: &mut egui::Ui) -> Option<Submit> {
+    common_fields(d, ui, "Mon serveur Hytale");
+    egui::Grid::new("hytale-new")
+        .num_columns(2)
+        .spacing([16.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Canal");
+            ui.horizontal(|ui| {
+                for p in Patchline::ALL {
+                    ui.radio_value(&mut d.patchline, p, p.label());
+                }
+            });
+            ui.end_row();
+            ui.label("Port UDP");
+            ui.add(
+                egui::TextEdit::singleline(&mut d.port)
+                    .hint_text(HYTALE_DEFAULT_PORT.to_string())
+                    .desired_width(100.0),
+            );
+            ui.end_row();
+        });
+    if d.memory_mb < 4096 {
+        d.memory_mb = 4096;
+        ui.label(
+            RichText::new("Mémoire remontée à 4096 Mio : c'est le minimum pour Hytale.")
+                .small()
+                .color(theme::WARN),
+        );
+    }
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new("Comment ça se passe").strong().color(theme::ACCENT));
+        ui.label(
+            "1. MCSM télécharge les fichiers avec l'outil officiel hytale-downloader. La première fois, \
+une URL d'autorisation s'affiche dans la tâche en bas de la fenêtre : ouvre-la et connecte-toi avec ton compte Hytale.",
+        );
+        ui.label(
+            "2. Démarre le serveur, puis clique sur « 🔑 Authentifier le serveur » dans la console \
+(une seule fois, les identifiants sont ensuite conservés chiffrés).",
+        );
+        ui.label(
+            RichText::new("Prérequis : Java 25 (sudo pacman -S jdk-openjdk), port UDP ouvert sur le pare-feu / la box.")
+                .small()
+                .color(theme::MUTED),
+        );
+    });
+    let port = d.port.trim().parse::<u16>().ok();
+    let ready = !d.name.trim().is_empty() && (d.port.trim().is_empty() || port.is_some());
+    if !ui
+        .add_enabled(ready, theme::primary("Créer le serveur Hytale"))
+        .clicked()
+    {
+        return None;
+    }
+    let spec = CreateSpec {
+        name: d.name.trim().to_owned(),
+        mc_version: "latest".to_owned(),
+        flavor: FlavorRequest::Hytale {
+            patchline: d.patchline,
+        },
+        memory_mb: Some(d.memory_mb),
+        port,
+        accept_eula: false,
+    };
+    Some(Submit::Job(Request::CreateServer(spec)))
+}
+
+fn modpack_form(d: &mut CreateDialog, ui: &mut egui::Ui) -> Option<Submit> {
+    ui.horizontal(|ui| {
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut d.pack_query)
+                .hint_text("ex. Fabulously Optimized, Cobblemon, All The Mods…")
+                .desired_width(360.0),
+        );
+        let go = (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            || ui.button("Chercher").clicked();
+        if go {
+            let q = d.pack_query.clone();
+            d.packs = Remote::load(ui.ctx(), move || {
+                modrinth::search(&q, "modpack", &[], None, 15).map_err(|e| e.to_string())
+            });
+        }
+    });
+    egui::ScrollArea::vertical()
+        .max_height(260.0)
+        .show(ui, |ui| match &d.packs {
+            Remote::Idle => {}
+            Remote::Loading(_) => {
+                ui.spinner();
+            }
+            Remote::Failed(e) => {
+                ui.label(RichText::new(e).color(theme::ERR));
+            }
+            Remote::Ready(hits) => {
+                for hit in hits {
+                    let selected = d
+                        .pack
+                        .as_ref()
+                        .is_some_and(|p| p.project_id == hit.project_id);
+                    let resp = ui.selectable_label(
+                        selected,
+                        format!(
+                            "{} — ⬇ {}  ·  {}",
+                            hit.title, hit.downloads, hit.description
+                        ),
+                    );
+                    if resp.clicked() {
+                        d.pack = Some(hit.clone());
+                    }
+                }
+            }
+        });
+    ui.separator();
+    common_fields(d, ui, "nom du modpack par défaut");
+    ui.horizontal(|ui| {
+        ui.label("Version de Minecraft (optionnel)");
+        ui.add(
+            egui::TextEdit::singleline(&mut d.pack_mc)
+                .hint_text("dernière")
+                .desired_width(100.0),
+        );
+    });
+    eula_box(d, ui);
+    let ready = d.pack.is_some() && d.eula;
+    if !ui
+        .add_enabled(ready, theme::primary("Installer le modpack"))
+        .clicked()
+    {
+        return None;
+    }
+    let pack = d.pack.clone()?;
+    let (name, mc, mem, eula) = (opt_name(&d.name), opt_name(&d.pack_mc), d.memory_mb, d.eula);
+    Some(Submit::Job(Request::ImportModpack {
+        project: pack.project_id,
+        mc_version: mc,
+        name,
+        memory_mb: Some(mem),
+        accept_eula: eula,
+    }))
+}
+
+fn browse(ui: &mut egui::Ui, path: &mut String, folder: bool) {
+    if ui.button("Parcourir…").clicked() {
+        let dialog = rfd::FileDialog::new();
+        let picked = if folder {
+            dialog.pick_folder()
+        } else {
+            dialog
+                .add_filter("Modpack Modrinth", &["mrpack"])
+                .pick_file()
+        };
+        if let Some(p) = picked {
+            *path = p.display().to_string();
+        }
+    }
+}
+
+fn file_form(d: &mut CreateDialog, ui: &mut egui::Ui) -> Option<Submit> {
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut d.path)
+                .hint_text("/chemin/vers/pack.mrpack")
+                .desired_width(380.0),
+        );
+        browse(ui, &mut d.path, false);
+    });
+    match &d.inspected {
+        Remote::Ready(info) => {
+            ui.label(
+                RichText::new(format!(
+                    "{} {} — Minecraft {} · {} · {} fichiers serveur",
+                    info.name,
+                    info.version,
+                    info.mc_version,
+                    info.flavor.kind(),
+                    info.server_files
+                ))
+                .color(theme::ACCENT),
+            );
+        }
+        Remote::Failed(e) => {
+            ui.label(RichText::new(e).color(theme::ERR));
+        }
+        Remote::Loading(_) => {
+            ui.spinner();
+        }
+        Remote::Idle => {}
+    }
+    common_fields(d, ui, "nom du modpack par défaut");
+    eula_box(d, ui);
+    let ready = d.inspected.ready().is_some() && d.eula;
+    if !ui.add_enabled(ready, theme::primary("Importer")).clicked() {
+        return None;
+    }
+    // Le fichier est envoyé à la cible (fonctionne aussi vers un hôte distant).
+    let path = PathBuf::from(&d.path);
+    Some(match std::fs::read(&path) {
+        Ok(bytes) => {
+            use base64::Engine as _;
+            Submit::Job(Request::ImportMrpackData {
+                file_name: path.file_name().map_or_else(
+                    || "pack.mrpack".to_owned(),
+                    |n| n.to_string_lossy().into_owned(),
+                ),
+                data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                name: opt_name(&d.name),
+                memory_mb: Some(d.memory_mb),
+                accept_eula: d.eula,
+            })
+        }
+        Err(e) => Submit::Error(format!("{} : {e}", path.display())),
+    })
+}
+
+fn existing_form(d: &mut CreateDialog, game: Game, ui: &mut egui::Ui) -> Option<Submit> {
+    ui.label(match game {
+        Game::Minecraft => "Sélectionne le dossier d'un serveur Minecraft déjà installé (jar, run.sh Forge, etc.). Il reste à sa place.",
+        Game::Hytale => "Sélectionne le dossier d'un serveur Hytale (contenant HytaleServer.jar et Assets.zip, ou Server/ + Assets.zip). Il reste à sa place.",
+    });
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut d.path)
+                .hint_text("/home/…/mon-serveur")
+                .desired_width(380.0),
+        );
+        browse(ui, &mut d.path, true);
+    });
+    egui::Grid::new("existing").num_columns(2).show(ui, |ui| {
+        ui.label("Nom");
+        ui.add(
+            egui::TextEdit::singleline(&mut d.name)
+                .hint_text("nom du dossier")
+                .desired_width(320.0),
+        );
+        ui.end_row();
+    });
+    let ready = !d.path.trim().is_empty();
+    ui.add_enabled(ready, theme::primary("Importer"))
+        .clicked()
+        .then(|| Submit::Existing(PathBuf::from(d.path.trim()), opt_name(&d.name)))
+}

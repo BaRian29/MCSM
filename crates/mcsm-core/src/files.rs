@@ -1,0 +1,329 @@
+//! Accès aux fichiers d'un serveur, confiné à son dossier.
+//!
+//! - chemins relatifs uniquement, sans `..`, et sans sortie par lien symbolique ;
+//! - fichiers texte seulement (≤ 1 Mio), écriture atomique ;
+//! - chaque version écrasée ou supprimée est copiée dans l'historique des sauvegardes ;
+//! - `mcsm.toml` (→ `update_settings`) et `libraries/` (arguments JVM de Forge) sont protégés.
+
+use std::io::Write as _;
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, IoContext, Result};
+use crate::registry::CONFIG_FILE;
+
+/// Taille maximale d'un fichier lu ou écrit.
+pub const MAX_BYTES: usize = 1024 * 1024;
+const MAX_ENTRIES: usize = 1500;
+const MAX_DEPTH: usize = 6;
+/// Dossiers lourds et régénérables ignorés en listage récursif.
+const SKIP_RECURSIVE: [&str; 6] = [
+    "libraries",
+    "versions",
+    "cache",
+    ".fabric",
+    "crash-reports",
+    "logs",
+];
+
+/// Élément de listage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub path: String,
+    pub dir: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+/// Contenu texte d'un fichier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileText {
+    pub path: String,
+    pub size: u64,
+    pub content: String,
+}
+
+/// Résultat d'une écriture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Written {
+    pub path: String,
+    pub bytes: usize,
+    /// Copie de l'ancienne version, si le fichier existait.
+    pub previous_saved_to: Option<PathBuf>,
+}
+
+/// Vérifie la forme d'un chemin relatif (pur, sans accès disque).
+///
+/// # Errors
+/// Chemin vide, absolu ou contenant `..`.
+pub fn check_relative(rel: &str) -> Result<PathBuf> {
+    let trimmed = rel.trim().trim_start_matches("./");
+    let path = Path::new(trimmed);
+    let ok = !trimmed.is_empty()
+        && path
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if ok {
+        Ok(path.to_path_buf())
+    } else {
+        Err(Error::UnsafePath(rel.to_owned()))
+    }
+}
+
+/// Chemin protégé contre l'écriture ?
+#[must_use]
+pub fn is_protected(rel: &Path) -> bool {
+    rel == Path::new(CONFIG_FILE)
+        || rel
+            .components()
+            .next()
+            .is_some_and(|c| c.as_os_str() == "libraries")
+}
+
+/// Résout `rel` dans `root` en refusant toute sortie, y compris par lien symbolique.
+fn resolve(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf)> {
+    let rel_path = check_relative(rel)?;
+    let root = root.canonicalize().at(root)?;
+    let full = root.join(&rel_path);
+    // Ancêtre existant le plus profond, canonicalisé, doit rester dans la racine.
+    let existing = full
+        .ancestors()
+        .find(|p| p.exists())
+        .unwrap_or(root.as_path())
+        .canonicalize()
+        .at(&full)?;
+    if existing.starts_with(&root) {
+        Ok((full, rel_path))
+    } else {
+        Err(Error::UnsafePath(rel.to_owned()))
+    }
+}
+
+fn display(rel: &Path) -> String {
+    rel.to_string_lossy().into_owned()
+}
+
+/// Liste un dossier (récursif : 6 niveaux, 1500 entrées, dossiers lourds ignorés).
+///
+/// # Errors
+/// Chemin invalide ou illisible.
+pub fn list(root: &Path, rel: Option<&str>, recursive: bool) -> Result<Vec<FileEntry>> {
+    let (dir, rel_dir) = match rel.map(str::trim).filter(|r| !r.is_empty() && *r != ".") {
+        Some(r) => resolve(root, r)?,
+        None => (root.canonicalize().at(root)?, PathBuf::new()),
+    };
+    let mut out = Vec::new();
+    walk(&dir, &rel_dir, recursive, 0, &mut out)?;
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+fn walk(
+    dir: &Path,
+    rel: &Path,
+    recursive: bool,
+    depth: usize,
+    out: &mut Vec<FileEntry>,
+) -> Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir).at(dir)?.flatten().collect();
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        if out.len() >= MAX_ENTRIES {
+            return Ok(());
+        }
+        let name = entry.file_name();
+        let child_rel = rel.join(&name);
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_symlink() {
+            continue;
+        }
+        let is_dir = meta.is_dir();
+        out.push(FileEntry {
+            path: display(&child_rel),
+            dir: is_dir,
+            size: (!is_dir).then_some(meta.len()),
+        });
+        let skip = SKIP_RECURSIVE.iter().any(|s| name == *s);
+        if is_dir && recursive && depth < MAX_DEPTH && !skip {
+            walk(
+                &entry.path(),
+                &child_rel,
+                recursive,
+                depth.saturating_add(1),
+                out,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Lit un fichier texte.
+///
+/// # Errors
+/// Chemin invalide, fichier absent, trop gros ou binaire.
+pub fn read(root: &Path, rel: &str) -> Result<FileText> {
+    let (full, rel_path) = resolve(root, rel)?;
+    let bytes = std::fs::read(&full).at(&full)?;
+    if bytes.len() > MAX_BYTES {
+        return Err(Error::Invalid(format!(
+            "{rel} dépasse 1 Mio : lis plutôt les logs avec read_log_file"
+        )));
+    }
+    if bytes.iter().take(8192).any(|b| *b == 0) {
+        return Err(Error::Invalid(format!("{rel} est un fichier binaire")));
+    }
+    Ok(FileText {
+        path: display(&rel_path),
+        size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        content: String::from_utf8_lossy(&bytes).into_owned(),
+    })
+}
+
+/// Copie l'ancienne version dans `history/AAAAMMJJ-HHMMSS__chemin__du__fichier`.
+fn save_previous(full: &Path, rel: &Path, history: &Path) -> Result<Option<PathBuf>> {
+    if !full.is_file() {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(history).at(history)?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let flat = display(rel).replace(['/', '\\'], "__");
+    let dest = (1_u32..1000)
+        .map(|n| history.join(format!("{stamp}-{n}__{flat}")))
+        .find(|p| !p.exists())
+        .ok_or_else(|| Error::Invalid("historique saturé pour cette seconde".into()))?;
+    std::fs::copy(full, &dest).at(&dest)?;
+    Ok(Some(dest))
+}
+
+fn guard_write(rel: &str, rel_path: &Path) -> Result<()> {
+    if is_protected(rel_path) {
+        Err(Error::Invalid(format!(
+            "{rel} est protégé (utilise update_settings pour la configuration MCSM)"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+/// Écrit (ou crée) un fichier texte, de façon atomique.
+///
+/// # Errors
+/// Chemin invalide ou protégé, contenu trop gros, erreur d'écriture.
+pub fn write(root: &Path, history: &Path, rel: &str, content: &str) -> Result<Written> {
+    let (full, rel_path) = resolve(root, rel)?;
+    guard_write(rel, &rel_path)?;
+    if content.len() > MAX_BYTES {
+        return Err(Error::Invalid("contenu supérieur à 1 Mio".into()));
+    }
+    if full.is_dir() {
+        return Err(Error::Invalid(format!("{rel} est un dossier")));
+    }
+    let previous = save_previous(&full, &rel_path, history)?;
+    if let Some(parent) = full.parent() {
+        std::fs::create_dir_all(parent).at(parent)?;
+    }
+    let tmp = full.with_extension("mcsm-tmp");
+    let mut file = std::fs::File::create(&tmp).at(&tmp)?;
+    file.write_all(content.as_bytes()).at(&tmp)?;
+    file.sync_all().at(&tmp)?;
+    drop(file);
+    std::fs::rename(&tmp, &full).at(&full)?;
+    Ok(Written {
+        path: display(&rel_path),
+        bytes: content.len(),
+        previous_saved_to: previous,
+    })
+}
+
+/// Remplace une occurrence **unique** de `old` par `new`.
+///
+/// # Errors
+/// Texte introuvable ou ambigu, ou erreurs de [`write`].
+pub fn edit(root: &Path, history: &Path, rel: &str, old: &str, new: &str) -> Result<Written> {
+    if old.is_empty() {
+        return Err(Error::Invalid("old_text est vide".into()));
+    }
+    let current = read(root, rel)?.content;
+    match current.matches(old).count() {
+        0 => Err(Error::Invalid(format!(
+            "texte introuvable dans {rel} (lis d'abord le fichier)"
+        ))),
+        1 => write(root, history, rel, &current.replacen(old, new, 1)),
+        n => Err(Error::Invalid(format!(
+            "texte présent {n} fois dans {rel} : élargis old_text"
+        ))),
+    }
+}
+
+/// Supprime un fichier (jamais un dossier), après copie dans l'historique.
+///
+/// # Errors
+/// Chemin invalide ou protégé, dossier, fichier absent.
+pub fn delete(root: &Path, history: &Path, rel: &str) -> Result<Option<PathBuf>> {
+    let (full, rel_path) = resolve(root, rel)?;
+    guard_write(rel, &rel_path)?;
+    if !full.is_file() {
+        return Err(Error::Invalid(format!(
+            "{rel} n'est pas un fichier existant"
+        )));
+    }
+    let saved = save_previous(&full, &rel_path, history)?;
+    std::fs::remove_file(&full).at(&full)?;
+    Ok(saved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sandbox(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mcsm-files-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("srv/config")).expect("dossier");
+        dir
+    }
+
+    #[test]
+    fn rejects_escapes() {
+        assert!(check_relative("config/a.toml").is_ok());
+        assert!(check_relative("../x").is_err());
+        assert!(check_relative("/etc/passwd").is_err());
+        assert!(check_relative("").is_err());
+        assert!(is_protected(Path::new("mcsm.toml")));
+        assert!(is_protected(Path::new("libraries/x/unix_args.txt")));
+        assert!(!is_protected(Path::new("config/mcsm.toml")));
+    }
+
+    #[test]
+    fn symlink_escape_is_refused() {
+        let dir = sandbox("link");
+        let root = dir.join("srv");
+        std::os::unix::fs::symlink(&dir, root.join("evil")).expect("lien");
+        assert!(write(&root, &dir.join("h"), "evil/pwned.txt", "x").is_err());
+        assert!(read(&root, "evil/srv/config/../../x").is_err());
+    }
+
+    #[test]
+    fn write_edit_delete_keep_history() {
+        let dir = sandbox("rw");
+        let (root, hist) = (dir.join("srv"), dir.join("hist"));
+        write(&root, &hist, "config/mod.toml", "speed = 1\nother = 1\n").expect("écriture");
+        let w = edit(&root, &hist, "config/mod.toml", "speed = 1", "speed = 2").expect("édition");
+        assert!(w.previous_saved_to.is_some());
+        assert_eq!(
+            read(&root, "config/mod.toml").expect("lecture").content,
+            "speed = 2\nother = 1\n"
+        );
+        assert!(edit(&root, &hist, "config/mod.toml", "= ", "x").is_err());
+        assert!(write(&root, &hist, "mcsm.toml", "x").is_err());
+        let names: Vec<String> = list(&root, None, true)
+            .expect("liste")
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        assert_eq!(names, ["config", "config/mod.toml"]);
+        delete(&root, &hist, "config/mod.toml").expect("suppression");
+        assert_eq!(std::fs::read_dir(&hist).expect("historique").count(), 2);
+    }
+}

@@ -1,0 +1,251 @@
+//! Import de modpacks Modrinth (`.mrpack`) en serveur.
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::error::{Error, IoContext, Result};
+use crate::http::{self, Checksum};
+use crate::install::{self, CreateSpec, FlavorRequest};
+use crate::java::JavaInstall;
+use crate::model::ServerConfig;
+use crate::modrinth;
+use crate::paths::Paths;
+
+#[derive(Debug, Deserialize)]
+struct Index {
+    name: String,
+    #[serde(rename = "versionId", default)]
+    version_id: String,
+    files: Vec<PackFile>,
+    dependencies: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PackFile {
+    path: String,
+    hashes: modrinth::Hashes,
+    #[serde(default)]
+    env: Option<Env>,
+    downloads: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Env {
+    server: String,
+}
+
+/// Résumé d'un modpack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackInfo {
+    pub name: String,
+    pub version: String,
+    pub mc_version: String,
+    pub flavor: FlavorRequest,
+    pub server_files: usize,
+}
+
+/// Joint un chemin relatif d'archive en refusant toute sortie du dossier.
+///
+/// # Errors
+/// [`Error::UnsafePath`] pour les chemins absolus ou contenant `..`.
+pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
+    let rel_path = Path::new(rel);
+    let safe = rel_path
+        .components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if safe && !rel.is_empty() {
+        Ok(root.join(rel_path))
+    } else {
+        Err(Error::UnsafePath(rel.to_owned()))
+    }
+}
+
+fn open(path: &Path) -> Result<zip::ZipArchive<std::fs::File>> {
+    let file = std::fs::File::open(path).at(path)?;
+    Ok(zip::ZipArchive::new(file)?)
+}
+
+fn read_index(archive: &mut zip::ZipArchive<std::fs::File>) -> Result<Index> {
+    let mut text = String::new();
+    archive
+        .by_name("modrinth.index.json")?
+        .read_to_string(&mut text)
+        .map_err(|e| Error::Invalid(format!("modrinth.index.json illisible : {e}")))?;
+    serde_json::from_str(&text).map_err(|source| Error::Json {
+        context: "modrinth.index.json".into(),
+        source,
+    })
+}
+
+fn flavor_of(deps: &BTreeMap<String, String>) -> Result<FlavorRequest> {
+    if deps.contains_key("quilt-loader") {
+        return Err(Error::Invalid(
+            "les modpacks Quilt ne sont pas encore supportés".into(),
+        ));
+    }
+    let get = |key: &str| deps.get(key).cloned();
+    Ok(get("fabric-loader")
+        .map(|v| FlavorRequest::Fabric { loader: Some(v) })
+        .or_else(|| get("neoforge").map(|v| FlavorRequest::NeoForge { version: Some(v) }))
+        .or_else(|| get("forge").map(|v| FlavorRequest::Forge { version: Some(v) }))
+        .unwrap_or(FlavorRequest::Vanilla))
+}
+
+fn wanted_on_server(file: &PackFile) -> bool {
+    file.env
+        .as_ref()
+        .is_none_or(|env| env.server != "unsupported")
+}
+
+/// Lit les métadonnées d'un `.mrpack`.
+///
+/// # Errors
+/// Archive invalide.
+pub fn inspect(path: &Path) -> Result<PackInfo> {
+    let index = read_index(&mut open(path)?)?;
+    Ok(PackInfo {
+        mc_version: index
+            .dependencies
+            .get("minecraft")
+            .cloned()
+            .ok_or_else(|| Error::Invalid("modpack sans version de Minecraft".into()))?,
+        flavor: flavor_of(&index.dependencies)?,
+        server_files: index.files.iter().filter(|f| wanted_on_server(f)).count(),
+        name: index.name,
+        version: index.version_id,
+    })
+}
+
+/// Crée un serveur à partir d'un `.mrpack`.
+///
+/// # Errors
+/// Archive invalide, erreur réseau, checksum ou installation du chargeur.
+pub fn import(
+    paths: &Paths,
+    javas: &[JavaInstall],
+    pack: &Path,
+    name: Option<&str>,
+    memory_mb: Option<u32>,
+    accept_eula: bool,
+    step: &dyn Fn(&str),
+) -> Result<(PathBuf, ServerConfig)> {
+    let mut archive = open(pack)?;
+    let index = read_index(&mut archive)?;
+    let info = inspect(pack)?;
+    let spec = CreateSpec {
+        name: name.map_or_else(|| index.name.clone(), str::to_owned),
+        mc_version: info.mc_version,
+        flavor: info.flavor,
+        memory_mb,
+        port: None,
+        accept_eula,
+    };
+    let (dir, config) = install::create(&paths.servers_dir, &paths.cache_dir, javas, &spec, step)?;
+    let files: Vec<&PackFile> = index.files.iter().filter(|f| wanted_on_server(f)).collect();
+    let total = files.len();
+    files.iter().enumerate().try_for_each(|(i, file)| {
+        let dest = safe_join(&dir, &file.path)?;
+        let url = file
+            .downloads
+            .first()
+            .ok_or_else(|| Error::Invalid(format!("{} : aucune URL", file.path)))?;
+        step(&format!(
+            "Mod {}/{total} : {}",
+            i.saturating_add(1),
+            file.path
+        ));
+        http::download(
+            url,
+            &dest,
+            Some(&Checksum::Sha1(file.hashes.sha1.clone())),
+            &|_, _| {},
+        )
+    })?;
+    step("Application des overrides");
+    extract_overrides(&mut archive, &dir)?;
+    Ok((dir, config))
+}
+
+fn extract_overrides(archive: &mut zip::ZipArchive<std::fs::File>, dir: &Path) -> Result<()> {
+    // `overrides/` puis `server-overrides/` (prioritaire), comme le spécifie Modrinth.
+    ["overrides/", "server-overrides/"]
+        .iter()
+        .try_for_each(|prefix| {
+            (0..archive.len()).try_for_each(|i| {
+                let mut entry = archive.by_index(i)?;
+                let name = entry.name()?.into_owned();
+                let Some(rel) = name.strip_prefix(prefix) else {
+                    return Ok(());
+                };
+                if rel.is_empty() {
+                    return Ok(());
+                }
+                let dest = safe_join(dir, rel)?;
+                if entry.is_dir() {
+                    return std::fs::create_dir_all(&dest).at(&dest);
+                }
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent).at(parent)?;
+                }
+                let mut out = std::fs::File::create(&dest).at(&dest)?;
+                std::io::copy(&mut entry, &mut out).at(&dest).map(drop)
+            })
+        })
+}
+
+/// Télécharge la dernière version d'un modpack Modrinth (optionnellement pour une version de jeu).
+///
+/// # Errors
+/// Projet introuvable ou erreur réseau.
+pub fn download_from_modrinth(
+    project: &str,
+    mc: Option<&str>,
+    cache: &Path,
+    step: &dyn Fn(&str),
+) -> Result<PathBuf> {
+    let version = modrinth::best_version(project, &[], mc)?;
+    let file = version
+        .primary_file()
+        .ok_or_else(|| Error::NoVersion(format!("{} : aucun fichier", version.name)))?;
+    let dest = safe_join(cache, &file.filename)?;
+    step(&format!("Téléchargement du modpack {}", file.filename));
+    http::download(
+        &file.url,
+        &dest,
+        Some(&Checksum::Sha1(file.hashes.sha1.clone())),
+        &|_, _| {},
+    )?;
+    Ok(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_path_traversal() {
+        let root = Path::new("/srv/mc");
+        assert!(safe_join(root, "mods/a.jar").is_ok());
+        assert!(safe_join(root, "../etc/passwd").is_err());
+        assert!(safe_join(root, "/etc/passwd").is_err());
+        assert!(safe_join(root, "mods/../../x").is_err());
+    }
+
+    #[test]
+    fn detects_loader() {
+        let deps: BTreeMap<String, String> = [
+            ("minecraft".to_owned(), "1.21.1".to_owned()),
+            ("fabric-loader".to_owned(), "0.16.9".to_owned()),
+        ]
+        .into();
+        assert_eq!(
+            flavor_of(&deps).ok(),
+            Some(FlavorRequest::Fabric {
+                loader: Some("0.16.9".into())
+            })
+        );
+    }
+}

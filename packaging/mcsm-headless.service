@@ -1,0 +1,13 @@
+[Unit]
+Description=MCSM — hôte headless des serveurs Minecraft
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/mcsm headless
+# SIGINT à tout le groupe : chaque JVM Minecraft sauvegarde proprement avant de quitter.
+KillMode=control-group
+KillSignal=SIGINT
+TimeoutStopSec=90
+
+[Install]
+WantedBy=default.target

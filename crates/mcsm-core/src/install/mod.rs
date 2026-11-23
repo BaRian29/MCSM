@@ -1,0 +1,355 @@
+//! Création de serveurs (vanilla et moddés).
+
+pub mod fabric;
+pub mod forge;
+pub mod mojang;
+pub mod paper;
+
+use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, IoContext, Result};
+use crate::http::human_bytes;
+use crate::hytale::{self, HytaleSpec};
+use crate::java::{self, JavaInstall};
+use crate::model::{Flavor, FlavorKind, Launch, Memory, Patchline, ServerConfig};
+use crate::properties::Properties;
+use crate::registry;
+
+/// Saveur demandée à la création ; `None` = version recommandée/la plus récente.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum FlavorRequest {
+    Vanilla,
+    Paper,
+    Fabric {
+        #[serde(default)]
+        loader: Option<String>,
+    },
+    Forge {
+        #[serde(default)]
+        version: Option<String>,
+    },
+    #[serde(rename = "neoforge")]
+    NeoForge {
+        #[serde(default)]
+        version: Option<String>,
+    },
+    /// Serveur Hytale : `mc_version` est ignoré, la dernière version du canal est installée.
+    Hytale {
+        #[serde(default)]
+        patchline: Patchline,
+    },
+}
+
+impl FlavorRequest {
+    /// Famille correspondante.
+    #[must_use]
+    pub const fn kind(&self) -> FlavorKind {
+        match self {
+            Self::Vanilla => FlavorKind::Vanilla,
+            Self::Paper => FlavorKind::Paper,
+            Self::Fabric { .. } => FlavorKind::Fabric,
+            Self::Forge { .. } => FlavorKind::Forge,
+            Self::NeoForge { .. } => FlavorKind::NeoForge,
+            Self::Hytale { .. } => FlavorKind::Hytale,
+        }
+    }
+
+    /// Construit une requête à partir d'une famille et d'une version de chargeur optionnelle.
+    #[must_use]
+    pub fn from_kind(kind: FlavorKind, loader: Option<String>) -> Option<Self> {
+        match kind {
+            FlavorKind::Vanilla => Some(Self::Vanilla),
+            FlavorKind::Paper => Some(Self::Paper),
+            FlavorKind::Fabric => Some(Self::Fabric { loader }),
+            FlavorKind::Forge => Some(Self::Forge { version: loader }),
+            FlavorKind::NeoForge => Some(Self::NeoForge { version: loader }),
+            FlavorKind::Hytale => Some(Self::Hytale {
+                patchline: if loader.as_deref() == Some(Patchline::PreRelease.as_arg()) {
+                    Patchline::PreRelease
+                } else {
+                    Patchline::Release
+                },
+            }),
+            FlavorKind::Custom => None,
+        }
+    }
+}
+
+/// Paramètres de création d'un serveur.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateSpec {
+    pub name: String,
+    pub mc_version: String,
+    pub flavor: FlavorRequest,
+    #[serde(default)]
+    pub memory_mb: Option<u32>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// Acceptation de l'EULA Minecraft (<https://aka.ms/MinecraftEULA>).
+    #[serde(default)]
+    pub accept_eula: bool,
+}
+
+/// Compare deux versions « naturellement » (`1.21.10` > `1.21.9`, `26.1` > `1.21.11`).
+#[must_use]
+pub fn compare_versions(a: &str, b: &str) -> Ordering {
+    let key = |s: &str| -> Vec<u64> {
+        s.split(|c: char| !c.is_ascii_digit())
+            .filter(|p| !p.is_empty())
+            .filter_map(|p| p.parse().ok())
+            .collect()
+    };
+    key(a).cmp(&key(b)).then_with(|| b.len().cmp(&a.len()))
+}
+
+/// Transforme un nom en identifiant de dossier.
+#[must_use]
+pub fn slugify(name: &str) -> String {
+    let slug = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .split('-')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if slug.is_empty() {
+        "serveur".to_owned()
+    } else {
+        slug
+    }
+}
+
+/// Premier dossier libre `base`, `base-2`, `base-3`…
+fn unique_dir(root: &Path, slug: &str) -> PathBuf {
+    std::iter::once(root.join(slug))
+        .chain((2_u32..10_000).map(|i| root.join(format!("{slug}-{i}"))))
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| root.join(slug))
+}
+
+/// Liste les versions de Minecraft disponibles pour une famille.
+///
+/// # Errors
+/// Erreur réseau.
+pub fn game_versions(kind: FlavorKind, include_snapshots: bool) -> Result<Vec<String>> {
+    match kind {
+        FlavorKind::Vanilla | FlavorKind::Custom => mojang::versions(include_snapshots),
+        FlavorKind::Paper => paper::versions(),
+        FlavorKind::Fabric => fabric::game_versions(include_snapshots),
+        FlavorKind::Forge => forge::game_versions(forge::Kind::Forge),
+        FlavorKind::NeoForge => forge::game_versions(forge::Kind::NeoForge),
+        // Hytale : pas de choix de version, seulement un canal.
+        FlavorKind::Hytale => Ok(Patchline::ALL
+            .iter()
+            .map(|p| p.as_arg().to_owned())
+            .collect()),
+    }
+}
+
+/// Liste les versions du chargeur pour une famille et une version de Minecraft.
+///
+/// # Errors
+/// Erreur réseau.
+pub fn loader_versions(kind: FlavorKind, mc: &str) -> Result<Vec<String>> {
+    match kind {
+        FlavorKind::Fabric => fabric::loader_versions(mc),
+        FlavorKind::Forge => forge::loader_versions(forge::Kind::Forge, mc),
+        FlavorKind::NeoForge => forge::loader_versions(forge::Kind::NeoForge, mc),
+        FlavorKind::Vanilla | FlavorKind::Paper | FlavorKind::Hytale | FlavorKind::Custom => {
+            Ok(Vec::new())
+        }
+    }
+}
+
+/// Affiche la progression d'un téléchargement via `step`.
+fn download_progress(step: &dyn Fn(&str)) -> impl Fn(u64, Option<u64>) + '_ {
+    move |got, total| {
+        let text = total.map_or_else(
+            || format!("Téléchargement… {}", human_bytes(got)),
+            |t| format!("Téléchargement… {} / {}", human_bytes(got), human_bytes(t)),
+        );
+        step(&text);
+    }
+}
+
+/// Crée un serveur complet dans `servers_dir`. Renvoie son dossier et sa configuration.
+///
+/// # Errors
+/// Nom invalide, version introuvable, Java manquant (Forge/NeoForge), erreur réseau.
+pub fn create(
+    servers_dir: &Path,
+    cache_dir: &Path,
+    javas: &[JavaInstall],
+    spec: &CreateSpec,
+    step: &dyn Fn(&str),
+) -> Result<(PathBuf, ServerConfig)> {
+    let name = spec.name.trim();
+    if name.is_empty() {
+        return Err(Error::Invalid("le nom du serveur est vide".into()));
+    }
+    if let FlavorRequest::Hytale { patchline } = spec.flavor {
+        let dir = unique_dir(servers_dir, &slugify(name));
+        let hspec = HytaleSpec {
+            name: name.to_owned(),
+            patchline,
+            memory_mb: spec.memory_mb,
+            port: spec.port,
+        };
+        return hytale::create(cache_dir, &dir, &hspec, step)
+            .map(|config| (dir.clone(), config))
+            .inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+    }
+    let memory = spec
+        .memory_mb
+        .map_or_else(
+            || Ok(Memory::default()),
+            |max| Memory::new(max.min(2048), max),
+        )
+        .map_err(Error::Invalid)?;
+    step("Lecture du manifeste Mojang");
+    let mc = mojang::version(&spec.mc_version)?;
+    let dir = unique_dir(servers_dir, &slugify(name));
+    std::fs::create_dir_all(&dir).at(&dir)?;
+    let result = populate(&dir, &mc, javas, spec, step);
+    let (flavor, launch) = match result {
+        Ok(ok) => ok,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+    };
+    if spec.accept_eula {
+        let eula = dir.join("eula.txt");
+        std::fs::write(
+            &eula,
+            "# Acceptée via MCSM — https://aka.ms/MinecraftEULA\neula=true\n",
+        )
+        .at(&eula)?;
+    }
+    let mut props = Properties::default();
+    props.set("motd", name);
+    if let Some(port) = spec.port {
+        props.set("server-port", &port.to_string());
+    }
+    let props_path = dir.join("server.properties");
+    std::fs::write(&props_path, props.render()).at(&props_path)?;
+    let config = ServerConfig {
+        name: name.to_owned(),
+        mc_version: mc.id.clone(),
+        flavor,
+        launch,
+        java_major: Some(mc.java_major),
+        java_path: None,
+        memory,
+        jvm_args: Vec::new(),
+        auto_restart: false,
+        cpu: crate::model::CpuAllocation::All,
+    };
+    registry::save_config(&dir, &config)?;
+    step("Serveur prêt");
+    Ok((dir, config))
+}
+
+fn populate(
+    dir: &Path,
+    mc: &mojang::McVersion,
+    javas: &[JavaInstall],
+    spec: &CreateSpec,
+    step: &dyn Fn(&str),
+) -> Result<(Flavor, Launch)> {
+    let progress = download_progress(step);
+    match &spec.flavor {
+        FlavorRequest::Vanilla => {
+            step("Téléchargement du serveur vanilla");
+            mojang::download_server(mc, &dir.join("server.jar"), &progress)?;
+            Ok((
+                Flavor::Vanilla,
+                Launch::Jar {
+                    jar: "server.jar".into(),
+                },
+            ))
+        }
+        FlavorRequest::Paper => {
+            step("Téléchargement de Paper");
+            let build = paper::download_latest(&mc.id, &dir.join("paper.jar"), &progress)?;
+            Ok((
+                Flavor::Paper { build },
+                Launch::Jar {
+                    jar: "paper.jar".into(),
+                },
+            ))
+        }
+        FlavorRequest::Fabric { loader } => {
+            step("Téléchargement du lanceur Fabric");
+            let jar = "fabric-server-launch.jar";
+            let loader =
+                fabric::download_launcher(&mc.id, loader.as_deref(), &dir.join(jar), &progress)?;
+            Ok((Flavor::Fabric { loader }, Launch::Jar { jar: jar.into() }))
+        }
+        FlavorRequest::Forge { version } | FlavorRequest::NeoForge { version } => {
+            let kind = if matches!(spec.flavor, FlavorRequest::Forge { .. }) {
+                forge::Kind::Forge
+            } else {
+                forge::Kind::NeoForge
+            };
+            let java = java::pick(javas, mc.java_major).ok_or(Error::JavaMissing(mc.java_major))?;
+            let (version, launch) = forge::install(
+                kind,
+                &mc.id,
+                version.as_deref(),
+                &java.path,
+                dir,
+                step,
+                &progress,
+            )?;
+            let flavor = match kind {
+                forge::Kind::Forge => Flavor::Forge { forge: version },
+                forge::Kind::NeoForge => Flavor::NeoForge { neoforge: version },
+            };
+            Ok((flavor, launch))
+        }
+        FlavorRequest::Hytale { .. } => Err(Error::Invalid(
+            "Hytale s'installe via hytale::create".into(),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sorts_versions_naturally() {
+        let mut v = vec!["1.21.9", "26.1", "1.21.10", "1.20.1", "1.21"];
+        v.sort_by(|a, b| compare_versions(b, a));
+        assert_eq!(v, ["26.1", "1.21.10", "1.21.9", "1.21", "1.20.1"]);
+    }
+
+    #[test]
+    fn slugifies_names() {
+        assert_eq!(slugify("  Mon Serveur Créatif! "), "mon-serveur-cr-atif");
+        assert_eq!(slugify("***"), "serveur");
+    }
+
+    #[test]
+    fn flavor_request_json() {
+        let spec: CreateSpec = serde_json::from_str(
+            r#"{"name":"a","mc_version":"1.21.1","flavor":{"type":"fabric"},"accept_eula":true}"#,
+        )
+        .expect("spec valide");
+        assert_eq!(spec.flavor, FlavorRequest::Fabric { loader: None });
+    }
+}

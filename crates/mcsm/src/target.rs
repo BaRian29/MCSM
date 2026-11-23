@@ -1,0 +1,364 @@
+//! Cible des actions : ce PC (gestionnaire local) ou un hôte distant (TLS).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use mcsm_core::backup::BackupInfo;
+use mcsm_core::control::{self, Request};
+use mcsm_core::java::JavaInstall;
+use mcsm_core::manager::{JobInfo, ServerDetail, ServerMetrics, Settings};
+use mcsm_core::model::CpuAllocation;
+use mcsm_core::model::{ContentItem, LogLine, ServerSummary};
+use mcsm_core::modrinth::Hit;
+use mcsm_core::remote::Link;
+use mcsm_core::topology::{self, CpuInfo};
+use mcsm_core::{Error, Manager, Result};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+/// Où s'exécutent les actions de l'interface.
+#[derive(Debug, Clone)]
+pub enum Target {
+    Local(Arc<Manager>),
+    Remote(Arc<Link>),
+}
+
+fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
+    serde_json::from_value(value).map_err(|source| Error::Json {
+        context: "réponse distante".into(),
+        source,
+    })
+}
+
+impl Target {
+    /// Hôte distant ?
+    pub const fn is_remote(&self) -> bool {
+        matches!(self, Self::Remote(_))
+    }
+
+    /// Nom affiché.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Local(_) => "Ce PC".to_owned(),
+            Self::Remote(link) => link.profile.name.clone(),
+        }
+    }
+
+    fn remote<T: DeserializeOwned>(link: &Link, req: &Request) -> Result<T> {
+        decode(link.call(req)?)
+    }
+
+    /// Lance une opération longue en arrière-plan. Les opérations longues sont suivies
+    /// côté hôte (liste des tâches), succès comme échec.
+    pub fn spawn(&self, req: Request) {
+        let target = self.clone();
+        std::thread::spawn(move || {
+            let _ = match &target {
+                Self::Local(m) => control::handle(m, req),
+                Self::Remote(link) => link.call_dedicated(&req),
+            };
+        });
+    }
+
+    /// Exécute une requête courte et renvoie sa réponse brute.
+    pub fn call(&self, req: Request) -> Result<Value> {
+        match self {
+            Self::Local(m) => control::handle(m, req),
+            Self::Remote(link) => link.call(&req),
+        }
+    }
+
+    pub fn list(&self) -> Result<Vec<ServerSummary>> {
+        match self {
+            Self::Local(m) => Ok(m.list()),
+            Self::Remote(l) => Self::remote(l, &Request::ListServers),
+        }
+    }
+
+    pub fn detail(&self, server: &str) -> Result<ServerDetail> {
+        match self {
+            Self::Local(m) => m.detail(server),
+            Self::Remote(l) => Self::remote(
+                l,
+                &Request::ServerInfo {
+                    server: server.to_owned(),
+                },
+            ),
+        }
+    }
+
+    pub fn logs(&self, server: &str, since: u64, max: usize) -> Result<Vec<LogLine>> {
+        match self {
+            Self::Local(m) => m.logs(server, since, max),
+            Self::Remote(l) => Self::remote(
+                l,
+                &Request::GetLogs {
+                    server: server.to_owned(),
+                    lines: Some(max),
+                    since: Some(since),
+                },
+            ),
+        }
+    }
+
+    pub fn start(&self, server: &str) -> Result<()> {
+        match self {
+            Self::Local(m) => m.start(server),
+            Self::Remote(l) => l
+                .call(&Request::StartServer {
+                    server: server.to_owned(),
+                })
+                .map(drop),
+        }
+    }
+
+    pub fn stop(&self, server: &str) -> Result<()> {
+        match self {
+            Self::Local(m) => m.stop(server),
+            Self::Remote(l) => l
+                .call(&Request::StopServer {
+                    server: server.to_owned(),
+                })
+                .map(drop),
+        }
+    }
+
+    pub fn kill(&self, server: &str) -> Result<()> {
+        match self {
+            Self::Local(m) => m.kill(server),
+            Self::Remote(l) => l
+                .call(&Request::KillServer {
+                    server: server.to_owned(),
+                })
+                .map(drop),
+        }
+    }
+
+    pub fn send_command(&self, server: &str, command: &str) -> Result<()> {
+        match self {
+            Self::Local(m) => m.send_command(server, command),
+            Self::Remote(l) => l
+                .call(&Request::SendCommand {
+                    server: server.to_owned(),
+                    command: command.to_owned(),
+                    no_wait: true,
+                })
+                .map(drop),
+        }
+    }
+
+    pub fn properties(&self, server: &str) -> Result<Vec<(String, String)>> {
+        match self {
+            Self::Local(m) => m.properties(server),
+            Self::Remote(l) => {
+                let map: std::collections::BTreeMap<String, String> = Self::remote(
+                    l,
+                    &Request::GetProperties {
+                        server: server.to_owned(),
+                    },
+                )?;
+                Ok(map.into_iter().collect())
+            }
+        }
+    }
+
+    pub fn set_properties(&self, server: &str, changes: &[(String, String)]) -> Result<()> {
+        match self {
+            Self::Local(m) => m.set_properties(server, changes),
+            Self::Remote(l) => l
+                .call(&Request::SetProperties {
+                    server: server.to_owned(),
+                    properties: changes.iter().cloned().collect(),
+                })
+                .map(drop),
+        }
+    }
+
+    pub fn update_settings(&self, server: &str, settings: Settings) -> Result<()> {
+        match self {
+            Self::Local(m) => m.update_settings(server, settings),
+            Self::Remote(l) => l
+                .call(&Request::UpdateSettings {
+                    server: server.to_owned(),
+                    min_memory_mb: Some(settings.memory.min_mb()),
+                    max_memory_mb: Some(settings.memory.max_mb()),
+                    // Chemin vide = Java automatique.
+                    java_path: Some(settings.java_path.unwrap_or_default()),
+                    jvm_args: Some(settings.jvm_args),
+                    auto_restart: Some(settings.auto_restart),
+                })
+                .map(drop),
+        }
+    }
+
+    pub fn accept_eula(&self, server: &str) -> Result<()> {
+        match self {
+            Self::Local(m) => m.accept_eula(server),
+            Self::Remote(l) => l
+                .call(&Request::AcceptEula {
+                    server: server.to_owned(),
+                })
+                .map(drop),
+        }
+    }
+
+    pub fn delete(&self, server: &str, delete_files: bool) -> Result<()> {
+        match self {
+            Self::Local(m) => m.delete(server, delete_files),
+            Self::Remote(l) => l
+                .call(&Request::DeleteServer {
+                    server: server.to_owned(),
+                    delete_files,
+                })
+                .map(drop),
+        }
+    }
+
+    pub fn content(&self, server: &str) -> Result<Vec<ContentItem>> {
+        match self {
+            Self::Local(m) => m.content(server),
+            Self::Remote(l) => Self::remote(
+                l,
+                &Request::ListContent {
+                    server: server.to_owned(),
+                },
+            ),
+        }
+    }
+
+    pub fn set_content_enabled(&self, server: &str, file: &str, enabled: bool) -> Result<()> {
+        match self {
+            Self::Local(m) => m.set_content_enabled(server, file, enabled),
+            Self::Remote(l) => l
+                .call(&Request::SetContentEnabled {
+                    server: server.to_owned(),
+                    file: file.to_owned(),
+                    enabled,
+                })
+                .map(drop),
+        }
+    }
+
+    pub fn remove_content(&self, server: &str, file: &str) -> Result<()> {
+        match self {
+            Self::Local(m) => m.remove_content(server, file),
+            Self::Remote(l) => l
+                .call(&Request::RemoveContent {
+                    server: server.to_owned(),
+                    file: file.to_owned(),
+                })
+                .map(drop),
+        }
+    }
+
+    pub fn search_content(&self, server: &str, query: &str) -> Result<Vec<Hit>> {
+        match self {
+            Self::Local(m) => m.search_content(server, query),
+            Self::Remote(l) => Self::remote(
+                l,
+                &Request::SearchContent {
+                    server: server.to_owned(),
+                    query: query.to_owned(),
+                },
+            ),
+        }
+    }
+
+    pub fn backups(&self, server: &str) -> Result<Vec<BackupInfo>> {
+        match self {
+            Self::Local(m) => m.backups(server),
+            Self::Remote(l) => Self::remote(
+                l,
+                &Request::ListBackups {
+                    server: server.to_owned(),
+                },
+            ),
+        }
+    }
+
+    pub fn javas(&self) -> Vec<JavaInstall> {
+        match self {
+            Self::Local(m) => m.javas(),
+            Self::Remote(l) => Self::remote(l, &Request::ListJava).unwrap_or_default(),
+        }
+    }
+
+    pub fn jobs(&self) -> Vec<JobInfo> {
+        match self {
+            Self::Local(m) => m.jobs(),
+            Self::Remote(l) => Self::remote(l, &Request::ListJobs).unwrap_or_default(),
+        }
+    }
+
+    pub fn clear_jobs(&self) {
+        match self {
+            Self::Local(m) => m.clear_finished_jobs(),
+            Self::Remote(l) => {
+                let _ = l.call(&Request::ClearJobs);
+            }
+        }
+    }
+
+    pub fn rescan(&self) {
+        match self {
+            Self::Local(m) => m.rescan(),
+            Self::Remote(l) => {
+                let _ = l.call(&Request::Rescan);
+            }
+        }
+    }
+
+    pub fn metrics(&self, server: &str) -> Result<ServerMetrics> {
+        match self {
+            Self::Local(m) => m.metrics(server),
+            Self::Remote(l) => Self::remote(
+                l,
+                &Request::GetMetrics {
+                    server: server.to_owned(),
+                    detailed: true,
+                },
+            ),
+        }
+    }
+
+    pub fn topology(&self) -> Vec<CpuInfo> {
+        match self {
+            Self::Local(_) => topology::detect(),
+            Self::Remote(l) => Self::remote(l, &Request::CpuTopology).unwrap_or_default(),
+        }
+    }
+
+    pub fn set_cpu(&self, server: &str, cores: Vec<u32>) -> Result<()> {
+        match self {
+            Self::Local(m) => m.set_cpu(server, CpuAllocation::from_cores(cores)),
+            Self::Remote(l) => l
+                .call(&Request::SetCpuCores {
+                    server: server.to_owned(),
+                    cores,
+                })
+                .map(drop),
+        }
+    }
+
+    /// Importe un serveur existant (local uniquement : le chemin désigne ce PC).
+    pub fn import_existing(
+        &self,
+        path: &std::path::Path,
+        name: Option<&str>,
+    ) -> Result<ServerSummary> {
+        match self {
+            Self::Local(m) => m.import_existing(path, name),
+            Self::Remote(_) => Err(Error::Invalid(
+                "l'import d'un dossier existant se fait depuis l'hôte lui-même".into(),
+            )),
+        }
+    }
+
+    /// Dossier local des sauvegardes (`None` à distance).
+    pub fn local_backups_dir(&self, server: &str) -> Option<PathBuf> {
+        match self {
+            Self::Local(m) => Some(m.paths().backups_dir.join(server)),
+            Self::Remote(_) => None,
+        }
+    }
+}
