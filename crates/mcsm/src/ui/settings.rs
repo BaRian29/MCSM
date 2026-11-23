@@ -99,7 +99,7 @@ fn claude_card(app: &mut App, ui: &mut egui::Ui) {
             ui.label("Console");
             ui.checkbox(
                 &mut global.claude_console_access,
-                "Autoriser Claude à envoyer des commandes console (say, op, gamerule…)",
+                "Autoriser Claude à envoyer des commandes console (say, op…) et à arrêter ou redémarrer les serveurs",
             )
             .on_hover_text(
                 "Une consigne cachée dans le chat pourrait s'en servir pour faire répéter le contenu d'un fichier \

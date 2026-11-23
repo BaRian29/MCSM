@@ -146,18 +146,7 @@ fn send(app: &mut App, ctx: &egui::Context, prompt: String) {
         // (qui peuvent déclarer des commandes), donc jamais un dossier écrit par des tiers.
         workdir: claude_workdir(&paths),
         mcp_config: paths.data_dir.join("claude-mcp.json"),
-        mcp_args: remote.as_ref().map_or_else(
-            // `--redact` : secrets masqués dans tout ce que l'onglet lit (fichiers, journaux…).
-            || vec!["mcp".to_owned(), "--redact".to_owned()],
-            |host| {
-                vec![
-                    "mcp".to_owned(),
-                    "--redact".to_owned(),
-                    "--remote".to_owned(),
-                    host.clone(),
-                ]
-            },
-        ),
+        mcp_args: tab_mcp_args(remote.as_deref(), global.claude_config_access),
         model: global.claude_model,
         // Les outils fichiers de MCSM fonctionnent aussi sur un hôte distant.
         file_access: global.claude_file_access,
@@ -377,4 +366,38 @@ fn claude_workdir(paths: &mcsm_core::paths::Paths) -> PathBuf {
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     }
     dir
+}
+
+/// Arguments de `mcsm mcp` pour l'onglet Claude : `--redact` (secrets masqués dans tout ce
+/// que l'onglet lit) et, sans la case « Configuration », `--lock-config` (pas d'écriture sur
+/// les propriétés, listes d'op, datapacks, mods… même avec la case « Fichiers »).
+fn tab_mcp_args(remote: Option<&str>, config_access: bool) -> Vec<String> {
+    ["mcp", "--redact"]
+        .into_iter()
+        .chain((!config_access).then_some("--lock-config"))
+        .map(str::to_owned)
+        .chain(
+            remote
+                .into_iter()
+                .flat_map(|host| ["--remote".to_owned(), host.to_owned()]),
+        )
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_config_unless_allowed() {
+        assert_eq!(
+            tab_mcp_args(None, false),
+            ["mcp", "--redact", "--lock-config"]
+        );
+        assert_eq!(tab_mcp_args(None, true), ["mcp", "--redact"]);
+        assert_eq!(
+            tab_mcp_args(Some("salon"), false),
+            ["mcp", "--redact", "--lock-config", "--remote", "salon"]
+        );
+    }
 }

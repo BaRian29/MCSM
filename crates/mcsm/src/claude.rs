@@ -197,13 +197,21 @@ const DENIED_FILES: [&str; 4] = [
     "mcp__mcsm__delete_file",
     "mcp__mcsm__add_content_file",
 ];
-/// Interdit sans la case « Console » : `send_command` permettrait à une consigne glissée dans
-/// le chat de faire répéter un fichier lu (`say …`) à tous les joueurs.
-const DENIED_CONSOLE: [&str; 1] = ["mcp__mcsm__send_command"];
+/// Interdits sans la case « Console » : `send_command` permettrait à une consigne glissée dans
+/// le chat de faire répéter un fichier lu (`say …`) à tous les joueurs ; arrêter ou redémarrer
+/// couperait le serveur (et un redémarrage chargerait un fichier modifié).
+const DENIED_CONSOLE: [&str; 4] = [
+    "mcp__mcsm__send_command",
+    "mcp__mcsm__stop_server",
+    "mcp__mcsm__restart_server",
+    "mcp__mcsm__kill_server",
+];
 
 /// Interdits sans la case « Configuration » : une consigne glissée dans le chat pourrait
 /// sinon faire passer `online-mode=false`, installer un mod ou afficher un secret dans le MOTD.
-const DENIED_CONFIG: [&str; 12] = [
+const DENIED_CONFIG: [&str; 13] = [
+    // Aussi dans DENIED_FILES : un .jar fabriqué par Claude serait du code exécuté.
+    "mcp__mcsm__add_content_file",
     "mcp__mcsm__set_properties",
     "mcp__mcsm__update_settings",
     "mcp__mcsm__install_content",
@@ -278,14 +286,16 @@ masqués « •••••• » : ne recopie jamais ce masque dans un fichier 
         if opts.console_access {
             ""
         } else {
-            "L'utilisateur n'a PAS autorisé les commandes console : n'utilise pas send_command ; \
-donne-lui la commande à taper lui-même (ou à autoriser dans Paramètres → Console). "
+            "L'utilisateur n'a PAS autorisé les commandes console ni l'arrêt des serveurs : n'utilise pas \
+send_command, stop_server, restart_server ni kill_server ; dis-lui quoi faire (ou qu'il peut l'autoriser dans \
+Paramètres → Console). "
         },
         if opts.config_access {
             ""
         } else {
             "L'utilisateur n'a PAS autorisé les changements de configuration (propriétés, réglages, mods, EULA, \
-cœurs, création de serveur) : explique-lui quoi changer, ou qu'il peut l'autoriser dans Paramètres → Configuration. "
+cœurs, création de serveur, et les fichiers server.properties, ops.json, listes, datapacks, mods, plugins) : \
+explique-lui quoi changer, ou qu'il peut l'autoriser dans Paramètres → Configuration. "
         },
         opts.context
     );
@@ -454,14 +464,40 @@ mod tests {
         ] {
             assert!(locked.contains(&tool), "{tool}");
         }
+        assert!(
+            locked.contains(&"mcp__mcsm__kill_server")
+                && locked.contains(&"mcp__mcsm__add_content_file")
+        );
+        assert!(!locked.contains(&"mcp__mcsm__start_server"));
         let console = disallowed_tools(&options(false, true, false));
-        assert!(!console.contains(&"mcp__mcsm__send_command"));
-        assert!(console.contains(&"mcp__mcsm__write_file") && console.contains(&"mcp__mcsm__set_properties"));
+        assert!(
+            !console.contains(&"mcp__mcsm__send_command")
+                && !console.contains(&"mcp__mcsm__restart_server")
+        );
+        assert!(
+            console.contains(&"mcp__mcsm__write_file")
+                && console.contains(&"mcp__mcsm__set_properties")
+        );
         let files = disallowed_tools(&options(true, false, false));
-        assert!(files.contains(&"mcp__mcsm__send_command") && files.contains(&"mcp__mcsm__update_settings"));
+        assert!(
+            files.contains(&"mcp__mcsm__send_command")
+                && files.contains(&"mcp__mcsm__update_settings")
+        );
         assert!(!files.contains(&"mcp__mcsm__write_file") && files.contains(&"Read"));
+        // add_content_file : il faut les deux cases.
+        assert!(files.contains(&"mcp__mcsm__add_content_file"));
+        assert!(
+            !disallowed_tools(&options(true, false, true)).contains(&"mcp__mcsm__add_content_file")
+        );
         let config = disallowed_tools(&options(false, false, true));
-        assert!(!config.contains(&"mcp__mcsm__set_properties") && !config.contains(&"mcp__mcsm__install_content"));
-        assert!(config.contains(&"mcp__mcsm__send_command") && config.contains(&"mcp__mcsm__write_file"));
+        assert!(config.contains(&"mcp__mcsm__add_content_file"));
+        assert!(
+            !config.contains(&"mcp__mcsm__set_properties")
+                && !config.contains(&"mcp__mcsm__install_content")
+        );
+        assert!(
+            config.contains(&"mcp__mcsm__send_command")
+                && config.contains(&"mcp__mcsm__write_file")
+        );
     }
 }

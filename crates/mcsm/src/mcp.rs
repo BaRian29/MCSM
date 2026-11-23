@@ -381,6 +381,9 @@ struct Router {
     local: Option<Arc<Manager>>,
     /// Secrets masqués dans les réponses (`--redact`, onglet Claude de l'interface).
     redact: bool,
+    /// Écriture refusée sur les fichiers de configuration et de code (`--lock-config`, onglet
+    /// Claude sans la case « Configuration »).
+    lock_config: bool,
     /// Hôte distant ciblé (`mcsm mcp --remote <nom>`).
     remote: Option<Link>,
 }
@@ -409,6 +412,13 @@ impl Router {
             return Err(format!(
                 "refusé : le contenu contient le masque « {MASK} » d'un secret ; modifie seulement les \
                  lignes voulues (edit_file) sans recopier les valeurs masquées"
+            ));
+        }
+        if let Some(path) = touched_config(req).filter(|_| self.lock_config) {
+            return Err(format!(
+                "refusé : « {path} » règle l'accès au serveur ou ce qu'il exécute (propriétés, op, listes, \
+                 datapacks, mods, plugins). L'utilisateur n'a pas autorisé les changements de configuration \
+                 (Paramètres → Configuration) : explique-lui quoi changer."
             ));
         }
         let value = self.run(req).map_err(|e| e.to_string())?;
@@ -535,11 +545,23 @@ fn writes_mask(req: &Request) -> bool {
     }
 }
 
+/// Fichier de configuration ou de code que la requête modifierait.
+fn touched_config(req: &Request) -> Option<&str> {
+    match req {
+        Request::WriteFile { path, .. }
+        | Request::EditFile { path, .. }
+        | Request::DeleteFile { path, .. } => {
+            mcsm_core::files::is_config_path(std::path::Path::new(path)).then_some(path.as_str())
+        }
+        _ => None,
+    }
+}
+
 /// Boucle principale du serveur MCP sur stdin/stdout.
 ///
 /// # Errors
 /// Chemins introuvables ou stdout fermé.
-pub fn run(remote: Option<&str>, redact: bool) -> anyhow::Result<()> {
+pub fn run(remote: Option<&str>, redact: bool, lock_config: bool) -> anyhow::Result<()> {
     let paths = Paths::discover()?;
     let remote = match remote {
         Some(name) => {
@@ -555,6 +577,7 @@ pub fn run(remote: Option<&str>, redact: bool) -> anyhow::Result<()> {
         paths,
         local: None,
         redact,
+        lock_config,
         remote,
     };
     let stdin = std::io::stdin();

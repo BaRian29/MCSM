@@ -43,6 +43,12 @@ fn cli() -> Command {
                         .long("redact")
                         .action(clap::ArgAction::SetTrue)
                         .help("Masque les secrets dans les réponses (onglet Claude de l'interface)"),
+                )
+                .arg(
+                    Arg::new("lock-config")
+                        .long("lock-config")
+                        .action(clap::ArgAction::SetTrue)
+                        .help("Refuse d'écrire les fichiers de configuration et de code (propriétés, op, mods…)"),
                 ),
         )
         .subcommand(
@@ -205,7 +211,11 @@ fn main() -> anyhow::Result<()> {
     match matches.subcommand() {
         None | Some(("gui", _)) => ui::run(paths),
         Some(("headless", _)) => headless(paths),
-        Some(("mcp", m)) => mcp::run(remote_name.as_deref(), m.get_flag("redact")),
+        Some(("mcp", m)) => mcp::run(
+            remote_name.as_deref(),
+            m.get_flag("redact"),
+            m.get_flag("lock-config"),
+        ),
         Some(("register-claude", _)) => {
             let binary = claude::find_binary()
                 .ok_or_else(|| anyhow::anyhow!("`claude` introuvable dans le PATH"))?;

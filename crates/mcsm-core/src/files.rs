@@ -302,6 +302,69 @@ pub fn delete(root: &Path, history: &Path, rel: &str) -> Result<Option<PathBuf>>
     Ok(saved)
 }
 
+/// Fichiers qui règlent l'accès au serveur ou ce qu'il exécute (racine du serveur).
+const CONFIG_FILES: [&str; 16] = [
+    // Minecraft
+    "server.properties",
+    "eula.txt",
+    "ops.json",
+    "whitelist.json",
+    "banned-players.json",
+    "banned-ips.json",
+    // Bukkit / Spigot / Paper
+    "bukkit.yml",
+    "spigot.yml",
+    "commands.yml",
+    "permissions.yml",
+    "paper.yml",
+    // Hytale
+    "config.json",
+    "permissions.json",
+    "bans.json",
+    // Velocity / BungeeCord (relais)
+    "velocity.toml",
+    "forwarding.secret",
+];
+
+/// Dossiers dont le contenu est exécuté par le serveur (mods, plugins, scripts, datapacks).
+const CODE_DIRS: [&str; 6] = ["mods", "plugins", "kubejs", "scripts", "global_packs", "earlyplugins"];
+
+/// Extensions de code ou d'archives chargées par le serveur.
+const CODE_EXTENSIONS: [&str; 5] = ["jar", "zip", "class", "mcfunction", "js"];
+
+/// Chemin dont la modification change la configuration du serveur ou y ajoute du code.
+///
+/// Propriétés, EULA, listes d'op / blanche / de bannis, configuration Hytale (serveur et
+/// mondes), mods, plugins, scripts, datapacks. Avec « Fichiers » sans « Configuration »,
+/// l'onglet Claude ne peut pas y écrire (sinon `edit_file server.properties` contournerait
+/// la case « Configuration »).
+#[must_use]
+pub fn is_config_path(rel: &Path) -> bool {
+    let parts: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(p) => Some(p.to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    let Some(name) = parts.last() else {
+        return false;
+    };
+    let top_level = parts.len() == 1;
+    let ext = Path::new(name)
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    (top_level && CONFIG_FILES.contains(&name.as_str()))
+        // config/paper-global.yml, config/paper-world-defaults.yml (Paper récent)
+        || (parts.first().is_some_and(|d| d == "config") && name.starts_with("paper-"))
+        // Hytale : universe/worlds/<monde>/config.json
+        || (parts.first().is_some_and(|d| d == "universe") && name == "config.json")
+        || parts.first().is_some_and(|d| CODE_DIRS.contains(&d.as_str()))
+        || parts.iter().any(|p| p == "datapacks")
+        || CODE_EXTENSIONS.contains(&ext.as_str())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -370,5 +433,37 @@ mod tests {
         assert_eq!(names, ["config", "config/mod.toml"]);
         delete(&root, &hist, "config/mod.toml").expect("suppression");
         assert_eq!(std::fs::read_dir(&hist).expect("historique").count(), 2);
+    }
+
+    #[test]
+    fn spots_configuration_paths() {
+        for rel in [
+            "server.properties",
+            "./ops.json",
+            "Whitelist.json",
+            "eula.txt",
+            "config.json",
+            "permissions.json",
+            "universe/worlds/default/config.json",
+            "world/datapacks/evil/data/x/function/tick.mcfunction",
+            "world_nether/datapacks/p/pack.mcmeta",
+            "mods/evil.jar",
+            "plugins/Essentials/config.yml",
+            "kubejs/server_scripts/a.js",
+            "config/paper-global.yml",
+            "config/whatever.jar",
+        ] {
+            assert!(is_config_path(Path::new(rel)), "{rel}");
+        }
+        for rel in [
+            "config/sodium-options.json",
+            "config/mod.toml",
+            "logs/latest.log",
+            "world/config.json",
+            "notes.txt",
+            "universe/players/x.json",
+        ] {
+            assert!(!is_config_path(Path::new(rel)), "{rel}");
+        }
     }
 }
