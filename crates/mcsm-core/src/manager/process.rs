@@ -1,0 +1,322 @@
+//! Cycle de vie des processus : démarrage, arrêt, console.
+
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use super::runtime::{Runtime, poll_exit};
+use super::{Manager, STOP_GRACE, eula_accepted, is_hytale, lock};
+use crate::error::{Error, IoContext, Result};
+use crate::hytale;
+use crate::model::{Launch, LogLine, RunState, ServerId, Stream};
+use crate::topology;
+
+impl Manager {
+    // ---------------------------------------------------------------- processus
+
+    /// Démarre un serveur.
+    ///
+    /// # Errors
+    /// Déjà démarré, EULA non acceptée, Java absent, échec du lancement.
+    pub fn start(&self, key: &str) -> Result<()> {
+        let (id, entry) = self.entry(key)?;
+        if !is_hytale(&entry) && !eula_accepted(&entry.dir) {
+            return Err(Error::Invalid(format!(
+                "l'EULA Minecraft n'est pas acceptée pour « {} » (https://aka.ms/MinecraftEULA) — accepte-la dans Configuration",
+                entry.config.name
+            )));
+        }
+        let java = self.java_for(&entry.config)?;
+        let rt = self.runtime(&id);
+        let mut guard = lock(&rt);
+        if guard.state.is_alive() {
+            return Err(Error::AlreadyRunning(entry.config.name));
+        }
+        // Épinglage CPU : `taskset` exécute ensuite Java dans le même processus (même PID).
+        let mut cmd = entry.config.cpu.cores().map_or_else(
+            || Command::new(&java),
+            |cores| {
+                let mut c = Command::new("taskset");
+                c.arg("-c").arg(topology::format_cpu_list(cores)).arg(&java);
+                c
+            },
+        );
+        cmd.arg(format!("-Xms{}M", entry.config.memory.min_mb()))
+            .arg(format!("-Xmx{}M", entry.config.memory.max_mb()))
+            .args(&entry.config.jvm_args);
+        match &entry.config.launch {
+            Launch::Jar { jar } => cmd.arg("-jar").arg(jar).arg("nogui"),
+            Launch::ArgsFile { args_file } => {
+                cmd.arg(format!("@{}", args_file.display())).arg("nogui")
+            }
+            Launch::Hytale {
+                jar,
+                assets,
+                port,
+                auth,
+                backup_minutes,
+            } => cmd.args(hytale::launch_args(
+                &entry.dir,
+                jar,
+                assets,
+                *port,
+                *auth,
+                *backup_minutes,
+            )),
+        };
+        cmd.current_dir(&entry.dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().at(&java)?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        guard.stdin = child.stdin.take();
+        guard.push(
+            Stream::Mcsm,
+            format!(
+                "▶ Démarrage avec {} ({} Mio max)",
+                java.display(),
+                entry.config.memory.max_mb()
+            ),
+        );
+        guard.child = Some(child);
+        guard.state = RunState::Starting;
+        guard.stop_requested = false;
+        guard.stop_deadline = None;
+        guard.started_at = Some(Instant::now());
+        guard.players.clear();
+        guard.auth_url = None;
+        guard.auth_status = hytale::AuthStatus::Unknown;
+        guard.persist_sent = false;
+        guard.auth_file = is_hytale(&entry).then(|| entry.dir.join(hytale::AUTH_FILE));
+        drop(guard);
+        if let Some(out) = stdout {
+            self.spawn_reader(Arc::clone(&rt), out, Stream::Out);
+        }
+        if let Some(err) = stderr {
+            self.spawn_reader(Arc::clone(&rt), err, Stream::Err);
+        }
+        self.spawn_supervisor(id, rt);
+        self.notify();
+        Ok(())
+    }
+
+    pub(super) fn spawn_reader(
+        &self,
+        rt: Arc<Mutex<Runtime>>,
+        pipe: impl Read + Send + 'static,
+        stream: Stream,
+    ) {
+        let me = Weak::clone(&self.me);
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(pipe);
+            let mut buf = Vec::new();
+            while reader.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
+                let line = String::from_utf8_lossy(&buf).trim_end().to_owned();
+                buf.clear();
+                {
+                    let mut guard = lock(&rt);
+                    guard.apply(&line);
+                    guard.push(stream, line);
+                }
+                if let Some(m) = me.upgrade() {
+                    m.notify();
+                }
+            }
+        });
+    }
+
+    pub(super) fn spawn_supervisor(&self, id: ServerId, rt: Arc<Mutex<Runtime>>) {
+        let me = Weak::clone(&self.me);
+        std::thread::spawn(move || {
+            let restart = loop {
+                std::thread::sleep(Duration::from_millis(300));
+                if let Some(restart) = poll_exit(&rt) {
+                    break restart;
+                }
+            };
+            let Some(manager) = me.upgrade() else { return };
+            manager.notify();
+            let auto = manager
+                .entry(&id.0)
+                .is_ok_and(|(_, e)| e.config.auto_restart);
+            if restart && auto {
+                std::thread::sleep(Duration::from_secs(5));
+                lock(&rt).push(Stream::Mcsm, "↻ Redémarrage automatique".into());
+                if let Err(e) = manager.start(&id.0) {
+                    lock(&rt).push(Stream::Mcsm, format!("✖ Redémarrage impossible : {e}"));
+                }
+            }
+        });
+    }
+
+    /// Demande un arrêt propre (`stop`), tué après 60 s.
+    ///
+    /// # Errors
+    /// Serveur inconnu ou non démarré.
+    pub fn stop(&self, key: &str) -> Result<()> {
+        let (id, entry) = self.entry(key)?;
+        let rt = self.runtime(&id);
+        let mut guard = lock(&rt);
+        if !guard.state.is_alive() {
+            return Err(Error::NotRunning(entry.config.name));
+        }
+        guard.stop_requested = true;
+        guard.state = RunState::Stopping;
+        guard.stop_deadline = Instant::now().checked_add(STOP_GRACE);
+        if guard.write_line("stop").is_err()
+            && let Some(child) = guard.child.as_mut()
+        {
+            let _ = child.kill();
+        }
+        drop(guard);
+        self.notify();
+        Ok(())
+    }
+
+    /// Tue le processus immédiatement.
+    ///
+    /// # Errors
+    /// Serveur inconnu ou non démarré.
+    pub fn kill(&self, key: &str) -> Result<()> {
+        let (id, entry) = self.entry(key)?;
+        let rt = self.runtime(&id);
+        let mut guard = lock(&rt);
+        guard.stop_requested = true;
+        let child = guard
+            .child
+            .as_mut()
+            .ok_or(Error::NotRunning(entry.config.name))?;
+        let _ = child.kill();
+        drop(guard);
+        Ok(())
+    }
+
+    /// Attend que le serveur atteigne `Running` (ou s'arrête). Renvoie l'état final.
+    ///
+    /// # Errors
+    /// Serveur inconnu.
+    pub fn wait_ready(&self, key: &str, timeout: Duration) -> Result<RunState> {
+        let (id, _) = self.entry(key)?;
+        let deadline = Instant::now().checked_add(timeout);
+        loop {
+            let (state, ..) = self.snapshot(&id);
+            let timed_out = deadline.is_none_or(|d| Instant::now() >= d);
+            if matches!(state, RunState::Running) || !state.is_alive() || timed_out {
+                return Ok(state);
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    pub(super) fn wait_stopped(&self, id: &ServerId, timeout: Duration) -> bool {
+        let deadline = Instant::now().checked_add(timeout);
+        loop {
+            let (state, ..) = self.snapshot(id);
+            if !state.is_alive() {
+                return true;
+            }
+            if deadline.is_none_or(|d| Instant::now() >= d) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    /// Arrête puis redémarre (bloquant).
+    ///
+    /// # Errors
+    /// Voir [`Self::stop`] et [`Self::start`].
+    pub fn restart(&self, key: &str) -> Result<()> {
+        let (id, entry) = self.entry(key)?;
+        if self.snapshot(&id).0.is_alive() {
+            self.stop(key)?;
+            if !self.wait_stopped(&id, STOP_GRACE.saturating_add(Duration::from_secs(5))) {
+                return Err(Error::Invalid(format!(
+                    "« {} » ne s'arrête pas",
+                    entry.config.name
+                )));
+            }
+        }
+        self.start(key)
+    }
+
+    /// Envoie une commande à la console.
+    ///
+    /// # Errors
+    /// Serveur inconnu ou non démarré.
+    pub fn send_command(&self, key: &str, command: &str) -> Result<()> {
+        let (id, entry) = self.entry(key)?;
+        let command = command.trim().trim_start_matches('/');
+        let rt = self.runtime(&id);
+        let mut guard = lock(&rt);
+        if !guard.state.is_alive() {
+            return Err(Error::NotRunning(entry.config.name));
+        }
+        guard.push(Stream::Mcsm, format!("> {command}"));
+        guard.write_line(command).at(&entry.dir)?;
+        drop(guard);
+        self.notify();
+        Ok(())
+    }
+
+    /// Lignes de console après `since` (exclu), au plus `max` dernières.
+    ///
+    /// # Errors
+    /// Serveur inconnu.
+    pub fn logs(&self, key: &str, since: u64, max: usize) -> Result<Vec<LogLine>> {
+        let (id, _) = self.entry(key)?;
+        let rt = self.runtime(&id);
+        let guard = lock(&rt);
+        let fresh: Vec<LogLine> = guard
+            .log
+            .iter()
+            .filter(|l| l.seq > since)
+            .cloned()
+            .collect();
+        drop(guard);
+        let skip = fresh.len().saturating_sub(max);
+        Ok(fresh.into_iter().skip(skip).collect())
+    }
+
+    /// Lit `logs/latest.log` (utile quand le serveur a été lancé hors de MCSM).
+    ///
+    /// # Errors
+    /// Serveur inconnu ou fichier absent.
+    pub fn latest_log_file(&self, key: &str, max_lines: usize) -> Result<Vec<String>> {
+        let (_, entry) = self.entry(key)?;
+        let file = entry.dir.join("logs/latest.log");
+        let text = std::fs::read_to_string(&file).at(&file)?;
+        let lines: Vec<&str> = text.lines().collect();
+        let skip = lines.len().saturating_sub(max_lines);
+        Ok(lines.into_iter().skip(skip).map(str::to_owned).collect())
+    }
+
+    /// Arrête proprement tous les serveurs (fermeture de l'application).
+    pub fn shutdown_all(&self, timeout: Duration) {
+        let alive: Vec<ServerId> = lock(&self.registry)
+            .iter()
+            .map(|(id, _)| id.clone())
+            .filter(|id| self.snapshot(id).0.is_alive())
+            .collect();
+        for id in &alive {
+            let _ = self.stop(&id.0);
+        }
+        for id in &alive {
+            if !self.wait_stopped(id, timeout) {
+                let _ = self.kill(&id.0);
+            }
+        }
+    }
+
+    /// Nombre de serveurs en cours d'exécution.
+    #[must_use]
+    pub fn running_count(&self) -> usize {
+        lock(&self.runtimes)
+            .values()
+            .filter(|rt| lock(rt).state.is_alive())
+            .count()
+    }
+}

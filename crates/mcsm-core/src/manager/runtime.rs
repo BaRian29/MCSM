@@ -1,0 +1,186 @@
+//! État d'exécution d'un serveur (processus, console, joueurs, authentification Hytale).
+
+use std::collections::{BTreeSet, VecDeque};
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin};
+use std::sync::Mutex;
+use std::time::Instant;
+
+use super::{LOG_CAPACITY, MAX_AUTO_RESTARTS, lock};
+use crate::hytale;
+use crate::logparse::{self, Event};
+use crate::model::{LogLine, RunState, Stream};
+
+/// État d'exécution d'un serveur.
+#[derive(Debug)]
+pub(super) struct Runtime {
+    pub(super) state: RunState,
+    pub(super) child: Option<Child>,
+    pub(super) stdin: Option<ChildStdin>,
+    pub(super) log: VecDeque<LogLine>,
+    pub(super) next_seq: u64,
+    pub(super) players: BTreeSet<String>,
+    pub(super) stop_requested: bool,
+    pub(super) stop_deadline: Option<Instant>,
+    pub(super) started_at: Option<Instant>,
+    pub(super) restarts: u32,
+    /// URL d'autorisation Hytale en attente (`/auth login device`).
+    pub(super) auth_url: Option<String>,
+    /// État de l'authentification Hytale observé depuis le démarrage.
+    pub(super) auth_status: hytale::AuthStatus,
+    /// `auth persistence Encrypted` déjà envoyé pour ce démarrage.
+    pub(super) persist_sent: bool,
+    /// Hytale : fichier d'identifiants chiffrés du serveur démarré.
+    pub(super) auth_file: Option<PathBuf>,
+}
+
+impl Default for Runtime {
+    fn default() -> Self {
+        Self {
+            state: RunState::Stopped,
+            child: None,
+            stdin: None,
+            log: VecDeque::with_capacity(LOG_CAPACITY),
+            next_seq: 1,
+            players: BTreeSet::new(),
+            stop_requested: false,
+            stop_deadline: None,
+            started_at: None,
+            restarts: 0,
+            auth_url: None,
+            auth_status: hytale::AuthStatus::Unknown,
+            persist_sent: false,
+            auth_file: None,
+        }
+    }
+}
+
+impl Runtime {
+    pub(super) fn push(&mut self, stream: Stream, text: String) {
+        if self.log.len() >= LOG_CAPACITY {
+            self.log.pop_front();
+        }
+        self.log.push_back(LogLine {
+            seq: self.next_seq,
+            stream,
+            text,
+        });
+        self.next_seq = self.next_seq.saturating_add(1);
+    }
+
+    /// Suit l'authentification Hytale ; rend les identifiants persistants dès qu'elle réussit
+    /// (Hytale ne garde sinon les jetons qu'en mémoire).
+    pub(super) fn track_auth(&mut self, line: &str) {
+        use hytale::{AuthSignal, AuthStatus};
+        let Some(signal) = hytale::auth_signal(line) else {
+            return;
+        };
+        self.auth_status = match signal {
+            AuthSignal::DeviceUrl(url) => {
+                self.auth_url = Some(url.to_owned());
+                self.persist_sent = false;
+                AuthStatus::Pending
+            }
+            // Connexion rechargée depuis auth.enc : déjà enregistrée.
+            AuthSignal::Success if self.auth_status == AuthStatus::Saved => AuthStatus::Saved,
+            AuthSignal::Success | AuthSignal::MemoryOnly => {
+                self.auth_url = None;
+                self.persist("enregistrement des identifiants");
+                AuthStatus::MemoryOnly
+            }
+            AuthSignal::Saved => AuthStatus::Saved,
+            AuthSignal::SaveFailed => AuthStatus::SaveFailed,
+            AuthSignal::NeedsLogin => {
+                // Identifiants déjà enregistrés : passer en stockage chiffré les recharge.
+                if self.auth_file.as_ref().is_some_and(|f| f.is_file()) {
+                    self.persist("rechargement des identifiants enregistrés");
+                }
+                AuthStatus::NeedsLogin
+            }
+        };
+    }
+
+    /// Envoie `auth persistence Encrypted` une fois par démarrage.
+    pub(super) fn persist(&mut self, why: &str) {
+        if self.persist_sent {
+            return;
+        }
+        self.persist_sent = true;
+        if self.write_line(hytale::PERSIST_COMMAND).is_ok() {
+            self.push(
+                Stream::Mcsm,
+                format!("> {} ({why})", hytale::PERSIST_COMMAND),
+            );
+        }
+    }
+
+    pub(super) fn apply(&mut self, line: &str) {
+        self.track_auth(line);
+        match logparse::parse(line) {
+            Some(Event::Ready) if self.state == RunState::Starting => {
+                self.state = RunState::Running;
+                self.restarts = 0;
+            }
+            Some(Event::Joined(name)) => {
+                self.players.insert(name);
+            }
+            Some(Event::Left(name)) => {
+                self.players.remove(&name);
+            }
+            Some(Event::Ready) | None => {}
+        }
+    }
+
+    pub(super) fn write_line(&mut self, line: &str) -> std::io::Result<()> {
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("stdin fermé"))?;
+        stdin.write_all(line.as_bytes())?;
+        stdin.write_all(b"\n")?;
+        stdin.flush()
+    }
+}
+
+/// Vérifie la fin du processus ; `Some(redémarrer ?)` s'il s'est terminé.
+pub(super) fn poll_exit(rt: &Mutex<Runtime>) -> Option<bool> {
+    let mut guard = lock(rt);
+    if guard.stop_deadline.is_some_and(|d| Instant::now() >= d) {
+        guard.push(Stream::Mcsm, "⚠ Arrêt trop long, processus tué".into());
+        if let Some(child) = guard.child.as_mut() {
+            let _ = child.kill();
+        }
+        guard.stop_deadline = None;
+    }
+    let exited = guard.child.as_mut().map_or(Ok(Some(None)), |c| {
+        c.try_wait().map(|s| s.map(|st| st.code()))
+    });
+    let Ok(Some(code)) = exited else {
+        return None;
+    };
+    guard.child = None;
+    guard.stdin = None;
+    guard.players.clear();
+    guard.started_at = None;
+    let clean = guard.stop_requested || code == Some(0);
+    guard.state = if clean {
+        RunState::Stopped
+    } else {
+        RunState::Crashed { code }
+    };
+    guard.push(
+        Stream::Mcsm,
+        if clean {
+            "■ Serveur arrêté".into()
+        } else {
+            format!("✖ Le serveur s'est arrêté brutalement (code {code:?})")
+        },
+    );
+    let restarts = guard.restarts;
+    if !clean {
+        guard.restarts = restarts.saturating_add(1);
+    }
+    drop(guard);
+    Some(!clean && restarts < MAX_AUTO_RESTARTS)
+}
