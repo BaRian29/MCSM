@@ -208,7 +208,7 @@ fn welcome(app: &mut App, ui: &mut egui::Ui) {
         ui.label(RichText::new("◆").size(56.0).color(theme::ACCENT));
         ui.heading("Bienvenue dans MCSM");
         ui.label(
-            RichText::new("Crée un serveur vanilla, Paper, Fabric, Forge ou NeoForge, importe un modpack Modrinth ou un serveur existant.")
+            RichText::new("Crée un serveur Minecraft (vanilla, Paper, Fabric, Forge, NeoForge, modpack Modrinth) ou Hytale, ou importe un serveur existant.")
                 .color(theme::MUTED),
         );
         ui.add_space(12.0);

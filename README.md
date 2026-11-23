@@ -8,7 +8,7 @@ Application Rust (egui) pour gérer les serveurs Minecraft et Hytale installés 
 - **Configuration** : `server.properties` éditable (les booléens deviennent des cases à cocher), mémoire JVM, choix de Java (détection automatique dans `/usr/lib/jvm` selon le Java exigé par le manifeste Mojang), arguments JVM, redémarrage automatique après un crash.
 - **Mods / plugins** : recherche Modrinth filtrée sur le chargeur et la version du serveur. Les dépendances obligatoires sont installées aussi, avec vérification SHA-1. On peut activer ou désactiver un mod (`.jar.disabled`) ou le supprimer.
 - **Ressources par serveur**, rapportées à ce qui lui est **alloué** (voir plus bas) : CPU, RAM, disque, diagnostic du lag, et choix des cœurs CPU du serveur.
-- **Sauvegardes zip** : monde, configuration et mods. Si le serveur tourne, `save-off` puis `save-all flush` sont envoyés avant la copie.
+- **Sauvegardes zip** : monde, configuration et mods. Si un serveur Minecraft tourne, `save-off` puis `save-all flush` sont envoyés avant la copie. Les fichiers retéléchargeables (bibliothèques, `Assets.zip` et binaires Hytale) sont exclus, et les archives déjà compressées sont copiées telles quelles.
 - **Claude** : un onglet de discussion intégré, plus un serveur MCP pour que `claude` dans ton terminal puisse piloter l'application.
 - **Accès à distance** : depuis un autre PC équipé de MCSM, on gère les serveurs de l'hôte (console, configuration, mods, sauvegardes, création). La connexion est chiffrée en TLS et protégée par un code de connexion qui n'est jamais stocké en clair.
 - **Application Android** : le même accès distant depuis un smartphone (console, démarrer/arrêter, ressources et diagnostic du lag, configuration, mods, sauvegardes). Voir [Application Android](#application-android).
@@ -232,15 +232,23 @@ La variable `MCSM_HOME=/chemin` place tout sous un même dossier, ce qui est pra
 
 ```
 crates/
-  mcsm-core/   bibliothèque : registre, supervision des processus, installeurs
-               (mojang, paper (Fill v3), fabric, forge/neoforge, hytale-downloader), modrinth, mrpack,
-               sauvegardes, protocole de contrôle JSON (socket Unix), accès distant (TLS + Argon2id)
-  mcsm/        binaire : GUI egui (thème CachyOS) + icône de notification (ksni), serveur MCP stdio, CLI, pilotage de `claude`
-  mcsm-android/ client Android (egui + android-activity) de l'accès distant, construit avec cargo-apk
+  mcsm-core/        bibliothèque
+    manager/        gestionnaire découpé par domaine : runtime (console, auth Hytale), process
+                    (démarrage/arrêt), sampler (ressources), catalog (création/import), config,
+                    content (mods), storage (fichiers, sauvegardes), hytale_ops, jobs
+    install/        installeurs mojang, paper (Fill v3), fabric, forge/neoforge
+    hytale.rs       hytale-downloader, config.json, authentification
+    remote/         accès distant : mod (codes, rôles, identité TLS), host (écoute), client
+    control.rs      protocole JSON (socket Unix) — une requête = un outil MCP
+    metrics.rs, topology.rs, files.rs, backup.rs, fsutil.rs (écritures atomiques), modrinth, mrpack…
+  mcsm/             binaire : GUI egui (thème CachyOS, onglets serveur dans ui/servers/),
+                    icône de notification (ksni), serveur MCP stdio, CLI, pilotage de `claude`
+  mcsm-android/     client Android (egui + android-activity) de l'accès distant, construit avec cargo-apk
 ```
 
 - Le code respecte le profil Clippy du workspace (`pedantic` + `nursery` en deny, `unwrap`/`expect`/`indexing_slicing`/`arithmetic_side_effects`/`as_conversions` interdits). Les erreurs passent par `thiserror` dans le cœur et par `anyhow` dans `main`.
 - La CLI utilise l'API *builder* de clap : les dérivations clap génèrent un `allow(clippy::restriction)` incompatible avec `forbid(undocumented_unsafe_blocks)`.
+- Robustesse : les fichiers de configuration sont écrits de façon atomique (`config.toml` en 0600), l'accès distant limite la taille des lignes (4 Kio avant authentification, 160 Mio après) et le nombre de connexions simultanées (64), et l'interface interroge un hôte distant dans un thread : un réseau lent ou un hôte éteint ne fige pas la fenêtre.
 - Les états invalides sont non représentables : `Flavor` ne porte que les versions utiles à chaque chargeur, `Memory` garantit `min ≤ max`, `Remote<T>` modélise les chargements asynchrones de l'interface, et chaque `Request` du protocole correspond exactement à un outil MCP.
 
 ## Limites connues
