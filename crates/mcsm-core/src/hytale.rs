@@ -60,8 +60,11 @@ pub struct HytaleSpec {
 #[must_use]
 pub fn device_url(line: &str) -> Option<&str> {
     line.split_whitespace()
-        .map(|t| t.trim_end_matches(['.', ',', ')', ']', '"', '\'']))
-        .find(|t| t.contains("user_code=") && is_hytale_https(t))
+        // L'URL s'arrête au premier caractère qui ne peut pas en faire partie (code de
+        // couleur `ESC [ m` collé à la fin, guillemet…), puis la ponctuation finale est retirée.
+        .filter_map(|t| t.split(|c: char| !c.is_ascii_graphic() || "\"'<>`".contains(c)).next())
+        .map(|t| t.trim_end_matches(['.', ',', ')', ']']))
+        .find(|t| user_code(t).is_some() && is_hytale_https(t))
 }
 
 /// `https://` vers `hytale.com` ou l'un de ses sous-domaines (sans identifiants ni port).
@@ -81,6 +84,11 @@ pub fn user_code(url: &str) -> Option<&str> {
         .map(|(_, query)| query)?
         .split('&')
         .find_map(|pair| pair.strip_prefix("user_code="))
+        // Le code ne contient que lettres, chiffres et tirets : on coupe au premier autre caractère.
+        .and_then(|code| {
+            code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .next()
+        })
         .filter(|code| !code.is_empty())
 }
 
@@ -401,7 +409,7 @@ fn pump(pipe: impl Read + Send + 'static, tx: mpsc::Sender<String>) {
         BufReader::new(pipe)
             .lines()
             .map_while(std::result::Result::ok)
-            .try_for_each(|l| tx.send(l))
+            .try_for_each(|l| tx.send(crate::ansi::strip(&l).into_owned()))
     });
 }
 
@@ -709,6 +717,25 @@ mod tests {
             device_url("Visit: https://accounts.hytale.com/device"),
             None
         );
+        // Code de couleur collé à la fin (console Hytale) ou caractère parasite.
+        let colored = "Or visit: https://oauth.accounts.hytale.com/oauth2/device/verify?user_code=UXVjwuHD\u{1b}[m";
+        let url = device_url(colored);
+        assert_eq!(
+            url,
+            Some("https://oauth.accounts.hytale.com/oauth2/device/verify?user_code=UXVjwuHD")
+        );
+        assert_eq!(url.and_then(user_code), Some("UXVjwuHD"));
+        assert_eq!(
+            device_url("(https://accounts.hytale.com/device?user_code=AB-12).").and_then(user_code),
+            None,
+            "parenthèse ouvrante : pas une URL https"
+        );
+        assert_eq!(
+            device_url("lien: https://accounts.hytale.com/device?user_code=AB-12)."),
+            Some("https://accounts.hytale.com/device?user_code=AB-12")
+        );
+        assert_eq!(user_code("https://x/?user_code=AB%1Bxx"), Some("AB"));
+        assert_eq!(user_code("https://x/?user_code=\u{1b}[m"), None);
         assert!(is_auth_success("[HytaleServer] Authentication successful!"));
         assert_eq!(
             auth_signal(

@@ -610,8 +610,16 @@ impl eframe::App for App {
 /// Lien d'autorisation Hytale : lien cliquable, code sélectionnable et bouton « Copier ».
 /// Renvoie `true` si l'adresse vient d'être copiée.
 fn device_link(ui: &mut egui::Ui, url: &str) -> bool {
+    // Le lien (et le bouton) s'ouvrent dans le navigateur par défaut (xdg-open / $BROWSER).
     ui.hyperlink_to(RichText::new(url).monospace(), url)
         .on_hover_text("Ouvrir dans le navigateur");
+    if ui
+        .small_button("Ouvrir ↗")
+        .on_hover_text("Ouvrir dans le navigateur par défaut")
+        .clicked()
+    {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+    }
     if let Some(code) = mcsm_core::hytale::user_code(url) {
         ui.label(RichText::new("code").color(theme::MUTED));
         ui.add(egui::Label::new(RichText::new(code).monospace().strong()).selectable(true));

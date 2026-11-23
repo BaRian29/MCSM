@@ -114,7 +114,10 @@ impl Manager {
             let mut reader = BufReader::new(pipe);
             let mut buf = Vec::new();
             while reader.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
-                let line = String::from_utf8_lossy(&buf).trim_end().to_owned();
+                // Couleurs de la console retirées avant toute analyse (lien d'autorisation…).
+                let line = crate::ansi::strip(&String::from_utf8_lossy(&buf))
+                    .trim_end()
+                    .to_owned();
                 buf.clear();
                 {
                     let mut guard = lock(&rt);
