@@ -35,6 +35,20 @@ const ALLOWED_LONG: [&str; 6] = [
     "--sun-misc-unsafe-memory-access",
 ];
 
+/// Le nom désigne-t-il un fichier, un dossier, une URL, du code ou une commande ?
+/// (`-XX:AOTCache=…`, `-XX:CRaCRestoreFrom=…`, `-Dlogback.configurationFile=…`…)
+fn names_a_resource(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    let suffix = [
+        "file", "files", "path", "dir", "dirs", "url", "uri", "archive", "cache", "command",
+        "library", "to", "from", "loader",
+    ];
+    let anywhere = ["agent", "crac", "script", "exec", "aot", "classpath"];
+    suffix.iter().any(|w| n.ends_with(w))
+        || anywhere.iter().any(|w| n.contains(w))
+        || n.starts_with("on")
+}
+
 fn plain_value(v: &str) -> bool {
     v.chars().all(|c| {
         c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ',' | ':' | '%' | '+' | '-' | '*')
@@ -48,12 +62,16 @@ pub fn is_safe(arg: &str) -> bool {
     if let Some(rest) = arg.strip_prefix("-XX:") {
         return match rest.split_once('=') {
             None => rest.starts_with(['+', '-']) && plain_value(rest),
-            Some((name, value)) => !DENIED_XX.contains(&name) && plain_value(value),
+            Some((name, value)) => {
+                !DENIED_XX.contains(&name) && !names_a_resource(name) && plain_value(value)
+            }
         };
     }
     if let Some(prop) = arg.strip_prefix("-D") {
         let key = prop.split_once('=').map_or(prop, |(k, _)| k);
-        return !key.is_empty() && !DENIED_PROPERTIES.iter().any(|p| key.starts_with(p));
+        return !key.is_empty()
+            && !DENIED_PROPERTIES.iter().any(|p| key.starts_with(p))
+            && !names_a_resource(key);
     }
     if let Some(log) = arg.strip_prefix("-Xlog") {
         return plain_value(log) && !log.contains("file=");
@@ -99,6 +117,9 @@ mod tests {
             "-XX:+UseG1GC",
             "-XX:MaxGCPauseMillis=200",
             "-XX:G1NewSizePercent=30",
+            "-XX:MaxDirectMemorySize=2G",
+            "-XX:ReservedCodeCacheSize=256M",
+            "-XX:InitiatingHeapOccupancyPercent=15",
             "-Dusing.aikars.flags=https://mcflags.emc.gs",
             "-Dfml.queryResult=confirm",
             "-Xss2M",
@@ -125,6 +146,13 @@ mod tests {
             "/tmp/evil.jar",
             "-Xlog:gc:file=/home/joueur/.profile",
             "--module-path=/tmp",
+            "-agentlib:jdwp=transport=dt_socket,server=y,address=*:5005",
+            "-Xrunjdwp:transport=dt_socket",
+            "-XX:AOTCache=evil.aot",
+            "-XX:CRaCRestoreFrom=img",
+            "-Dlogback.configurationFile=x.xml",
+            "-Dmy.plugin.dir=x",
+            "-XX:OnOutOfMemoryError=reboot",
         ] {
             assert!(!is_safe(bad), "{bad}");
         }

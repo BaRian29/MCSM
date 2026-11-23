@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -64,9 +64,26 @@ fn current_settings(m: &Manager) -> HostSettings {
 }
 
 /// Motif de refus d'une requête distante, le cas échéant.
-fn refused_remotely(m: &Manager, settings: &HostSettings, req: &Request) -> Option<&'static str> {
+fn refused_remotely(
+    m: &Manager,
+    settings: &HostSettings,
+    req: &Request,
+    role: Role,
+) -> Option<&'static str> {
     match req {
         Request::ImportExisting { .. } => Some("opération réservée à l'hôte"),
+        // La console Hytale gère aussi le compte lié au serveur (`auth login`, `auth logout`…) :
+        // un Opérateur pourrait sinon le rattacher à son propre compte.
+        Request::SendCommand { command, .. }
+            if role != Role::Admin
+                && command
+                    .trim()
+                    .trim_start_matches('/')
+                    .to_ascii_lowercase()
+                    .starts_with("auth") =>
+        {
+            Some("les commandes « auth » (compte Hytale du serveur) sont réservées aux codes Admin")
+        }
         r if r.is_file_op() && !settings.allow_files => Some(
             "l'hôte n'autorise pas l'accès aux fichiers à distance (Paramètres → Ce PC comme hôte)",
         ),
@@ -147,30 +164,62 @@ fn send_line(stream: &mut BufReader<TlsServer>, value: &Value) -> std::io::Resul
 
 /// Taille maximale de la ligne d'authentification (avant authentification).
 const MAX_AUTH_LINE: u64 = 4 * 1024;
-/// Taille maximale d'une requête authentifiée (fichiers de mods envoyés en base64).
+/// Taille maximale d'une requête Admin (fichiers de mods envoyés en base64).
 const MAX_REQUEST_LINE: u64 = 160 * 1024 * 1024;
+/// Taille maximale d'une requête Lecture / Opérateur (aucune ne transporte de fichier) :
+/// la ligne est lue avant de savoir si l'opération est permise.
+const MAX_LIMITED_LINE: u64 = 1024 * 1024;
+
+const fn request_limit(role: Role) -> u64 {
+    match role {
+        Role::Admin => MAX_REQUEST_LINE,
+        Role::Viewer | Role::Operator => MAX_LIMITED_LINE,
+    }
+}
 /// Connexions simultanées au plus (protège des connexions laissées ouvertes).
 const MAX_SESSIONS: usize = 64;
 
-static SESSIONS: AtomicUsize = AtomicUsize::new(0);
+/// Connexions simultanées au plus depuis une même adresse (ou préfixe /64) : un seul
+/// attaquant ne peut pas occuper toutes les places et bloquer les PC légitimes.
+const MAX_SESSIONS_PER_IP: usize = 8;
+
+/// Sessions ouvertes, au total et par adresse.
+fn sessions() -> &'static Mutex<(usize, HashMap<IpAddr, usize>)> {
+    static SESSIONS: OnceLock<Mutex<(usize, HashMap<IpAddr, usize>)>> = OnceLock::new();
+    SESSIONS.get_or_init(|| Mutex::new((0, HashMap::new())))
+}
 
 /// Compte une session ouverte tant qu'il existe.
-struct SessionSlot;
+struct SessionSlot(IpAddr);
 
 impl SessionSlot {
-    fn acquire() -> Option<Self> {
-        SESSIONS
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                (n < MAX_SESSIONS).then(|| n.saturating_add(1))
-            })
-            .ok()
-            .map(|_| Self)
+    fn acquire(ip: IpAddr) -> Option<Self> {
+        let key = failure_key(ip);
+        let mut guard = sessions().lock().unwrap_or_else(PoisonError::into_inner);
+        let (total, per_ip) = &mut *guard;
+        let mine = per_ip.get(&key).copied().unwrap_or(0);
+        if *total >= MAX_SESSIONS || mine >= MAX_SESSIONS_PER_IP {
+            return None;
+        }
+        *total = total.saturating_add(1);
+        per_ip.insert(key, mine.saturating_add(1));
+        drop(guard);
+        Some(Self(key))
     }
 }
 
 impl Drop for SessionSlot {
     fn drop(&mut self) {
-        let _ = SESSIONS.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        let mut guard = sessions().lock().unwrap_or_else(PoisonError::into_inner);
+        let (total, per_ip) = &mut *guard;
+        *total = total.saturating_sub(1);
+        let left = per_ip.get(&self.0).copied().unwrap_or(0).saturating_sub(1);
+        if left == 0 {
+            per_ip.remove(&self.0);
+        } else {
+            per_ip.insert(self.0, left);
+        }
+        drop(guard);
     }
 }
 
@@ -192,6 +241,8 @@ fn session(
 ) {
     let ip = peer.ip();
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(20)));
+    // Un client qui ne lit jamais ses réponses ne doit pas bloquer un fil indéfiniment.
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(60)));
     let Ok(conn) = ServerConnection::new(config) else {
         return;
     };
@@ -238,7 +289,8 @@ fn session(
         .get_ref()
         .sock
         .set_read_timeout(Some(Duration::from_secs(30 * 60)));
-    while let Some(line) = read_line(&mut stream, MAX_REQUEST_LINE) {
+    let mut role = grant.role;
+    while let Some(line) = read_line(&mut stream, request_limit(role)) {
         let Some(m) = manager.upgrade() else { return };
         // Code révoqué ou accès coupé : la session tombe. Le rôle est relu à chaque requête.
         let current = current_settings(&m);
@@ -249,6 +301,7 @@ fn session(
             );
             return;
         };
+        role = grant.role;
         let response = match serde_json::from_str::<Request>(&line) {
             Ok(Request::WhoAmI) => json!({"ok": true, "data": grant}),
             Ok(req) if !grant.role.allows(&req) => json!({
@@ -261,7 +314,7 @@ fn session(
                     if Role::Operator.allows(&req) { "Opérateur" } else { "Admin" }
                 )
             }),
-            Ok(req) => refused_remotely(&m, &current, &req).map_or_else(
+            Ok(req) => refused_remotely(&m, &current, &req, grant.role).map_or_else(
                 || {
                     let mut response = control::respond_value(&m, &line);
                     if grant.role != Role::Admin {
@@ -336,7 +389,7 @@ pub fn serve(manager: &Arc<Manager>) -> Result<Listener> {
             match listener.accept() {
                 Ok((tcp, peer)) => {
                     // Trop de connexions ouvertes : on refuse simplement (fermeture).
-                    let Some(slot) = SessionSlot::acquire() else {
+                    let Some(slot) = SessionSlot::acquire(peer.ip()) else {
                         continue;
                     };
                     let _ = tcp.set_nonblocking(false);
@@ -360,6 +413,19 @@ pub fn serve(manager: &Arc<Manager>) -> Result<Listener> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sessions_are_capped_per_address() {
+        let ip: IpAddr = "203.0.113.7".parse().expect("ip");
+        let slots: Vec<SessionSlot> = (0..MAX_SESSIONS_PER_IP)
+            .map(|_| SessionSlot::acquire(ip).expect("place libre"))
+            .collect();
+        assert!(SessionSlot::acquire(ip).is_none());
+        let other: IpAddr = "203.0.113.8".parse().expect("ip");
+        assert!(SessionSlot::acquire(other).is_some());
+        drop(slots);
+        assert!(SessionSlot::acquire(ip).is_some());
+    }
 
     #[test]
     fn ipv6_lockout_uses_prefix() {

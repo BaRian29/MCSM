@@ -226,6 +226,11 @@ pub fn create(
     if name.is_empty() {
         return Err(Error::Invalid("le nom du serveur est vide".into()));
     }
+    if name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(Error::Invalid(
+            "nom de serveur invalide (64 caractères au plus, sans caractère de contrôle)".into(),
+        ));
+    }
     if let Some(loader) = spec.flavor.loader() {
         check_version(loader)?;
     }

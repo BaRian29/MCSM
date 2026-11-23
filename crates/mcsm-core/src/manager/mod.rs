@@ -114,6 +114,8 @@ pub struct Manager {
     trackers: Mutex<HashMap<ServerId, metrics::Tracker>>,
     live: Mutex<HashMap<ServerId, metrics::Live>>,
     storage: Mutex<HashMap<ServerId, metrics::Storage>>,
+    /// Serveurs dont une sauvegarde est en cours.
+    backups_running: Mutex<std::collections::HashSet<ServerId>>,
     me: Weak<Self>,
 }
 
@@ -161,6 +163,7 @@ impl Manager {
             trackers: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
             storage: Mutex::new(HashMap::new()),
+            backups_running: Mutex::new(std::collections::HashSet::new()),
             me: Weak::clone(me),
         }))
         .inspect(|m| m.spawn_sampler())

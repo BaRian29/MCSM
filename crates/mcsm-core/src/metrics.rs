@@ -367,12 +367,30 @@ pub fn gc_seconds(map: &BTreeMap<String, Counter>) -> Option<f64> {
 
 /// Lit `/tmp/hsperfdata_*/<pid>`.
 fn read_hsperf(pid: u32) -> Option<BTreeMap<String, Counter>> {
+    use std::io::Read as _;
+    use std::os::unix::fs::MetadataExt as _;
+    /// Un fichier hsperfdata fait quelques dizaines de Kio.
+    const MAX_HSPERF: u64 = 1024 * 1024;
+    // /tmp est partagé : seul le fichier appartenant au propriétaire du processus est lu
+    // (un autre compte pourrait y déposer de fausses mesures ou un fichier énorme).
+    let owner = std::fs::metadata(proc_path(pid, "")).ok()?.uid();
     let name = pid.to_string();
     std::fs::read_dir(std::env::temp_dir())
         .ok()?
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("hsperfdata_"))
-        .find_map(|e| std::fs::read(e.path().join(&name)).ok())
+        .map(|e| e.path().join(&name))
+        .find(|path| {
+            std::fs::symlink_metadata(path)
+                .is_ok_and(|m| m.is_file() && m.uid() == owner && m.len() <= MAX_HSPERF)
+        })
+        .and_then(|path| {
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)
+                .and_then(|f| f.take(MAX_HSPERF).read_to_end(&mut bytes))
+                .ok()
+                .map(|_| bytes)
+        })
         .map(|bytes| parse_hsperf(&bytes))
         .filter(|m| !m.is_empty())
 }
@@ -759,7 +777,9 @@ fn dir_size(path: &Path) -> u64 {
     })
 }
 
-fn disk_free(path: &Path) -> Option<u64> {
+/// Espace libre (octets) sur le système de fichiers de `path`.
+#[must_use]
+pub fn disk_free(path: &Path) -> Option<u64> {
     let out = Command::new("df")
         .args(["-B1", "--output=avail"])
         .arg(path)

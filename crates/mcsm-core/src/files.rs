@@ -180,12 +180,29 @@ fn walk(
 /// # Errors
 /// Chemin invalide, fichier absent, trop gros ou binaire.
 pub fn read(root: &Path, rel: &str) -> Result<FileText> {
+    use std::io::Read as _;
     let (full, rel_path) = resolve(root, rel)?;
-    let bytes = std::fs::read(&full).at(&full)?;
-    if bytes.len() > MAX_BYTES {
+    // Taille vérifiée AVANT lecture (un code Lecture ne doit pas pouvoir faire charger
+    // Assets.zip, plusieurs Gio, en mémoire), et uniquement des fichiers ordinaires (un
+    // tube nommé bloquerait la lecture indéfiniment).
+    let meta = std::fs::metadata(&full).at(&full)?;
+    if !meta.is_file() {
+        return Err(Error::Invalid(format!(
+            "{rel} n'est pas un fichier ordinaire"
+        )));
+    }
+    let limit = u64::try_from(MAX_BYTES).unwrap_or(u64::MAX);
+    if meta.len() > limit {
         return Err(Error::Invalid(format!(
             "{rel} dépasse 1 Mio : lis plutôt les logs avec read_log_file"
         )));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&full)
+        .and_then(|f| f.take(limit.saturating_add(1)).read_to_end(&mut bytes))
+        .at(&full)?;
+    if bytes.len() > MAX_BYTES {
+        return Err(Error::Invalid(format!("{rel} dépasse 1 Mio")));
     }
     if bytes.iter().take(8192).any(|b| *b == 0) {
         return Err(Error::Invalid(format!("{rel} est un fichier binaire")));
@@ -287,6 +304,22 @@ pub fn delete(root: &Path, history: &Path, rel: &str) -> Result<Option<PathBuf>>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn read_refuses_large_special_and_secret_files() {
+        let root = std::env::temp_dir().join(format!("mcsm-files-read-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("dossier");
+        std::fs::write(root.join("big.txt"), vec![b'a'; MAX_BYTES + 10]).expect("gros");
+        std::fs::write(root.join("auth.key"), "secret").expect("clé");
+        let fifo = root.join("tube");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(read(&root, "big.txt").is_err());
+        assert!(read(&root, "auth.key").is_err());
+        if made.is_ok_and(|s| s.success()) {
+            assert!(read(&root, "tube").is_err(), "un tube ne doit pas bloquer");
+        }
+        std::fs::remove_dir_all(&root).expect("nettoyage");
+    }
+
     use super::*;
 
     fn sandbox(name: &str) -> PathBuf {

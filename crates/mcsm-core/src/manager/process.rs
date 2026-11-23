@@ -307,10 +307,15 @@ impl Manager {
                 .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
                 .ok_or_else(|| Error::Invalid(format!("aucun journal dans {}", logs.display())))?
         };
-        let text = std::fs::read_to_string(&file).at(&file)?;
+        let text = tail(&file, LOG_TAIL_BYTES)?;
         let lines: Vec<&str> = text.lines().collect();
         let skip = lines.len().saturating_sub(max_lines);
-        Ok(lines.into_iter().skip(skip).map(str::to_owned).collect())
+        // Lignes géantes (fichier corrompu, spam) tronquées : la réponse reste légère.
+        Ok(lines
+            .into_iter()
+            .skip(skip)
+            .map(|l| l.chars().take(MAX_LOG_LINE_CHARS).collect())
+            .collect())
     }
 
     /// Arrête proprement tous les serveurs (fermeture de l'application).
@@ -338,4 +343,21 @@ impl Manager {
             .filter(|rt| lock(rt).state.is_alive())
             .count()
     }
+}
+
+/// Longueur maximale d'une ligne renvoyée par `latest_log_file`.
+const MAX_LOG_LINE_CHARS: usize = 2000;
+
+/// Octets lus au plus à la fin d'un journal (un `latest.log` peut peser des centaines de Mo).
+const LOG_TAIL_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Fin d'un fichier texte, sans le charger entièrement.
+fn tail(file: &std::path::Path, max: u64) -> Result<String> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut f = std::fs::File::open(file).at(file)?;
+    let len = f.metadata().at(file)?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(max))).at(file)?;
+    let mut bytes = Vec::new();
+    f.take(max).read_to_end(&mut bytes).at(file)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }

@@ -54,7 +54,14 @@ pub fn auth_banner(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, detail: 
             ..
         }
     );
-    if let Some(url) = &detail.auth_url {
+    // L'hôte peut être distant : l'URL est revalidée ici (https vers hytale.com uniquement).
+    if let Some(url) = detail
+        .auth_url
+        .as_deref()
+        .and_then(hytale::device_url)
+        .map(str::to_owned)
+    {
+        let url = &url;
         let mut copied = false;
         theme::card()
             .stroke(Stroke::new(1.0, theme::WARN))

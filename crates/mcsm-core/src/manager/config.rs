@@ -48,7 +48,10 @@ impl Manager {
         let (_, entry) = self.entry(key)?;
         if let Some((bad, _)) = changes
             .iter()
-            .find(|(k, v)| k.is_empty() || k.contains(['=', '\n']) || v.contains('\n'))
+            // `\r` termine aussi une ligne pour Java : il permettrait d'injecter une autre clé.
+            .find(|(k, v)| {
+                k.is_empty() || k.contains(['=', '\n', '\r']) || v.contains(['\n', '\r'])
+            })
         {
             return Err(Error::Invalid(format!("propriété invalide : {bad:?}")));
         }

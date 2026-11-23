@@ -3,11 +3,43 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::{Manager, is_hytale};
+use super::{Manager, is_hytale, lock};
 use crate::backup::{self, BackupInfo};
 use crate::error::Result;
+use crate::error::{Error, IoContext};
 use crate::files;
 use crate::model::{RunState, ServerId};
+
+/// Espace libre minimal pour lancer une sauvegarde.
+const MIN_FREE_FOR_BACKUP: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Marque une sauvegarde en cours ; libérée à la destruction.
+struct BackupGuard<'a> {
+    manager: &'a Manager,
+    id: ServerId,
+}
+
+impl<'a> BackupGuard<'a> {
+    fn take(manager: &'a Manager, id: &ServerId) -> Result<Self> {
+        if lock(&manager.backups_running).insert(id.clone()) {
+            Ok(Self {
+                manager,
+                id: id.clone(),
+            })
+        } else {
+            Err(Error::Invalid(format!(
+                "une sauvegarde de « {} » est déjà en cours",
+                id.0
+            )))
+        }
+    }
+}
+
+impl Drop for BackupGuard<'_> {
+    fn drop(&mut self) {
+        lock(&self.manager.backups_running).remove(&self.id);
+    }
+}
 
 impl Manager {
     // ---------------------------------------------------------------- fichiers
@@ -85,6 +117,16 @@ impl Manager {
     /// Erreur d'E/S.
     pub fn backup(&self, key: &str, step: &dyn Fn(&str)) -> Result<PathBuf> {
         let (id, entry) = self.entry(key)?;
+        // Une seule sauvegarde à la fois par serveur, et jamais sur un disque presque plein
+        // (un code Opérateur pourrait sinon remplir le disque en les enchaînant).
+        let _busy = BackupGuard::take(self, &id)?;
+        let dest = self.backup_dir(&id);
+        std::fs::create_dir_all(&dest).at(&dest)?;
+        if crate::metrics::disk_free(&dest).is_some_and(|free| free < MIN_FREE_FOR_BACKUP) {
+            return Err(Error::Invalid(
+                "moins de 2 Gio libres : sauvegarde refusée (libère de la place ou supprime d'anciennes sauvegardes)".into(),
+            ));
+        }
         // Les commandes save-off / save-all n'existent que sur Minecraft.
         let live = self.state(&id) == RunState::Running && !is_hytale(&entry);
         if live {
@@ -94,7 +136,7 @@ impl Manager {
             std::thread::sleep(Duration::from_secs(5));
         }
         step("Compression");
-        let result = backup::create(&entry.dir, &self.backup_dir(&id), &id.0);
+        let result = backup::create(&entry.dir, &dest, &id.0);
         if live {
             let _ = self.send_command(key, "save-on");
         }

@@ -390,6 +390,18 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             auto_restart,
         } => {
             let current = m.detail(&server)?.config;
+            // Venant de Claude ou d'un PC distant, Java doit être une JVM détectée (sinon
+            // n'importe quel programme pourrait être lancé à la place).
+            if let Some(path) = java_path
+                .as_ref()
+                .filter(|p| !p.as_os_str().is_empty() && current.java_path.as_ref() != Some(*p))
+                && !m.javas().iter().any(|j| &j.path == path)
+            {
+                return Err(Error::Invalid(format!(
+                    "{} n'est pas une JVM détectée (voir list_java)",
+                    path.display()
+                )));
+            }
             if let Some(args) = &jvm_args {
                 let refused = crate::jvmargs::rejected(args, &current.jvm_args);
                 if !refused.is_empty() {

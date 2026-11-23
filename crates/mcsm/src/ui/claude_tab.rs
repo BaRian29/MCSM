@@ -101,13 +101,21 @@ impl ClaudeTab {
 }
 
 fn context_for(app: &App) -> String {
+    // Nom et version sont choisis par des tiers (un PC distant peut nommer un serveur) : ils
+    // vont dans le prompt système, donc tronqués et réduits à des caractères simples.
+    let clean = |text: &str| -> String {
+        text.chars()
+            .filter(|c| c.is_alphanumeric() || " ._-()".contains(*c))
+            .take(40)
+            .collect()
+    };
     app.selected_summary().map_or_else(String::new, |s| {
         format!(
             "Serveur actuellement sélectionné dans l'app : id={} nom=« {} » type={} version={} état={}.",
-            s.id,
-            s.name,
+            clean(&s.id.0),
+            clean(&s.name),
             s.flavor,
-            s.mc_version,
+            clean(&s.mc_version),
             s.state.label()
         )
     })
@@ -134,7 +142,9 @@ fn send(app: &mut App, ctx: &egui::Context, prompt: String) {
     let opts = claude::Options {
         binary,
         exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mcsm")),
-        workdir: paths.servers_dir.clone(),
+        // Dossier vide et privé : Claude Code y chercherait CLAUDE.md et .claude/settings.json
+        // (qui peuvent déclarer des commandes), donc jamais un dossier écrit par des tiers.
+        workdir: claude_workdir(&paths),
         mcp_config: paths.data_dir.join("claude-mcp.json"),
         mcp_args: remote.as_ref().map_or_else(
             || vec!["mcp".to_owned()],
@@ -347,4 +357,14 @@ fn composer(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
         let prompt = std::mem::take(&mut app.claude.input).trim().to_owned();
         send(app, ctx, prompt);
     }
+}
+
+/// Dossier de travail de `claude` (`~/.cache/mcsm/claude`, créé vide en 0700).
+fn claude_workdir(paths: &mcsm_core::paths::Paths) -> PathBuf {
+    let dir = paths.cache_dir.join("claude");
+    if std::fs::create_dir_all(&dir).is_ok() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    dir
 }

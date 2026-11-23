@@ -460,6 +460,10 @@ impl Identity {
         let dir = paths.config_dir.join("remote");
         let (cert_path, key_path) = (dir.join("cert.der"), dir.join("key.der"));
         if let (Ok(cert), Ok(key)) = (std::fs::read(&cert_path), std::fs::read(&key_path)) {
+            // Installations antérieures : resserrer les droits si besoin.
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).at(&dir)?;
+            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
+                .at(&key_path)?;
             return Ok(Self { cert, key });
         }
         std::fs::create_dir_all(&dir).at(&dir)?;
