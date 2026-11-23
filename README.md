@@ -260,7 +260,10 @@ crates/
     hytale.rs       hytale-downloader, config.json, authentification
     remote/         accès distant : mod (codes, rôles, identité TLS), host (écoute), client
     control.rs      protocole JSON (socket Unix) — une requête = un outil MCP
-    metrics.rs, topology.rs, files.rs, backup.rs, fsutil.rs (écritures atomiques), modrinth, mrpack…
+    metrics/        ressources : threads (rôles, noms abrégés, mondes Hytale), procfs, jvm (hsperfdata,
+                    jcmd), storage, diagnose
+    topology.rs, files.rs, backup.rs, fsutil.rs (écritures atomiques, chemins confinés), sync.rs,
+    ansi.rs, modrinth, mrpack…
   mcsm/             binaire : GUI egui (thème CachyOS, onglets serveur dans ui/servers/),
                     icône de notification (ksni), serveur MCP stdio, CLI, pilotage de `claude`
   mcsm-android/     client Android (egui + android-activity) de l'accès distant, construit avec cargo-apk
