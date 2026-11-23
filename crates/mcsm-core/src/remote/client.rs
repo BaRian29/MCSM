@@ -1,0 +1,371 @@
+//! Côté client : hôtes mémorisés, appairage et connexion épinglée.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{
+    Auth, DEFAULT_PORT, Grant, Hello, Role, TLS_NAME, derive_token, fingerprint, from_hex,
+    provider, tls_err, write_private,
+};
+use crate::control::{self, Request};
+use crate::error::{Error, IoContext, Result};
+use crate::http::to_hex;
+use crate::paths::Paths;
+
+/// Hôte distant mémorisé. Aucun code en clair : seulement le jeton Argon2id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    pub address: String,
+    /// Empreinte TLS épinglée à l'appairage.
+    pub fingerprint: String,
+    /// `Argon2id(code, sel)` en hex.
+    pub token: String,
+    /// Rôle connu au moment de l'appairage (indicatif ; l'hôte fait foi).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+}
+
+/// Liste des hôtes (`~/.config/mcsm/remotes.toml`, droits 600).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profiles {
+    #[serde(default)]
+    pub hosts: Vec<Profile>,
+}
+
+impl Profiles {
+    fn file(paths: &Paths) -> std::path::PathBuf {
+        paths.config_dir.join("remotes.toml")
+    }
+
+    /// Charge les profils (vide si absent).
+    ///
+    /// # Errors
+    /// Fichier illisible ou invalide.
+    pub fn load(paths: &Paths) -> Result<Self> {
+        let file = Self::file(paths);
+        if !file.exists() {
+            return Ok(Self::default());
+        }
+        let text = std::fs::read_to_string(&file).at(&file)?;
+        toml::from_str(&text).map_err(|source| Error::TomlDe { path: file, source })
+    }
+
+    /// Enregistre les profils avec des droits restreints.
+    ///
+    /// # Errors
+    /// Erreur d'écriture.
+    pub fn save(&self, paths: &Paths) -> Result<()> {
+        std::fs::create_dir_all(&paths.config_dir).at(&paths.config_dir)?;
+        write_private(&Self::file(paths), toml::to_string_pretty(self)?.as_bytes())
+    }
+
+    /// Ajoute ou remplace un profil (par nom).
+    pub fn upsert(&mut self, profile: Profile) {
+        self.hosts.retain(|p| p.name != profile.name);
+        self.hosts.push(profile);
+    }
+
+    /// Recherche par nom.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&Profile> {
+        self.hosts.iter().find(|p| p.name == name)
+    }
+}
+
+/// Vérifie la signature TLS normalement mais remplace la chaîne de confiance par une empreinte.
+#[derive(Debug)]
+struct Pinned {
+    expected: Option<String>,
+    seen: Mutex<Option<String>>,
+    algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for Pinned {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let fp = fingerprint(end_entity);
+        *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(fp.clone());
+        match &self.expected {
+            Some(expected) if expected != &fp => Err(rustls::Error::General(format!(
+                "empreinte de l'hôte inattendue ({fp}) — possible usurpation, ou l'hôte a été réinstallé"
+            ))),
+            Some(_) | None => Ok(ServerCertVerified::assertion()),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
+type TlsClient = StreamOwned<ClientConnection, TcpStream>;
+
+/// Connexion authentifiée à un hôte.
+#[derive(Debug)]
+pub struct Client {
+    stream: BufReader<TlsClient>,
+}
+
+/// Ajoute le port par défaut si absent.
+#[must_use]
+pub fn with_default_port(address: &str) -> String {
+    let a = address.trim();
+    let has_port = a.rsplit_once(':').is_some_and(|(host, port)| {
+        port.parse::<u16>().is_ok() && (!host.contains(':') || host.ends_with(']'))
+    });
+    if has_port {
+        a.to_owned()
+    } else {
+        format!("{a}:{DEFAULT_PORT}")
+    }
+}
+
+impl Client {
+    fn open(
+        address: &str,
+        expected: Option<&str>,
+        timeout: Option<Duration>,
+    ) -> Result<(Self, Hello, String)> {
+        let address = with_default_port(address);
+        let sock = address
+            .to_socket_addrs()
+            .map_err(|e| Error::Remote(format!("{address} : {e}")))?
+            .next()
+            .ok_or_else(|| Error::Remote(format!("{address} : adresse introuvable")))?;
+        let tcp = TcpStream::connect_timeout(&sock, Duration::from_secs(8))
+            .map_err(|e| Error::Remote(format!("connexion à {address} impossible : {e}")))?;
+        tcp.set_read_timeout(timeout)
+            .map_err(|e| Error::Remote(e.to_string()))?;
+        let provider = provider();
+        let verifier = Arc::new(Pinned {
+            expected: expected.map(str::to_owned),
+            seen: Mutex::new(None),
+            algorithms: provider.signature_verification_algorithms,
+        });
+        let as_dyn: Arc<dyn ServerCertVerifier> = Arc::<Pinned>::clone(&verifier);
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| tls_err(&e))?
+            .dangerous()
+            .with_custom_certificate_verifier(as_dyn)
+            .with_no_client_auth();
+        let name = ServerName::try_from(TLS_NAME).map_err(|e| Error::Remote(e.to_string()))?;
+        let conn = ClientConnection::new(Arc::new(config), name).map_err(|e| tls_err(&e))?;
+        let mut client = Self {
+            stream: BufReader::new(StreamOwned::new(conn, tcp)),
+        };
+        let hello: Hello = serde_json::from_str(&client.read()?)
+            .map_err(|e| Error::Remote(format!("ce n'est pas un hôte MCSM : {e}")))?;
+        let fp = verifier
+            .seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or_default();
+        Ok((client, hello, fp))
+    }
+
+    fn read(&mut self) -> Result<String> {
+        let mut line = String::new();
+        match self.stream.read_line(&mut line) {
+            Ok(n) if n > 0 => Ok(line),
+            Ok(_) => Err(Error::Remote("connexion fermée par l'hôte".into())),
+            Err(e) => Err(Error::Remote(format!("connexion interrompue : {e}"))),
+        }
+    }
+
+    fn write(&mut self, value: &impl Serialize) -> Result<()> {
+        let text = serde_json::to_string(value).map_err(|source| Error::Json {
+            context: "envoi distant".into(),
+            source,
+        })?;
+        let w = self.stream.get_mut();
+        writeln!(w, "{text}")
+            .and_then(|()| w.flush())
+            .map_err(|e| Error::Remote(format!("envoi impossible : {e}")))
+    }
+
+    fn authenticate(&mut self, token_hex: &str) -> Result<Grant> {
+        self.write(&Auth {
+            token: token_hex.to_owned(),
+        })?;
+        let data =
+            control::parse_wire(&self.read()?).map_err(|e| Error::AuthRejected(e.to_string()))?;
+        serde_json::from_value(data)
+            .map_err(|e| Error::Remote(format!("réponse d'authentification : {e}")))
+    }
+
+    /// Contacte un hôte sans s'authentifier : renvoie (nom de l'hôte, empreinte TLS)
+    /// pour que l'utilisateur la compare avec celle affichée sur l'hôte.
+    ///
+    /// # Errors
+    /// Hôte injoignable ou qui n'est pas un MCSM.
+    pub fn probe(address: &str) -> Result<(String, String)> {
+        let (_, hello, fp) = Self::open(address, None, Some(Duration::from_secs(10)))?;
+        Ok((hello.host, fp))
+    }
+
+    /// Appairage : dérive le jeton depuis le code et épingle l'empreinte
+    /// (`expected` = empreinte validée par l'utilisateur après [`Self::probe`]).
+    /// Renvoie le profil à mémoriser (sans le code).
+    ///
+    /// # Errors
+    /// Hôte injoignable, empreinte différente, code invalide.
+    pub fn pair(name: &str, address: &str, code: &str, expected: Option<&str>) -> Result<Profile> {
+        let (mut client, hello, fp) = Self::open(address, expected, Some(Duration::from_secs(20)))?;
+        let token = to_hex(&derive_token(code, &from_hex(&hello.salt)?)?);
+        let grant = client.authenticate(&token).map_err(|e| match e {
+            Error::AuthRejected(msg) => Error::Invalid(msg),
+            other => other,
+        })?;
+        let name = name.trim();
+        Ok(Profile {
+            name: if name.is_empty() {
+                hello.host
+            } else {
+                name.to_owned()
+            },
+            address: with_default_port(address),
+            fingerprint: fp,
+            token,
+            role: Some(grant.role),
+        })
+    }
+
+    /// Connexion à un hôte mémorisé (empreinte vérifiée).
+    ///
+    /// # Errors
+    /// Hôte injoignable, empreinte différente, code révoqué.
+    pub fn connect(profile: &Profile, timeout: Option<Duration>) -> Result<Self> {
+        let (mut client, _, _) = Self::open(&profile.address, Some(&profile.fingerprint), timeout)?;
+        let _grant = client.authenticate(&profile.token)?;
+        Ok(client)
+    }
+
+    /// Exécute une requête sur l'hôte.
+    ///
+    /// # Errors
+    /// Erreur de transport ou renvoyée par l'hôte.
+    pub fn call(&mut self, req: &Request) -> Result<Value> {
+        self.write(req)?;
+        control::parse_wire(&self.read()?)
+    }
+}
+
+/// Lien réutilisable vers un hôte : connexion rapide partagée + connexions dédiées aux tâches longues.
+#[derive(Debug)]
+pub struct Link {
+    pub profile: Profile,
+    shared: Mutex<Option<Client>>,
+    /// Refus d'authentification mémorisé : on ne réessaie plus (évite de déclencher
+    /// le blocage anti-force-brute de l'hôte avec un jeton révoqué).
+    rejected: Mutex<Option<String>>,
+}
+
+impl Link {
+    #[must_use]
+    pub const fn new(profile: Profile) -> Self {
+        Self {
+            profile,
+            shared: Mutex::new(None),
+            rejected: Mutex::new(None),
+        }
+    }
+
+    /// Requête courte (reconnexion automatique une fois).
+    ///
+    /// # Errors
+    /// Hôte injoignable ou erreur renvoyée.
+    pub fn call(&self, req: &Request) -> Result<Value> {
+        self.check_rejected()?;
+        let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let result = Self::call_on(&mut guard, &self.profile, req);
+        drop(guard);
+        self.remember(result)
+    }
+
+    fn check_rejected(&self) -> Result<()> {
+        self.rejected
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .map_or(Ok(()), |msg| Err(Error::AuthRejected(msg)))
+    }
+
+    fn remember(&self, result: Result<Value>) -> Result<Value> {
+        if let Err(Error::AuthRejected(msg)) = &result {
+            *self.rejected.lock().unwrap_or_else(PoisonError::into_inner) = Some(msg.clone());
+        }
+        result
+    }
+
+    fn call_on(slot: &mut Option<Client>, profile: &Profile, req: &Request) -> Result<Value> {
+        for attempt in 0..2_u8 {
+            if slot.is_none() {
+                *slot = Some(Client::connect(profile, Some(Duration::from_secs(20)))?);
+            }
+            let Some(client) = slot.as_mut() else {
+                continue;
+            };
+            match client.call(req) {
+                Err(Error::Remote(msg)) if attempt == 0 && !msg.contains("révoqué") => {
+                    *slot = None;
+                }
+                other => return other,
+            }
+        }
+        Err(Error::Remote("hôte injoignable".into()))
+    }
+
+    /// Droits accordés par l'hôte à ce client.
+    ///
+    /// # Errors
+    /// Hôte injoignable ou accès refusé.
+    pub fn grant(&self) -> Result<Grant> {
+        serde_json::from_value(self.call(&Request::WhoAmI)?)
+            .map_err(|e| Error::Remote(format!("rôle illisible : {e}")))
+    }
+
+    /// Requête longue sur une connexion dédiée (création, installation…).
+    ///
+    /// # Errors
+    /// Hôte injoignable ou erreur renvoyée.
+    pub fn call_dedicated(&self, req: &Request) -> Result<Value> {
+        self.check_rejected()?;
+        let result = Client::connect(&self.profile, None).and_then(|mut c| c.call(req));
+        self.remember(result)
+    }
+}
