@@ -62,7 +62,9 @@ fn key_words(key: &str) -> Vec<String> {
 #[must_use]
 pub fn is_secret_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase().replace(['-', ' '], "_");
-    SECRET_WORDS.iter().any(|w| k.contains(w) || k.replace('_', "").contains(w))
+    SECRET_WORDS
+        .iter()
+        .any(|w| k.contains(w) || k.replace('_', "").contains(w))
         || key_words(key)
             .last()
             .is_some_and(|w| SECRET_TAILS.contains(&w.as_str()))
@@ -92,10 +94,7 @@ pub fn is_secret_file(path: &Path) -> bool {
         || ["secret", "token", "credential"]
             .iter()
             .any(|w| name.contains(w))
-        || [
-            "secret", "key", "pem", "p12", "pfx", "jks", "keystore",
-        ]
-        .contains(&ext.as_str())
+        || ["secret", "key", "pem", "p12", "pfx", "jks", "keystore"].contains(&ext.as_str())
 }
 
 /// Masque la valeur des lignes `clé = valeur` / `clé: valeur` sensibles.
@@ -105,7 +104,9 @@ pub fn redact_text(text: &str) -> String {
         .map(|line| {
             let sep = line.find(['=', ':']);
             match sep.and_then(|i| line.get(..i).map(|k| (i, k))) {
-                Some((i, key)) if is_secret_key(key) || line.get(i..).is_some_and(is_secret_value) => {
+                Some((i, key))
+                    if is_secret_key(key) || line.get(i..).is_some_and(is_secret_value) =>
+                {
                     let (head, _) = line.split_at(i.saturating_add(1));
                     format!("{head} {MASK}")
                 }
@@ -209,7 +210,9 @@ fn inline_spans(text: &str) -> Vec<(usize, usize)> {
                 return None;
             }
             let value = sep.get(1..)?;
-            let skip = value.len().saturating_sub(value.trim_start_matches([' ', '"', '\'']).len());
+            let skip = value
+                .len()
+                .saturating_sub(value.trim_start_matches([' ', '"', '\'']).len());
             // `value` est une fin de `rest`, qui commence à `key_at`.
             let start = key_at
                 .saturating_add(rest.len().saturating_sub(value.len()))
@@ -368,10 +371,20 @@ mod tests {
 
     #[test]
     fn masks_secret_files() {
-        for name in ["forwarding.secret", "config/bot-token.txt", ".env", "ssl/server.pem", "a.jks"] {
+        for name in [
+            "forwarding.secret",
+            "config/bot-token.txt",
+            ".env",
+            "ssl/server.pem",
+            "a.jks",
+        ] {
             assert!(is_secret_file(Path::new(name)), "{name}");
         }
-        for name in ["server.properties", "config.json", "mods/keys.toml.disabled"] {
+        for name in [
+            "server.properties",
+            "config.json",
+            "mods/keys.toml.disabled",
+        ] {
             assert!(!is_secret_file(Path::new(name)), "{name}");
         }
         let mut resp = json!({"ok": true, "data": {"content": "a1b2c3"}});
@@ -393,7 +406,10 @@ mod tests {
             mask_device_codes("Enter code: ABCD-1234 / USER CODE:XY9"),
             format!("Enter code: {MASK} / USER CODE:{MASK}")
         );
-        assert!(matches!(mask_device_codes("exit code: 1"), Cow::Borrowed(_)));
+        assert!(matches!(
+            mask_device_codes("exit code: 1"),
+            Cow::Borrowed(_)
+        ));
         let mut resp = json!({"ok": true, "data": {
             "auth_url": "https://x.hytale.com/v?user_code=Q",
             "logs": [{"seq": 1, "text": "Or visit: https://x.hytale.com/v?user_code=Q"}],
@@ -422,14 +438,20 @@ mod tests {
         for secret in ["MTA4", "K-123", "hunter2", "webhooks/1"] {
             assert!(!out.contains(secret), "{secret} visible : {out}");
         }
-        assert!(out.contains("[12:00:01 INFO]") && out.ends_with(" ok"), "{out}");
+        assert!(
+            out.contains("[12:00:01 INFO]") && out.ends_with(" ok"),
+            "{out}"
+        );
         assert!(matches!(
             mask_inline_secrets("Token bucket refilled, 20 TPS"),
             Cow::Borrowed(_)
         ));
         // Fichier : retours à la ligne conservés après le nettoyage des couleurs.
         let mut file = json!({"ok": true, "data": {"content": "a=1\n\u{1b}[1mb\u{1b}[m=2\n"}});
-        let req = Request::ReadFile { server: "s".into(), path: "c.properties".into() };
+        let req = Request::ReadFile {
+            server: "s".into(),
+            path: "c.properties".into(),
+        };
         for_limited_role(&req, &mut file);
         assert_eq!(file["data"]["content"], "a=1\nb=2");
     }
@@ -437,7 +459,8 @@ mod tests {
     #[test]
     fn masking_stays_linear_on_hostile_text() {
         // 4 Mio de `user_code=` et de `token:` répétés (chat rempli par un joueur).
-        let hostile = "user_code=AB token:token:password=x discord.com/api/webhooks ".repeat(70_000);
+        let hostile =
+            "user_code=AB token:token:password=x discord.com/api/webhooks ".repeat(70_000);
         let start = std::time::Instant::now();
         let codes = mask_device_codes(&hostile);
         let masked = mask_inline_secrets(&codes);

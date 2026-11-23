@@ -4,16 +4,19 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use rustls::{ServerConnection, StreamOwned};
 use serde_json::{Value, json};
 
-use super::{Auth, FAILURE_WINDOW, HostSettings, Identity, MAX_FAILURES, Role, from_hex, op_name};
+use super::{
+    Auth, FAILURE_WINDOW, Grant, HostSettings, Identity, MAX_FAILURES, Role, from_hex, op_name,
+};
 use crate::control::{self, Request};
 use crate::error::{Error, Result};
 use crate::manager::Manager;
+use crate::sync::lock;
 
 fn failures() -> &'static Mutex<HashMap<IpAddr, (u32, Instant)>> {
     static FAILURES: OnceLock<Mutex<HashMap<IpAddr, (u32, Instant)>>> = OnceLock::new();
@@ -34,14 +37,14 @@ fn failure_key(ip: IpAddr) -> IpAddr {
 }
 
 fn locked_out(ip: IpAddr) -> bool {
-    let mut map = failures().lock().unwrap_or_else(PoisonError::into_inner);
+    let mut map = lock(failures());
     map.retain(|_, (_, since)| since.elapsed() < FAILURE_WINDOW);
     map.get(&failure_key(ip))
         .is_some_and(|(n, _)| *n >= MAX_FAILURES)
 }
 
 fn record_failure(ip: IpAddr) {
-    let mut map = failures().lock().unwrap_or_else(PoisonError::into_inner);
+    let mut map = lock(failures());
     let entry = map
         .entry(failure_key(ip))
         .or_insert_with(|| (0, Instant::now()));
@@ -165,9 +168,14 @@ struct Slot {
 }
 
 impl Slot {
-    fn acquire(table: &'static Table, ip: IpAddr, max_total: usize, max_per_ip: usize) -> Option<Self> {
+    fn acquire(
+        table: &'static Table,
+        ip: IpAddr,
+        max_total: usize,
+        max_per_ip: usize,
+    ) -> Option<Self> {
         let key = failure_key(ip);
-        let mut guard = table.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = lock(table);
         let (total, per_ip) = &mut *guard;
         let mine = per_ip.get(&key).copied().unwrap_or(0);
         if *total >= max_total || mine >= max_per_ip {
@@ -192,10 +200,14 @@ impl Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        let mut guard = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = lock(self.table);
         let (total, per_ip) = &mut *guard;
         *total = total.saturating_sub(1);
-        let left = per_ip.get(&self.key).copied().unwrap_or(0).saturating_sub(1);
+        let left = per_ip
+            .get(&self.key)
+            .copied()
+            .unwrap_or(0)
+            .saturating_sub(1);
         if left == 0 {
             per_ip.remove(&self.key);
         } else {
@@ -221,7 +233,10 @@ fn auth_deadline(tcp: &TcpStream, ip: IpAddr, deadline: Duration) -> Option<mpsc
     std::thread::Builder::new()
         .name("mcsm-auth-deadline".into())
         .spawn(move || {
-            if matches!(armed.recv_timeout(deadline), Err(mpsc::RecvTimeoutError::Timeout)) {
+            if matches!(
+                armed.recv_timeout(deadline),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
                 // Compté comme un échec : à force, l'adresse est bloquée dès l'acceptation.
                 record_failure(ip);
                 let _ = watch.shutdown(Shutdown::Both);
@@ -241,6 +256,37 @@ fn read_line(stream: &mut BufReader<TlsServer>, limit: u64) -> Option<String> {
     }
 }
 
+/// Lit la ligne d'authentification et vérifie le jeton. Échec : compté (blocage de
+/// l'adresse après plusieurs), ralenti d'1 s et signalé au client.
+fn authenticate(
+    stream: &mut BufReader<TlsServer>,
+    ip: IpAddr,
+    settings: &HostSettings,
+) -> Option<Grant> {
+    // Pas de ligne d'authentification (simple vérification d'empreinte) : pas un échec.
+    let auth_line = read_line(stream, MAX_AUTH_LINE)?;
+    if locked_out(ip) {
+        let _ = send_line(
+            stream,
+            &json!({"ok": false, "error": "trop de tentatives depuis cette adresse — réessaie dans 15 minutes"}),
+        );
+        return None;
+    }
+    let grant = serde_json::from_str::<Auth>(&auth_line)
+        .ok()
+        .and_then(|a| from_hex(&a.token).ok())
+        .and_then(|token| settings.grant_for(&token));
+    if grant.is_none() {
+        record_failure(ip);
+        std::thread::sleep(Duration::from_secs(1));
+        let _ = send_line(
+            stream,
+            &json!({"ok": false, "error": "code de connexion invalide ou révoqué"}),
+        );
+    }
+    grant
+}
+
 fn session(
     manager: &Weak<Manager>,
     tcp: TcpStream,
@@ -249,9 +295,14 @@ fn session(
     pending: Slot,
 ) {
     let ip = peer.ip();
-    let _ = tcp.set_read_timeout(Some(Duration::from_secs(20)));
-    // Un client qui ne lit jamais ses réponses ne doit pas bloquer un fil indéfiniment.
-    let _ = tcp.set_write_timeout(Some(Duration::from_secs(60)));
+    // Délais obligatoires : sans eux, un client muet ou qui ne lit jamais ses réponses
+    // bloquerait un fil indéfiniment. Impossible à poser : connexion refusée.
+    let timeouts = tcp
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .and_then(|()| tcp.set_write_timeout(Some(Duration::from_secs(60))));
+    if timeouts.is_err() {
+        return;
+    }
     // Coupe la connexion si elle n'est pas authentifiée à temps, quel que soit le rythme
     // auquel le client envoie ses octets (poignée de main TLS comprise).
     let Some(deadline) = auth_deadline(&tcp, ip, AUTH_DEADLINE) else {
@@ -271,32 +322,9 @@ fn session(
     if send_line(&mut stream, &hello).is_err() {
         return;
     }
-    // Pas de ligne d'authentification (simple vérification d'empreinte) : pas un échec.
-    let Some(auth_line) = read_line(&mut stream, MAX_AUTH_LINE) else {
+    let Some(grant) = authenticate(&mut stream, ip, &settings) else {
         return;
     };
-    if locked_out(ip) {
-        let _ = send_line(
-            &mut stream,
-            &json!({"ok": false, "error": "trop de tentatives depuis cette adresse — réessaie dans 15 minutes"}),
-        );
-        return;
-    }
-    let token = serde_json::from_str::<Auth>(&auth_line)
-        .ok()
-        .and_then(|a| from_hex(&a.token).ok());
-    let grant = token.and_then(|t| settings.grant_for(&t));
-    let valid = grant.is_some();
-    if !valid {
-        record_failure(ip);
-        std::thread::sleep(Duration::from_secs(1));
-        let _ = send_line(
-            &mut stream,
-            &json!({"ok": false, "error": "code de connexion invalide ou révoqué"}),
-        );
-        return;
-    }
-    let Some(grant) = grant else { return };
     // Version et nom de machine : seulement pour un client authentifié (champs ignorés par
     // les anciens clients).
     let welcome = json!({
@@ -311,7 +339,8 @@ fn session(
     drop(deadline);
     // Authentifiée : la place « en attente » est libérée pour les suivants.
     drop(pending);
-    // Session authentifiée : délai d'inactivité plus long.
+    // Session authentifiée : délai d'inactivité plus long (en cas d'échec, le délai court
+    // déjà posé reste en place).
     let _ = stream
         .get_ref()
         .sock
@@ -426,7 +455,10 @@ pub fn serve(manager: &Arc<Manager>) -> Result<Listener> {
                     let Some(pending) = Slot::pending(peer.ip()) else {
                         continue;
                     };
-                    let _ = tcp.set_nonblocking(false);
+                    // Le socket d'écoute est non bloquant ; la session doit être bloquante.
+                    if tcp.set_nonblocking(false).is_err() {
+                        continue;
+                    }
                     let (weak, config) = (Weak::clone(&weak), Arc::clone(&config));
                     std::thread::spawn(move || {
                         session(&weak, tcp, peer, config, pending);
@@ -488,20 +520,21 @@ mod tests {
         assert!(closed && start.elapsed() < Duration::from_secs(3));
         drop(guard);
         // Le délai dépassé compte comme un échec pour l'adresse.
-        let count = failures()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&test_ip)
-            .map_or(0, |(n, _)| *n);
+        let count = lock(failures()).get(&test_ip).map_or(0, |(n, _)| *n);
         assert_eq!(count, 1);
 
         // Client authentifié à temps : la garde levée ne coupe rien.
         let mut quick = TcpStream::connect(addr).expect("connexion");
         let (server_side, _) = listener.accept().expect("accept");
-        drop(auth_deadline(&server_side, test_ip, Duration::from_millis(200)));
+        drop(auth_deadline(
+            &server_side,
+            test_ip,
+            Duration::from_millis(200),
+        ));
         std::thread::sleep(Duration::from_millis(400));
         (&server_side).write_all(b"ok\n").expect("écriture");
-        quick.set_read_timeout(Some(Duration::from_secs(5)))
+        quick
+            .set_read_timeout(Some(Duration::from_secs(5)))
             .expect("délai");
         let mut got = [0_u8; 3];
         quick.read_exact(&mut got).expect("toujours connecté");

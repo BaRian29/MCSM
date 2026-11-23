@@ -62,7 +62,10 @@ pub fn device_url(line: &str) -> Option<&str> {
     line.split_whitespace()
         // L'URL s'arrête au premier caractère qui ne peut pas en faire partie (code de
         // couleur `ESC [ m` collé à la fin, guillemet…), puis la ponctuation finale est retirée.
-        .filter_map(|t| t.split(|c: char| !c.is_ascii_graphic() || "\"'<>`".contains(c)).next())
+        .filter_map(|t| {
+            t.split(|c: char| !c.is_ascii_graphic() || "\"'<>`".contains(c))
+                .next()
+        })
         .map(|t| t.trim_end_matches(['.', ',', ')', ']']))
         .find(|t| user_code(t).is_some() && is_hytale_https(t))
 }

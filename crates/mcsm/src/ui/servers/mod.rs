@@ -77,10 +77,6 @@ fn fresh<T>(slot: Option<&(Instant, T)>, secs: u64) -> bool {
     slot.is_some_and(|(t, _)| t.elapsed() < Duration::from_secs(secs))
 }
 
-fn open_path(path: &std::path::Path) {
-    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-}
-
 /// Affiche la page.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::left("server_list")
@@ -282,7 +278,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
                     .on_hover_text("Ouvrir le dossier du serveur")
                     .clicked()
             {
-                open_path(&s.dir);
+                super::open_folder(&s.dir);
             }
             let id = s.id.0.clone();
             if !app.can("start_server") {

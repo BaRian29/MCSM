@@ -2,9 +2,27 @@
 
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use crate::error::{IoContext, Result};
+
+/// Le chemin relatif reste-t-il dans son dossier ? Ni absolu, ni `..` (`.` est toléré).
+#[must_use]
+pub fn is_contained(rel: &Path) -> bool {
+    rel.components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+}
+
+/// Composants ordinaires d'un chemin, dans l'ordre (`.`, `..` et racine ignorés).
+#[must_use]
+pub fn normal_parts(rel: &Path) -> Vec<String> {
+    rel.components()
+        .filter_map(|c| match c {
+            Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect()
+}
 
 /// Écrit `bytes` dans `path` de façon atomique.
 ///

@@ -10,6 +10,7 @@ use mcsm_core::manager::JobInfo;
 use mcsm_core::model::ServerSummary;
 
 use crate::target::Target;
+use mcsm_core::sync::lock;
 
 /// Résultat d'un passage.
 pub struct Poll {
@@ -43,7 +44,7 @@ impl Poller {
                 if s.load(Ordering::Relaxed) {
                     break;
                 }
-                *l.lock().unwrap_or_else(PoisonError::into_inner) = Some(poll);
+                *lock(&l) = Some(poll);
                 ctx.request_repaint();
                 wait(&w, period);
             }
@@ -53,16 +54,13 @@ impl Poller {
 
     /// Dernier résultat, s'il est nouveau.
     pub fn take(&self) -> Option<Poll> {
-        self.latest
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+        lock(&self.latest).take()
     }
 
     /// Demande un passage immédiat.
     pub fn poke(&self) {
         let (flag, cvar) = &*self.wake;
-        *flag.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        *lock(flag) = true;
         cvar.notify_one();
     }
 }
@@ -71,11 +69,7 @@ impl Poller {
 fn wait(wake: &Wake, period: Duration) {
     let (flag, cvar) = wake;
     *cvar
-        .wait_timeout_while(
-            flag.lock().unwrap_or_else(PoisonError::into_inner),
-            period,
-            |requested| !*requested,
-        )
+        .wait_timeout_while(lock(flag), period, |requested| !*requested)
         .unwrap_or_else(PoisonError::into_inner)
         .0 = false;
 }

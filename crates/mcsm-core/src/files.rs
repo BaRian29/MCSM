@@ -5,7 +5,7 @@
 //! - chaque version écrasée ou supprimée est copiée dans l'historique des sauvegardes ;
 //! - `mcsm.toml` (→ `update_settings`) et `libraries/` (arguments JVM de Forge) sont protégés.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -59,10 +59,7 @@ pub struct Written {
 pub fn check_relative(rel: &str) -> Result<PathBuf> {
     let trimmed = rel.trim().trim_start_matches("./");
     let path = Path::new(trimmed);
-    let ok = !trimmed.is_empty()
-        && path
-            .components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    let ok = !trimmed.is_empty() && crate::fsutil::is_contained(path);
     if ok {
         Ok(path.to_path_buf())
     } else {
@@ -327,12 +324,31 @@ const CONFIG_FILES: [&str; 16] = [
 ];
 
 /// Dossiers dont le contenu est exécuté par le serveur (mods, plugins, scripts, datapacks).
-const CODE_DIRS: [&str; 6] = ["mods", "plugins", "kubejs", "scripts", "global_packs", "earlyplugins"];
+const CODE_DIRS: [&str; 6] = [
+    "mods",
+    "plugins",
+    "kubejs",
+    "scripts",
+    "global_packs",
+    "earlyplugins",
+];
 
 /// Extensions de code, de scripts ou d'archives chargés par le serveur (`KubeJS`, `CraftTweaker`,
 /// `ComputerCraft`, scripts Groovy/Python/shell…).
 const CODE_EXTENSIONS: [&str; 13] = [
-    "jar", "zip", "class", "mcfunction", "js", "mjs", "cjs", "ts", "zs", "lua", "groovy", "py", "sh",
+    "jar",
+    "zip",
+    "class",
+    "mcfunction",
+    "js",
+    "mjs",
+    "cjs",
+    "ts",
+    "zs",
+    "lua",
+    "groovy",
+    "py",
+    "sh",
 ];
 
 /// Données de mods de permissions (rangs, groupes) stockées en texte.
@@ -346,12 +362,9 @@ const PERMISSION_DIRS: [&str; 2] = ["luckperms", "ftbranks"];
 /// la case « Configuration »).
 #[must_use]
 pub fn is_config_path(rel: &Path) -> bool {
-    let parts: Vec<String> = rel
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(p) => Some(p.to_string_lossy().to_ascii_lowercase()),
-            _ => None,
-        })
+    let parts: Vec<String> = crate::fsutil::normal_parts(rel)
+        .into_iter()
+        .map(|p| p.to_ascii_lowercase())
         .collect();
     let Some(name) = parts.last() else {
         return false;

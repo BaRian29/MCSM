@@ -7,8 +7,9 @@ use mcsm_core::control::Request;
 use mcsm_core::http::human_bytes;
 use mcsm_core::model::{Game, ServerSummary};
 
-use super::{fresh, open_path};
+use super::fresh;
 use crate::ui::hytale::{self};
+use crate::ui::open_folder;
 use crate::ui::{App, Remote, theme};
 
 pub(super) fn content(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
@@ -56,7 +57,7 @@ fn installed(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
                 .color(theme::ACCENT),
         );
         if !app.target.is_remote() && ui.small_button("Ouvrir").clicked() {
-            open_path(&s.dir.join(label));
+            open_folder(&s.dir.join(label));
         }
         hytale::add_files_button(app, ui, s);
     });

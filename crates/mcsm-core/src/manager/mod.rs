@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -40,10 +40,7 @@ const LOG_CAPACITY: usize = 5000;
 const STOP_GRACE: Duration = Duration::from_secs(60);
 const MAX_AUTO_RESTARTS: u32 = 3;
 
-/// Verrouille un mutex en ignorant l'empoisonnement (l'état reste cohérent ligne à ligne).
-pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
+pub(crate) use crate::sync::lock;
 
 /// Statut d'une tâche de fond.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

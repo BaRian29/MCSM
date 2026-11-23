@@ -198,7 +198,10 @@ fn tick_labels(live: &Live, game: Game) -> (String, String) {
         ),
         Game::Minecraft => (
             "THREAD PRINCIPAL (TICK)".to_owned(),
-            format!("d'un cœur — 100 % = le serveur ne tient plus {} TPS", tps(game)),
+            format!(
+                "d'un cœur — 100 % = le serveur ne tient plus {} TPS",
+                tps(game)
+            ),
         ),
     }
 }

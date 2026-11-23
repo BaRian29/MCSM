@@ -83,20 +83,22 @@ mod tests {
     fn strips_escape_sequences() {
         assert!(matches!(strip("texte simple\tok"), Cow::Borrowed(_)));
         assert_eq!(
-            strip("Or visit: https://oauth.accounts.hytale.com/oauth2/device/verify?user_code=UXVjwuHD\u{1b}[m"),
+            strip(
+                "Or visit: https://oauth.accounts.hytale.com/oauth2/device/verify?user_code=UXVjwuHD\u{1b}[m"
+            ),
             "Or visit: https://oauth.accounts.hytale.com/oauth2/device/verify?user_code=UXVjwuHD"
         );
         assert_eq!(
             strip("\u{1b}[0;32m[INFO]\u{1b}[0m Démarré \u{1b}[1;38;5;208mok\u{1b}[m"),
             "[INFO] Démarré ok"
         );
-        assert_eq!(strip("\u{1b}]0;titre\u{7}a\u{1b}]8;;https://x\u{1b}\\b"), "ab");
+        assert_eq!(
+            strip("\u{1b}]0;titre\u{7}a\u{1b}]8;;https://x\u{1b}\\b"),
+            "ab"
+        );
         assert_eq!(strip("a\u{1b}(Bb\rc\u{0}"), "abc");
         assert_eq!(strip("fin coupée \u{1b}["), "fin coupée ");
-        assert_eq!(
-            strip_escapes("a\u{1b}[1mb\u{1b}[m\nc\r\n"),
-            "ab\nc\r\n"
-        );
+        assert_eq!(strip_escapes("a\u{1b}[1mb\u{1b}[m\nc\r\n"), "ab\nc\r\n");
         assert!(matches!(strip_escapes("x\ny"), Cow::Borrowed(_)));
     }
 }

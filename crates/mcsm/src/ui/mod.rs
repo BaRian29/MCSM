@@ -13,7 +13,7 @@ mod tray;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
@@ -23,6 +23,7 @@ use mcsm_core::remote::{self, Grant, Link, Profiles};
 use mcsm_core::{Manager, Paths, control};
 
 use crate::target::Target;
+use mcsm_core::sync::lock;
 
 /// Donnée chargée en arrière-plan. Chaque état ne porte que ce qui lui est propre.
 #[derive(Default)]
@@ -45,7 +46,7 @@ impl<T: Send + 'static> Remote<T> {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = f();
-            *out.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
+            *lock(&out) = Some(result);
             ctx.request_repaint();
         });
         Self::Loading(slot)
@@ -54,7 +55,7 @@ impl<T: Send + 'static> Remote<T> {
     /// Récupère le résultat s'il est arrivé.
     pub fn poll(&mut self) {
         let done = match self {
-            Self::Loading(slot) => slot.lock().unwrap_or_else(PoisonError::into_inner).take(),
+            Self::Loading(slot) => lock(slot).take(),
             Self::Idle | Self::Ready(_) | Self::Failed(_) => None,
         };
         if let Some(result) = done {
@@ -697,4 +698,12 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Ouvre un dossier dans le gestionnaire de fichiers (`xdg-open`). Le processus est attendu
+/// dans un fil, pour ne pas laisser de zombie à chaque clic.
+pub fn open_folder(path: &std::path::Path) {
+    if let Ok(mut child) = std::process::Command::new("xdg-open").arg(path).spawn() {
+        std::thread::spawn(move || child.wait());
+    }
 }

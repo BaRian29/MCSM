@@ -7,7 +7,8 @@ use mcsm_core::control::Request;
 use mcsm_core::http::human_bytes;
 use mcsm_core::model::ServerSummary;
 
-use super::{fresh, open_path};
+use super::fresh;
+use crate::ui::open_folder;
 use crate::ui::{App, theme};
 
 pub(super) fn backups(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
@@ -32,7 +33,7 @@ pub(super) fn backups(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             && ui.button("Ouvrir le dossier des sauvegardes").clicked()
         {
             let _ = std::fs::create_dir_all(&dir);
-            open_path(&dir);
+            open_folder(&dir);
         }
     });
     ui.label(

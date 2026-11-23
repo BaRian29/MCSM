@@ -158,7 +158,9 @@ impl Runtime {
             .ok_or_else(|| std::io::Error::other("stdin fermé"))?;
         // Défense en profondeur : jamais plus d'une ligne vers la console du serveur.
         if line.chars().any(super::process::is_forbidden_in_command) {
-            return Err(std::io::Error::other("commande sur plusieurs lignes refusée"));
+            return Err(std::io::Error::other(
+                "commande sur plusieurs lignes refusée",
+            ));
         }
         stdin.write_all(line.as_bytes())?;
         stdin.write_all(b"\n")?;

@@ -5,8 +5,9 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use mcsm_core::sync::lock;
 use serde_json::{Value, json};
 
 /// Préfixe des outils MCSM vus par Claude.
@@ -160,21 +161,13 @@ pub struct Run {
 impl Run {
     /// Interrompt Claude.
     pub fn cancel(&self) {
-        let _ = self
-            .child
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .kill();
+        let _ = lock(&self.child).kill();
     }
 
     /// Le processus est-il terminé ?
     #[must_use]
     pub fn finished(&self) -> bool {
-        self.child
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .try_wait()
-            .is_ok_and(|s| s.is_some())
+        lock(&self.child).try_wait().is_ok_and(|s| s.is_some())
     }
 }
 
@@ -189,42 +182,11 @@ pub fn write_mcp_config(path: &Path, exe: &Path, args: &[String]) -> std::io::Re
     std::fs::write(path, serde_json::to_vec_pretty(&config)?)
 }
 
-/// Fichiers : uniquement via les outils MCSM (confinés au dossier du serveur, historisés),
-/// en local comme sur un hôte distant. Sans autorisation, les outils d'écriture sont bloqués.
-const DENIED_FILES: [&str; 4] = [
-    "mcp__mcsm__write_file",
-    "mcp__mcsm__edit_file",
-    "mcp__mcsm__delete_file",
-    "mcp__mcsm__add_content_file",
-];
-/// Interdits sans la case « Console » : `send_command` permettrait à une consigne glissée dans
-/// le chat de faire répéter un fichier lu (`say …`) à tous les joueurs ; arrêter ou redémarrer
-/// couperait le serveur (et un redémarrage chargerait un fichier modifié).
-const DENIED_CONSOLE: [&str; 4] = [
-    "mcp__mcsm__send_command",
-    "mcp__mcsm__stop_server",
-    "mcp__mcsm__restart_server",
-    "mcp__mcsm__kill_server",
-];
-
-/// Interdits sans la case « Configuration » : une consigne glissée dans le chat pourrait
-/// sinon faire passer `online-mode=false`, installer un mod ou afficher un secret dans le MOTD.
-const DENIED_CONFIG: [&str; 13] = [
-    // Aussi dans DENIED_FILES : un .jar fabriqué par Claude serait du code exécuté.
-    "mcp__mcsm__add_content_file",
-    "mcp__mcsm__set_properties",
-    "mcp__mcsm__update_settings",
-    "mcp__mcsm__install_content",
-    "mcp__mcsm__remove_content",
-    "mcp__mcsm__set_content_enabled",
-    "mcp__mcsm__accept_eula",
-    "mcp__mcsm__set_cpu_cores",
-    "mcp__mcsm__create_server",
-    "mcp__mcsm__import_modpack",
-    "mcp__mcsm__configure_hytale",
-    "mcp__mcsm__update_hytale",
-    "mcp__mcsm__hytale_login",
-];
+/// Outils MCSM d'écriture de fichiers, refusés sans la case « Fichiers » (les fichiers ne
+/// passent que par MCSM : confinés au dossier du serveur, versions précédentes historisées).
+/// Les outils des cases « Console » et « Configuration » sont ceux des verrous du serveur
+/// MCP ([`crate::mcp::CONSOLE_TOOLS`], [`crate::mcp::CONFIG_TOOLS`]).
+const FILE_TOOLS: [&str; 4] = ["write_file", "edit_file", "delete_file", "add_content_file"];
 
 /// Toujours interdits : l'onglet n'agit que par MCSM. Même si les réglages personnels de
 /// Claude Code autorisent ces outils, une consigne cachée dans un log ne doit pas pouvoir
@@ -248,14 +210,27 @@ const DENIED_ALWAYS: [&str; 13] = [
     "NotebookRead",
 ];
 
-/// Outils refusés à l'onglet Claude selon les cases « Fichiers » et « Console ».
-fn disallowed_tools(opts: &Options) -> Vec<&'static str> {
+/// Outils refusés à l'onglet Claude selon les cases « Fichiers », « Console » et
+/// « Configuration » (`add_content_file` demande « Fichiers » et « Configuration »).
+fn disallowed_tools(opts: &Options) -> Vec<String> {
+    let mcsm = FILE_TOOLS
+        .iter()
+        .filter(|_| !opts.file_access)
+        .chain(
+            crate::mcp::CONSOLE_TOOLS
+                .iter()
+                .filter(|_| !opts.console_access),
+        )
+        .chain(
+            crate::mcp::CONFIG_TOOLS
+                .iter()
+                .filter(|_| !opts.config_access),
+        )
+        .map(|tool| format!("mcp__mcsm__{tool}"));
     DENIED_ALWAYS
         .iter()
-        .chain(DENIED_FILES.iter().filter(|_| !opts.file_access))
-        .chain(DENIED_CONSOLE.iter().filter(|_| !opts.console_access))
-        .chain(DENIED_CONFIG.iter().filter(|_| !opts.config_access))
-        .copied()
+        .map(|t| (*t).to_owned())
+        .chain(mcsm)
         .collect()
 }
 
@@ -462,69 +437,56 @@ mod tests {
         }
     }
 
-    #[test]
-    fn each_checkbox_unlocks_only_its_tools() {
-        let locked = disallowed_tools(&options(false, false, false));
-        for tool in [
-            "mcp__mcsm__send_command",
-            "mcp__mcsm__write_file",
-            "mcp__mcsm__set_properties",
-            "mcp__mcsm__accept_eula",
-            "Read",
-            "Bash",
-        ] {
-            assert!(locked.contains(&tool), "{tool}");
-        }
-        assert!(
-            locked.contains(&"mcp__mcsm__kill_server")
-                && locked.contains(&"mcp__mcsm__add_content_file")
-        );
-        assert!(!locked.contains(&"mcp__mcsm__start_server"));
-        let console = disallowed_tools(&options(false, true, false));
-        assert!(
-            !console.contains(&"mcp__mcsm__send_command")
-                && !console.contains(&"mcp__mcsm__restart_server")
-        );
-        assert!(
-            console.contains(&"mcp__mcsm__write_file")
-                && console.contains(&"mcp__mcsm__set_properties")
-        );
-        let files = disallowed_tools(&options(true, false, false));
-        assert!(
-            files.contains(&"mcp__mcsm__send_command")
-                && files.contains(&"mcp__mcsm__update_settings")
-        );
-        assert!(!files.contains(&"mcp__mcsm__write_file") && files.contains(&"Read"));
-        // add_content_file : il faut les deux cases.
-        assert!(files.contains(&"mcp__mcsm__add_content_file"));
-        assert!(
-            !disallowed_tools(&options(true, false, true)).contains(&"mcp__mcsm__add_content_file")
-        );
-        let config = disallowed_tools(&options(false, false, true));
-        assert!(config.contains(&"mcp__mcsm__add_content_file"));
-        assert!(
-            !config.contains(&"mcp__mcsm__set_properties")
-                && !config.contains(&"mcp__mcsm__install_content")
-        );
-        assert!(
-            config.contains(&"mcp__mcsm__send_command")
-                && config.contains(&"mcp__mcsm__write_file")
-        );
+    /// Outils MCSM refusés pour une combinaison de cases (fichiers, console, configuration).
+    fn denied(files: bool, console: bool, config: bool) -> Vec<String> {
+        disallowed_tools(&options(files, console, config))
+    }
+
+    fn has(tools: &[String], tool: &str) -> bool {
+        tools.iter().any(|t| t == tool)
     }
 
     #[test]
-    fn tab_lists_match_mcp_locks() {
-        let prefixed = |tools: &[&str]| -> Vec<String> {
-            let mut v: Vec<String> = tools.iter().map(|t| format!("mcp__mcsm__{t}")).collect();
-            v.sort();
-            v
-        };
-        let sorted = |tools: &[&str]| -> Vec<String> {
-            let mut v: Vec<String> = tools.iter().map(|t| (*t).to_owned()).collect();
-            v.sort();
-            v
-        };
-        assert_eq!(sorted(&DENIED_CONFIG), prefixed(&crate::mcp::CONFIG_TOOLS));
-        assert_eq!(sorted(&DENIED_CONSOLE), prefixed(&crate::mcp::CONSOLE_TOOLS));
+    fn each_checkbox_unlocks_only_its_tools() {
+        let locked = denied(false, false, false);
+        for tool in [
+            "mcp__mcsm__send_command",
+            "mcp__mcsm__kill_server",
+            "mcp__mcsm__write_file",
+            "mcp__mcsm__set_properties",
+            "mcp__mcsm__accept_eula",
+            "mcp__mcsm__add_content_file",
+            "Read",
+            "Bash",
+        ] {
+            assert!(has(&locked, tool), "{tool}");
+        }
+        assert!(!has(&locked, "mcp__mcsm__start_server"));
+
+        let console = denied(false, true, false);
+        assert!(!has(&console, "mcp__mcsm__send_command"));
+        assert!(!has(&console, "mcp__mcsm__restart_server"));
+        assert!(has(&console, "mcp__mcsm__write_file"));
+        assert!(has(&console, "mcp__mcsm__set_properties"));
+
+        let files = denied(true, false, false);
+        assert!(!has(&files, "mcp__mcsm__write_file"));
+        assert!(has(&files, "mcp__mcsm__send_command"));
+        assert!(has(&files, "mcp__mcsm__update_settings"));
+        assert!(has(&files, "Read"));
+
+        let config = denied(false, false, true);
+        assert!(!has(&config, "mcp__mcsm__set_properties"));
+        assert!(!has(&config, "mcp__mcsm__install_content"));
+        assert!(has(&config, "mcp__mcsm__send_command"));
+        assert!(has(&config, "mcp__mcsm__write_file"));
+
+        // add_content_file : il faut « Fichiers » et « Configuration ».
+        assert!(has(&files, "mcp__mcsm__add_content_file"));
+        assert!(has(&config, "mcp__mcsm__add_content_file"));
+        assert!(!has(
+            &denied(true, false, true),
+            "mcp__mcsm__add_content_file"
+        ));
     }
 }

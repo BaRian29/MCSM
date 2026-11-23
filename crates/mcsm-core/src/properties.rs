@@ -203,10 +203,7 @@ impl Properties {
         self.lines.iter().fold(String::new(), |mut out, line| {
             // L'écriture dans une String ne peut pas échouer.
             let _ = match line {
-                Line::Raw(raw)
-                | Line::Entry {
-                    raw: Some(raw), ..
-                } => writeln!(out, "{raw}"),
+                Line::Raw(raw) | Line::Entry { raw: Some(raw), .. } => writeln!(out, "{raw}"),
                 Line::Entry {
                     key,
                     value,

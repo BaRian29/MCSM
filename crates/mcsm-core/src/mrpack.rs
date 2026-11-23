@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -53,10 +53,7 @@ pub struct PackInfo {
 /// [`Error::UnsafePath`] pour les chemins absolus ou contenant `..`.
 pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
     let rel_path = Path::new(rel);
-    let safe = rel_path
-        .components()
-        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-    if safe && !rel.is_empty() {
+    if crate::fsutil::is_contained(rel_path) && !rel.is_empty() {
         Ok(root.join(rel_path))
     } else {
         Err(Error::UnsafePath(rel.to_owned()))
@@ -190,22 +187,13 @@ const MAX_OVERRIDES_FILES: usize = 100_000;
 #[must_use]
 pub fn is_protected_override(rel: &str) -> bool {
     let path = Path::new(rel);
-    let first = path
-        .components()
-        .find(|c| !matches!(c, Component::CurDir))
-        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    first == "libraries"
-        || (path
-            .components()
-            .filter(|c| matches!(c, Component::Normal(_)))
-            .count()
-            == 1
-            && matches!(name.as_str(), "mcsm.toml" | "eula.txt"))
+    let parts: Vec<String> = crate::fsutil::normal_parts(path)
+        .into_iter()
+        .map(|p| p.to_ascii_lowercase())
+        .collect();
+    let name = parts.last().map(String::as_str).unwrap_or_default();
+    parts.first().is_some_and(|first| first == "libraries")
+        || (parts.len() == 1 && matches!(name, "mcsm.toml" | "eula.txt"))
         || crate::files::is_secret(path)
         || name.ends_with(".mcsm-part")
         || name.ends_with(".mcsm-tmp")
@@ -234,17 +222,17 @@ const PACK_FILE_DIRS: [&str; 11] = [
 /// # Errors
 /// Chemin protégé ou hors des dossiers de contenu.
 pub fn check_pack_file(rel: &str) -> Result<()> {
-    let first = Path::new(rel)
-        .components()
-        .find(|c| !matches!(c, Component::CurDir))
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let nested = Path::new(rel)
-        .components()
-        .filter(|c| matches!(c, Component::Normal(_)))
-        .count()
-        > 1;
-    if is_protected_override(rel) || !nested || !PACK_FILE_DIRS.contains(&first.as_str()) {
+    let path = Path::new(rel);
+    // Casse respectée : seuls les vrais dossiers de contenu (`mods/`, pas `Mods/`).
+    let parts = crate::fsutil::normal_parts(path);
+    let in_content_dir = parts
+        .first()
+        .is_some_and(|first| PACK_FILE_DIRS.contains(&first.as_str()));
+    if is_protected_override(rel)
+        || !crate::fsutil::is_contained(path)
+        || parts.len() < 2
+        || !in_content_dir
+    {
         return Err(Error::UnsafePath(format!(
             "{rel} (un modpack ne peut déposer des fichiers que dans {})",
             PACK_FILE_DIRS.join("/, ")
@@ -288,7 +276,8 @@ fn extract_overrides(archive: &mut zip::ZipArchive<std::fs::File>, dir: &Path) -
             // Taille réelle limitée pendant la copie (l'en-tête du zip peut mentir).
             let left = MAX_OVERRIDES_BYTES.saturating_sub(written);
             let mut out = std::fs::File::create(&dest).at(&dest)?;
-            let copied = std::io::copy(&mut entry.take(left.saturating_add(1)), &mut out).at(&dest)?;
+            let copied =
+                std::io::copy(&mut entry.take(left.saturating_add(1)), &mut out).at(&dest)?;
             if copied > left {
                 drop(out);
                 let _ = std::fs::remove_file(&dest);
@@ -360,14 +349,24 @@ mod tests {
         ] {
             assert!(is_protected_override(rel), "{rel}");
         }
-        for rel in ["config/mod.toml", "mods/a.jar", "server.properties", "world/eula.txt"] {
+        for rel in [
+            "config/mod.toml",
+            "mods/a.jar",
+            "server.properties",
+            "world/eula.txt",
+        ] {
             assert!(!is_protected_override(rel), "{rel}");
         }
     }
 
     #[test]
     fn restricts_pack_files() {
-        for ok in ["mods/sodium.jar", "./mods/a.jar", "config/x/y.toml", "plugins/p.jar"] {
+        for ok in [
+            "mods/sodium.jar",
+            "./mods/a.jar",
+            "config/x/y.toml",
+            "plugins/p.jar",
+        ] {
             assert!(check_pack_file(ok).is_ok(), "{ok}");
         }
         for bad in [
@@ -378,6 +377,9 @@ mod tests {
             "mods",
             "world/level.dat",
             "config/auth.enc",
+            "../mods/a.jar",
+            "/mods/a.jar",
+            "Mods/a.jar",
         ] {
             assert!(check_pack_file(bad).is_err(), "{bad}");
         }

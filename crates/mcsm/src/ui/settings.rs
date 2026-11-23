@@ -69,7 +69,9 @@ fn register_row(app: &mut App, ui: &mut egui::Ui) {
     });
     ui.horizontal(|ui| {
         let can = app.claude_binary().is_some() && !app.settings.register.is_loading();
-        if ui.add_enabled(can, theme::primary("Enregistrer dans Claude Code")).clicked()
+        if ui
+            .add_enabled(can, theme::primary("Enregistrer dans Claude Code"))
+            .clicked()
             && let Some(binary) = app.claude_binary()
         {
             let exe = std::env::current_exe().unwrap_or_else(|_| "mcsm".into());
@@ -203,7 +205,7 @@ fn paths_card(app: &App, ui: &mut egui::Ui) {
                     ui.label(label);
                     ui.label(RichText::new(path.display().to_string()).monospace());
                     if path.is_dir() && ui.small_button("Ouvrir").clicked() {
-                        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+                        super::open_folder(path);
                     }
                     ui.end_row();
                 }

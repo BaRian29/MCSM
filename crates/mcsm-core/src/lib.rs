@@ -25,6 +25,7 @@ pub mod paths;
 pub mod properties;
 pub mod registry;
 pub mod remote;
+pub mod sync;
 pub mod topology;
 
 pub use error::{Error, Result};

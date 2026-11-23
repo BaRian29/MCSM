@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -19,6 +19,7 @@ use crate::control::{self, Request};
 use crate::error::{Error, IoContext, Result};
 use crate::http::to_hex;
 use crate::paths::Paths;
+use crate::sync::lock;
 
 /// Hôte distant mémorisé. Aucun code en clair : seulement le jeton Argon2id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,7 +100,7 @@ impl ServerCertVerifier for Pinned {
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         let fp = fingerprint(end_entity);
-        *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(fp.clone());
+        *lock(&self.seen) = Some(fp.clone());
         match &self.expected {
             Some(expected) if expected != &fp => Err(rustls::Error::General(format!(
                 "empreinte de l'hôte inattendue ({fp}) — possible usurpation, ou l'hôte a été réinstallé"
@@ -192,12 +193,7 @@ impl Client {
         };
         let hello: Hello = serde_json::from_str(&client.read()?)
             .map_err(|e| Error::Remote(format!("ce n'est pas un hôte MCSM : {e}")))?;
-        let fp = verifier
-            .seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .unwrap_or_default();
+        let fp = lock(&verifier.seen).clone().unwrap_or_default();
         Ok((client, hello, fp))
     }
 
@@ -329,23 +325,21 @@ impl Link {
     /// Hôte injoignable ou erreur renvoyée.
     pub fn call(&self, req: &Request) -> Result<Value> {
         self.check_rejected()?;
-        let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = lock(&self.shared);
         let result = Self::call_on(&mut guard, &self.profile, req);
         drop(guard);
         self.remember(result)
     }
 
     fn check_rejected(&self) -> Result<()> {
-        self.rejected
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.rejected)
             .clone()
             .map_or(Ok(()), |msg| Err(Error::AuthRejected(msg)))
     }
 
     fn remember(&self, result: Result<Value>) -> Result<Value> {
         if let Err(Error::AuthRejected(msg)) = &result {
-            *self.rejected.lock().unwrap_or_else(PoisonError::into_inner) = Some(msg.clone());
+            *lock(&self.rejected) = Some(msg.clone());
         }
         result
     }
@@ -390,7 +384,12 @@ impl Link {
 
 /// Nom d'hôte reçu, nettoyé (caractères de contrôle retirés, 64 caractères au plus).
 fn clean_host_name(raw: &str) -> String {
-    raw.chars().filter(|c| !c.is_control()).take(64).collect::<String>().trim().to_owned()
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 /// Nom à afficher pour un hôte avant authentification : celui qu'il annonce (anciennes

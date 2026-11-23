@@ -7,12 +7,13 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui;
 use ksni::blocking::TrayMethods as _;
 use mcsm_core::manager::Manager;
+use mcsm_core::sync::lock;
 
 /// Demande venant de l'icône.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,25 +67,17 @@ impl Shell {
 
     /// Fenêtre ouverte (ou fermée avec `None`).
     pub fn set_window(&self, ctx: Option<egui::Context>) {
-        *self.window.lock().unwrap_or_else(PoisonError::into_inner) = ctx;
+        *lock(&self.window) = ctx;
     }
 
     /// Événement en attente, sans bloquer.
     pub fn try_event(&self) -> Option<TrayEvent> {
-        self.events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .try_recv()
-            .ok()
+        lock(&self.events).try_recv().ok()
     }
 
     /// Attend le prochain événement (fenêtre fermée). `Quit` si l'icône a disparu.
     pub fn wait_event(&self) -> TrayEvent {
-        self.events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .recv()
-            .unwrap_or(TrayEvent::Quit)
+        lock(&self.events).recv().unwrap_or(TrayEvent::Quit)
     }
 
     /// Marque la sortie définitive.
@@ -129,12 +122,7 @@ pub struct McsmTray {
 impl McsmTray {
     fn send(&self, event: TrayEvent) {
         let _ = self.tx.send(event);
-        if let Some(ctx) = self
-            .window
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-        {
+        if let Some(ctx) = lock(&self.window).as_ref() {
             ctx.request_repaint();
         }
     }

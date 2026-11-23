@@ -128,22 +128,14 @@ impl Manager {
 ///
 /// # Errors
 /// Fichier de lancement hors du dossier du serveur.
-fn sanitize_imported(
-    mut config: ServerConfig,
-    javas: &[PathBuf],
-) -> Result<ServerConfig> {
+fn sanitize_imported(mut config: ServerConfig, javas: &[PathBuf]) -> Result<ServerConfig> {
     use crate::model::Launch;
-    use std::path::Component;
-    let inside = |p: &Path| {
-        p.components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-    };
     let files: Vec<&Path> = match &config.launch {
         Launch::Jar { jar } => vec![jar],
         Launch::ArgsFile { args_file } => vec![args_file],
         Launch::Hytale { jar, assets, .. } => vec![jar, assets],
     };
-    if let Some(bad) = files.into_iter().find(|p| !inside(p)) {
+    if let Some(bad) = files.into_iter().find(|p| !crate::fsutil::is_contained(p)) {
         return Err(Error::Invalid(format!(
             "mcsm.toml : « {} » doit être un chemin relatif dans le dossier du serveur",
             bad.display()
@@ -177,7 +169,9 @@ min_mb = 1024
 max_mb = 2048
 "#;
         let config: ServerConfig = toml::from_str(text).expect("config");
-        let detected = vec![std::path::PathBuf::from("/usr/lib/jvm/java-21-openjdk/bin/java")];
+        let detected = vec![std::path::PathBuf::from(
+            "/usr/lib/jvm/java-21-openjdk/bin/java",
+        )];
         let clean = sanitize_imported(config.clone(), &detected).expect("sûre");
         assert_eq!(clean.java_path, None);
         assert_eq!(clean.jvm_args, ["-Xmx2G", "-XX:+UseG1GC"]);

@@ -1,6 +1,5 @@
 //! Tâches de fond visibles dans l'interface.
 
-use std::sync::Weak;
 use std::sync::atomic::Ordering;
 
 use super::{JobInfo, JobStatus, Manager, lock};
@@ -35,27 +34,6 @@ impl Manager {
             },
         });
         self.notify();
-        id
-    }
-
-    /// Exécute `f` dans un thread en publiant sa progression comme tâche.
-    pub fn spawn_job<F>(&self, title: impl Into<String>, f: F) -> u64
-    where
-        F: FnOnce(&Self, &dyn Fn(&str)) -> Result<String> + Send + 'static,
-    {
-        let id = self.new_job(title.into());
-        let me = Weak::clone(&self.me);
-        std::thread::spawn(move || {
-            let Some(manager) = me.upgrade() else { return };
-            let step = |s: &str| manager.set_job(id, JobStatus::Running { step: s.to_owned() });
-            let status = match f(&manager, &step) {
-                Ok(message) => JobStatus::Done { message },
-                Err(e) => JobStatus::Failed {
-                    error: e.to_string(),
-                },
-            };
-            manager.set_job(id, status);
-        });
         id
     }
 
