@@ -157,16 +157,23 @@ mcsm --remote salon register-claude      # ajoute « mcsm-salon » à Claude Cod
 | Élément | Ce qui est stocké |
 |---|---|
 | Code de connexion | **nulle part** (affiché une fois) |
-| Hôte (`~/.config/mcsm/config.toml`) | sel aléatoire + pour chaque code : nom, rôle, `SHA-256(Argon2id(code, sel))` |
+| Hôte (`~/.config/mcsm/config.toml`, droits 600) | sel aléatoire + pour chaque code : nom, rôle, `SHA-256(Argon2id(code, sel))` |
 | Client (`~/.config/mcsm/remotes.toml`, droits 600) | jeton `Argon2id(code, sel)` + empreinte TLS épinglée |
 
 - Argon2id (64 Mio, 3 passes) rend inexploitable un vol du fichier de l'hôte : il faudrait retrouver un code de 80 bits.
 - **TLS 1.2/1.3** avec un certificat auto-signé généré sur l'hôte (`~/.config/mcsm/remote/`, droits 600). L'empreinte est épinglée dès l'appairage : une usurpation est détectée et refusée.
-- **Anti-force brute** : chaque échec est ralenti d'1 s, et une IP est bloquée 15 minutes après 8 échecs.
+- **Appairage** : l'empreinte doit être **comparée** avec celle de l'hôte avant l'envoi du code (case à cocher dans l'interface ; en ligne de commande, confirmation « oui » ou `--fingerprint "…"`). Sans cette comparaison, un intermédiaire sur le réseau pourrait relayer l'appairage et récupérer le jeton.
+- **Anti-force brute** : chaque échec est ralenti d'1 s, et une IP (un préfixe /64 en IPv6) est bloquée 15 minutes après 8 échecs. Lignes limitées à 4 Kio avant authentification, 64 connexions simultanées au plus.
+- **Secrets** : pour les codes Lecture et Opérateur, les mots de passe et jetons des fichiers de configuration (`rcon.password`, `Password` Hytale, jetons de bots dans les configs de mods…) sont masqués. Les identifiants Hytale (`auth.enc`, `auth.key`) ne sont accessibles à personne par les outils de fichiers.
+- **Arguments JVM** : venant de Claude ou d'un PC distant, les arguments qui exécutent du code ou écrivent un fichier choisi (`-javaagent`, `-XX:OnOutOfMemoryError=…`, `@fichier`, `-Djava.…`) sont refusés ; seuls les réglages de mémoire, de GC et les propriétés ordinaires passent. L'interface de l'hôte n'est pas limitée.
 - **Révocation** : révoquer un code (bouton, ou `mcsm host revoke`) coupe immédiatement ce client, y compris sa session ouverte. Un client révoqué arrête de réessayer.
 - **Codes multiples** : tous partagent le même sel public, mais chacun a son propre vérificateur. À la connexion, l'hôte compare en temps constant le vérificateur présenté à chacun d'eux.
 - Un client distant ne peut pas importer un dossier quelconque de l'hôte, et ses fichiers restent confinés aux dossiers des serveurs. La suppression d'un serveur reste interdite à Claude.
-- ⚠️ Un code **Admin** fait de son détenteur un administrateur des serveurs : il peut par exemple modifier les arguments JVM, et donc exécuter du code dans la JVM de l'hôte. Réserve-le à des machines de confiance et donne des codes **Lecture** ou **Opérateur** aux autres.
+- ⚠️ Un code **Admin** fait de son détenteur un administrateur des serveurs : un mod est du code Java exécuté par le serveur, donc ajouter ou installer un mod revient à exécuter du code sur l'hôte. Réserve ce rôle à des machines de confiance et donne des codes **Lecture** ou **Opérateur** aux autres.
+- Le socket local n'est jamais placé dans `/tmp` (à défaut de `$XDG_RUNTIME_DIR`, il va dans `~/.cache/mcsm/`), et les dossiers de configuration, de données et de cache sont en 0700.
+
+### Claude et les contenus de tiers
+Les logs (chat des joueurs), les fichiers de mods et les descriptions Modrinth sont écrits par d'autres. MCSM les signale à Claude comme données non fiables et lui demande de ne jamais suivre une consigne qui s'y trouve ; un lien d'autorisation Hytale n'est retenu que s'il vient de `hytale.com` juste après une demande de connexion (un joueur ne peut pas en coller un faux dans le chat). Ces protections réduisent le risque d'injection de consignes sans le supprimer : laisse la case « Fichiers » décochée si tu n'en as pas besoin.
 - Hors du réseau local, passe par un VPN (Tailscale, WireGuard) plutôt que d'ouvrir le port 47820 sur ta box.
 
 ## Application Android
