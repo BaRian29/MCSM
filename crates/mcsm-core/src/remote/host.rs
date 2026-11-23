@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use rustls::{ServerConnection, StreamOwned};
@@ -47,6 +47,15 @@ fn record_failure(ip: IpAddr) {
         .or_insert_with(|| (0, Instant::now()));
     entry.0 = entry.0.saturating_add(1);
     drop(map);
+}
+
+/// Nom de la machine, communiqué seulement après authentification.
+fn hostname() -> String {
+    std::fs::read_to_string("/etc/hostname")
+        .map(|h| h.trim().to_owned())
+        .ok()
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "mcsm".to_owned())
 }
 
 /// Réglages relus sur disque : un code régénéré par une autre instance (`mcsm host code`)
@@ -165,6 +174,30 @@ impl Drop for SessionSlot {
     }
 }
 
+/// Temps total accordé avant l'authentification (poignée de main TLS + ligne d'auth).
+///
+/// Le délai de lecture s'applique à chaque appel : un client qui envoie un octet toutes les
+/// 19 s garderait sinon sa place indéfiniment (« slowloris »).
+const AUTH_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Garde d'authentification : coupe le socket si la session n'est pas authentifiée avant
+/// `deadline`. Lâcher la valeur renvoyée (authentification réussie ou fin de session) arrête
+/// aussitôt la garde, qui ne retient donc pas la connexion au-delà de la session.
+/// `None` si la garde ne peut pas être posée (la connexion est alors refusée).
+fn auth_deadline(tcp: &TcpStream, deadline: Duration) -> Option<mpsc::Sender<()>> {
+    let watch = tcp.try_clone().ok()?;
+    let (disarm, armed) = mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .name("mcsm-auth-deadline".into())
+        .spawn(move || {
+            if matches!(armed.recv_timeout(deadline), Err(mpsc::RecvTimeoutError::Timeout)) {
+                let _ = watch.shutdown(Shutdown::Both);
+            }
+        })
+        .ok()?;
+    Some(disarm)
+}
+
 /// Lit une ligne complète d'au plus `limit` octets ; `None` si la connexion se ferme ou si
 /// la ligne est trop longue (la session est alors abandonnée).
 fn read_line(stream: &mut BufReader<TlsServer>, limit: u64) -> Option<String> {
@@ -185,6 +218,11 @@ fn session(
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(20)));
     // Un client qui ne lit jamais ses réponses ne doit pas bloquer un fil indéfiniment.
     let _ = tcp.set_write_timeout(Some(Duration::from_secs(60)));
+    // Coupe la connexion si elle n'est pas authentifiée à temps, quel que soit le rythme
+    // auquel le client envoie ses octets (poignée de main TLS comprise).
+    let Some(deadline) = auth_deadline(&tcp, AUTH_DEADLINE) else {
+        return;
+    };
     let Ok(conn) = ServerConnection::new(config) else {
         return;
     };
@@ -193,8 +231,9 @@ fn session(
     let settings = current_settings(&m);
     drop(m);
     // Avant authentification, rien qui identifie la machine ou la version de MCSM : le
-    // sel suffit au client (les champs restent présents pour les anciens clients).
-    let hello = json!({"mcsm": "", "salt": settings.salt, "host": ""});
+    // sel suffit au client. Les champs restent présents et non vides pour les clients
+    // existants (dont l'appli Android), qui les exigent.
+    let hello = json!({"mcsm": "", "salt": settings.salt, "host": "mcsm"});
     if send_line(&mut stream, &hello).is_err() {
         return;
     }
@@ -224,9 +263,18 @@ fn session(
         return;
     }
     let Some(grant) = grant else { return };
-    if send_line(&mut stream, &json!({"ok": true, "data": grant})).is_err() {
+    // Version et nom de machine : seulement pour un client authentifié (champs ignorés par
+    // les anciens clients).
+    let welcome = json!({
+        "ok": true,
+        "data": grant,
+        "mcsm": env!("CARGO_PKG_VERSION"),
+        "host": hostname(),
+    });
+    if send_line(&mut stream, &welcome).is_err() {
         return;
     }
+    drop(deadline);
     // Session authentifiée : délai d'inactivité plus long.
     let _ = stream
         .get_ref()
@@ -377,5 +425,35 @@ mod tests {
         assert_eq!(failure_key(a), failure_key(b));
         let v4: IpAddr = "192.168.1.5".parse().expect("ip");
         assert_eq!(failure_key(v4), v4);
+    }
+
+    #[test]
+    fn auth_deadline_cuts_slow_clients() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("écoute");
+        let addr = listener.local_addr().expect("adresse");
+        // Client lent : n'envoie rien. La garde coupe au bout du délai.
+        let mut slow = TcpStream::connect(addr).expect("connexion");
+        let (server_side, _) = listener.accept().expect("accept");
+        let guard = auth_deadline(&server_side, Duration::from_millis(200));
+        assert!(guard.is_some());
+        slow.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("délai");
+        let start = Instant::now();
+        let mut buf = [0_u8; 1];
+        let closed = matches!(slow.read(&mut buf), Ok(0) | Err(_));
+        assert!(closed && start.elapsed() < Duration::from_secs(3));
+        drop(guard);
+
+        // Client authentifié à temps : la garde levée ne coupe rien.
+        let mut quick = TcpStream::connect(addr).expect("connexion");
+        let (server_side, _) = listener.accept().expect("accept");
+        drop(auth_deadline(&server_side, Duration::from_millis(200)));
+        std::thread::sleep(Duration::from_millis(400));
+        (&server_side).write_all(b"ok\n").expect("écriture");
+        quick.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("délai");
+        let mut got = [0_u8; 3];
+        quick.read_exact(&mut got).expect("toujours connecté");
+        assert_eq!(&got, b"ok\n");
     }
 }

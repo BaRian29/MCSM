@@ -229,14 +229,21 @@ impl Client {
             .map_err(|e| Error::Remote(format!("envoi impossible : {e}")))
     }
 
-    fn authenticate(&mut self, token_hex: &str) -> Result<Grant> {
+    /// Authentifie la connexion ; renvoie le rôle accordé et le nom de l'hôte, que les hôtes
+    /// récents ne communiquent qu'à ce moment-là.
+    fn authenticate(&mut self, token_hex: &str) -> Result<(Grant, Option<String>)> {
         self.write(&Auth {
             token: token_hex.to_owned(),
         })?;
-        let data =
-            control::parse_wire(&self.read()?).map_err(|e| Error::AuthRejected(e.to_string()))?;
-        serde_json::from_value(data)
-            .map_err(|e| Error::Remote(format!("réponse d'authentification : {e}")))
+        let raw = self.read()?;
+        let host = serde_json::from_str::<serde_json::Value>(&raw)
+            .ok()
+            .and_then(|v| v.get("host")?.as_str().map(clean_host_name))
+            .filter(|h| !h.is_empty());
+        let data = control::parse_wire(&raw).map_err(|e| Error::AuthRejected(e.to_string()))?;
+        let grant = serde_json::from_value(data)
+            .map_err(|e| Error::Remote(format!("réponse d'authentification : {e}")))?;
+        Ok((grant, host))
     }
 
     /// Contacte un hôte sans s'authentifier : renvoie (nom de l'hôte, empreinte TLS)
@@ -258,14 +265,14 @@ impl Client {
     pub fn pair(name: &str, address: &str, code: &str, expected: Option<&str>) -> Result<Profile> {
         let (mut client, hello, fp) = Self::open(address, expected, Some(Duration::from_secs(20)))?;
         let token = to_hex(&derive_token(code, &from_hex(&hello.salt)?)?);
-        let grant = client.authenticate(&token).map_err(|e| match e {
+        let (grant, host) = client.authenticate(&token).map_err(|e| match e {
             Error::AuthRejected(msg) => Error::Invalid(msg),
             other => other,
         })?;
         let name = name.trim();
         Ok(Profile {
             name: if name.is_empty() {
-                host_label(&hello, address)
+                host.unwrap_or_else(|| host_label(&hello, address))
             } else {
                 name.to_owned()
             },
@@ -282,7 +289,7 @@ impl Client {
     /// Hôte injoignable, empreinte différente, code révoqué.
     pub fn connect(profile: &Profile, timeout: Option<Duration>) -> Result<Self> {
         let (mut client, _, _) = Self::open(&profile.address, Some(&profile.fingerprint), timeout)?;
-        let _grant = client.authenticate(&profile.token)?;
+        let _ = client.authenticate(&profile.token)?;
         Ok(client)
     }
 
@@ -381,10 +388,15 @@ impl Link {
     }
 }
 
-/// Nom à afficher pour un hôte : celui qu'il annonce (anciennes versions), sinon son adresse
-/// (les hôtes récents ne révèlent plus leur nom avant l'authentification).
+/// Nom d'hôte reçu, nettoyé (caractères de contrôle retirés, 64 caractères au plus).
+fn clean_host_name(raw: &str) -> String {
+    raw.chars().filter(|c| !c.is_control()).take(64).collect::<String>().trim().to_owned()
+}
+
+/// Nom à afficher pour un hôte avant authentification : celui qu'il annonce (anciennes
+/// versions), sinon son adresse (les hôtes récents annoncent seulement « mcsm »).
 fn host_label(hello: &Hello, address: &str) -> String {
-    if hello.host.is_empty() {
+    if hello.host.is_empty() || hello.host == "mcsm" {
         address
             .rsplit_once(':')
             .filter(|(_, port)| port.parse::<u16>().is_ok())
@@ -392,6 +404,6 @@ fn host_label(hello: &Hello, address: &str) -> String {
             .trim_matches(['[', ']'])
             .to_owned()
     } else {
-        hello.host.clone()
+        clean_host_name(&hello.host)
     }
 }
