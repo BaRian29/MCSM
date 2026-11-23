@@ -283,31 +283,28 @@ pub fn add_files_button(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
     else {
         return;
     };
-    let results: Vec<mcsm_core::Result<()>> = paths
-        .iter()
-        .map(|path| {
-            let file = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let bytes = std::fs::read(path).map_err(|source| mcsm_core::Error::Io {
-                path: path.clone(),
-                source,
-            })?;
-            app.target
-                .call(Request::AddContentFile {
+    // Lecture locale immédiate ; l'envoi (éventuellement distant) part en tâche de fond,
+    // visible dans la barre des tâches avec son éventuelle erreur.
+    let mut sent = 0_usize;
+    for path in &paths {
+        let file = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                app.target.spawn(Request::AddContentFile {
                     server: s.id.0.clone(),
                     file,
                     data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
-                })
-                .map(drop)
-        })
-        .collect();
-    let count = results.iter().filter(|r| r.is_ok()).count();
-    let first_error = results.into_iter().find_map(std::result::Result::err);
-    app.server_view_invalidate();
-    app.report(
-        &format!("{count} fichier(s) ajouté(s)"),
-        first_error.map_or(Ok(()), Err),
-    );
+                });
+                sent = sent.saturating_add(1);
+            }
+            Err(e) => app.toast_error(format!("{file} : {e}")),
+        }
+    }
+    if sent > 0 {
+        app.server_view_invalidate();
+        app.toast(format!("{sent} fichier(s) en cours d'ajout"));
+    }
 }

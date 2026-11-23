@@ -520,10 +520,14 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             data_b64,
         } => {
             use base64::Engine as _;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(data_b64.as_bytes())
-                .map_err(|e| Error::Invalid(format!("fichier mal encodé : {e}")))?;
-            let added = m.add_content_file(&server, &file, &bytes)?;
+            let added = m.tracked(format!("Ajout de {file} sur {server}"), |step| {
+                step("Décodage");
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data_b64.as_bytes())
+                    .map_err(|e| Error::Invalid(format!("fichier mal encodé : {e}")))?;
+                step("Écriture");
+                m.add_content_file(&server, &file, &bytes)
+            })?;
             Ok(json!({"added": added}))
         }
         Request::HytaleLogin { server } => {
