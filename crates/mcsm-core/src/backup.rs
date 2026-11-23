@@ -31,7 +31,9 @@ const SKIP: [&str; 13] = [
 fn skipped(rel: &Path) -> bool {
     let first = rel.components().next();
     first.is_some_and(|c| SKIP.iter().any(|s| c.as_os_str() == *s))
-        || rel.extension().is_some_and(|x| x == "mcsm-part")
+        || rel
+            .extension()
+            .is_some_and(|x| x == "mcsm-part" || x == "mcsm-tmp")
 }
 
 /// Les archives (`.jar`, `.zip`) sont déjà compressées : les recompresser coûte du temps

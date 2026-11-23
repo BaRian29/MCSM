@@ -81,9 +81,7 @@ impl Manager {
     pub fn add_content_file(&self, key: &str, file: &str, bytes: &[u8]) -> Result<String> {
         let (_, _, dir) = self.content_dir(key)?;
         let (dest, disabled) = Self::content_file(&dir, file)?;
-        let part = dest.with_extension("mcsm-part");
-        std::fs::write(&part, bytes).at(&part)?;
-        std::fs::rename(&part, &dest).at(&dest)?;
+        crate::fsutil::write_atomic(&dest, bytes, 0o644)?;
         if disabled.exists() {
             std::fs::remove_file(&disabled).at(&disabled)?;
         }

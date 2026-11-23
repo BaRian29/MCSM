@@ -8,6 +8,7 @@ pub mod backup;
 pub mod control;
 pub mod error;
 pub mod files;
+pub mod fsutil;
 pub mod http;
 pub mod hytale;
 pub mod install;

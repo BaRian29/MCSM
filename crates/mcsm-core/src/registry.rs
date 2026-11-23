@@ -50,23 +50,8 @@ impl GlobalConfig {
     /// Erreur d'écriture.
     pub fn save(&self, paths: &Paths) -> Result<()> {
         let file = paths.config_file();
-        // Écriture atomique et privée (0600) : le fichier contient les vérificateurs des codes.
-        let tmp = file.with_extension("toml.tmp");
-        {
-            use std::io::Write as _;
-            use std::os::unix::fs::OpenOptionsExt as _;
-            let mut out = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&tmp)
-                .at(&tmp)?;
-            out.write_all(toml::to_string_pretty(self)?.as_bytes())
-                .and_then(|()| out.sync_all())
-                .at(&tmp)?;
-        }
-        std::fs::rename(&tmp, &file).at(&file)
+        // Privé (0600) : le fichier contient les vérificateurs des codes d'accès.
+        crate::fsutil::write_atomic(&file, toml::to_string_pretty(self)?.as_bytes(), 0o600)
     }
 }
 
@@ -86,7 +71,7 @@ pub fn load_config(dir: &Path) -> Result<ServerConfig> {
 /// Erreur d'écriture.
 pub fn save_config(dir: &Path, config: &ServerConfig) -> Result<()> {
     let file = dir.join(CONFIG_FILE);
-    std::fs::write(&file, toml::to_string_pretty(config)?).at(&file)
+    crate::fsutil::write_atomic(&file, toml::to_string_pretty(config)?.as_bytes(), 0o644)
 }
 
 /// Un serveur enregistré.

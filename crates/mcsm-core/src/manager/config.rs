@@ -56,7 +56,7 @@ impl Manager {
             let file = entry.dir.join(hytale::CONFIG);
             let text = std::fs::read_to_string(&file).unwrap_or_default();
             let out = hytale::apply_json_properties(&text, changes)?;
-            std::fs::write(&file, out).at(&file)?;
+            crate::fsutil::write_atomic(&file, out.as_bytes(), 0o644)?;
             self.notify();
             return Ok(());
         }
@@ -65,7 +65,7 @@ impl Manager {
         for (k, v) in changes {
             props.set(k, v);
         }
-        std::fs::write(&file, props.render()).at(&file)?;
+        crate::fsutil::write_atomic(&file, props.render().as_bytes(), 0o644)?;
         self.notify();
         Ok(())
     }

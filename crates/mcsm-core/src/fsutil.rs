@@ -1,0 +1,54 @@
+//! Écritures de fichiers sûres.
+
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::Path;
+
+use crate::error::{IoContext, Result};
+
+/// Écrit `bytes` dans `path` de façon atomique.
+///
+/// Fichier temporaire voisin, `fsync`, puis renommage : une coupure en cours d'écriture
+/// laisse l'ancienne version intacte. `mode` fixe les droits du nouveau fichier (ex. `0o600` pour un fichier privé).
+///
+/// # Errors
+/// Erreur d'écriture ou de renommage.
+pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".mcsm-tmp");
+    let tmp = path.with_file_name(name);
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(mode)
+        .open(&tmp)
+        .at(&tmp)?;
+    let written = out.write_all(bytes).and_then(|()| out.sync_all());
+    drop(out);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).at(&tmp);
+    }
+    std::fs::rename(&tmp, path).at(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn writes_atomically_with_mode() {
+        let dir = std::env::temp_dir().join(format!("mcsm-fsutil-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dossier");
+        let file = dir.join("a.toml");
+        write_atomic(&file, b"un", 0o600).expect("écriture");
+        write_atomic(&file, b"deux", 0o600).expect("réécriture");
+        assert_eq!(std::fs::read_to_string(&file).expect("lecture"), "deux");
+        let mode = std::fs::metadata(&file).expect("méta").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(!dir.join("a.toml.mcsm-tmp").exists());
+        std::fs::remove_dir_all(&dir).expect("nettoyage");
+    }
+}

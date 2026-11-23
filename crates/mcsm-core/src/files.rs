@@ -5,7 +5,6 @@
 //! - chaque version écrasée ou supprimée est copiée dans l'historique des sauvegardes ;
 //! - `mcsm.toml` (→ `update_settings`) et `libraries/` (arguments JVM de Forge) sont protégés.
 
-use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -223,12 +222,7 @@ pub fn write(root: &Path, history: &Path, rel: &str, content: &str) -> Result<Wr
     if let Some(parent) = full.parent() {
         std::fs::create_dir_all(parent).at(parent)?;
     }
-    let tmp = full.with_extension("mcsm-tmp");
-    let mut file = std::fs::File::create(&tmp).at(&tmp)?;
-    file.write_all(content.as_bytes()).at(&tmp)?;
-    file.sync_all().at(&tmp)?;
-    drop(file);
-    std::fs::rename(&tmp, &full).at(&full)?;
+    crate::fsutil::write_atomic(&full, content.as_bytes(), 0o644)?;
     Ok(Written {
         path: display(&rel_path),
         bytes: content.len(),
