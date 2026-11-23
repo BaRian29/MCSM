@@ -129,7 +129,6 @@ Chaque code `XXXX-XXXX-XXXX-XXXX` (80 bits) n'est **affiché qu'une seule fois**
 
 - Le rôle est vérifié **par l'hôte à chaque requête**. Le changer dans la liste des codes s'applique immédiatement, même aux sessions ouvertes.
 - Le Claude du client ne voit que les outils permis par son rôle : 17 en Lecture, 23 en Opérateur, 40 en Admin (les mesures sont consultables dès le rôle Lecture ; choisir les cœurs, ajouter des mods et les outils Hytale restent réservés à Admin).
-- Le Claude du client ne voit que les outils permis par son rôle : 17 en Lecture, 23 en Opérateur, 40 en Admin.
 - Révoquer un code ne coupe que ce PC-là. « Tout révoquer » coupe tout le monde.
 - Un ancien code unique (versions précédentes) apparaît comme « Code initial » avec le rôle Admin.
 
