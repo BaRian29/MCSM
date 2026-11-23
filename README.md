@@ -87,7 +87,7 @@ Claude dispose des mêmes informations : `get_metrics` (avec le diagnostic), `cp
 
 ### 1. L'onglet « Claude » dans l'application
 Il lance `claude -p … --output-format stream-json` et lui passe une configuration MCP qui pointe vers `mcsm mcp`. Claude agit donc directement sur tes serveurs : créer, démarrer, lire les logs, installer des mods, modifier les propriétés… Les appels d'outils s'affichent dans la conversation, et la session reprend avec `--resume`.
-Dans les paramètres, tu peux choisir le modèle. La case « Fichiers » autorise Claude à **modifier** les fichiers des serveurs, sur ce PC comme sur un hôte distant. Sans elle, Claude peut seulement les lire. La case « Console » (décochée par défaut) l'autorise à envoyer des commandes console (`say`, `op`…) : sans elle, Claude te donne la commande à taper, pour qu'une consigne glissée dans le chat ne puisse pas lui faire répéter le contenu d'un fichier à tous les joueurs.
+Dans les paramètres, tu peux choisir le modèle. La case « Fichiers » autorise Claude à **modifier** les fichiers des serveurs, sur ce PC comme sur un hôte distant. Sans elle, Claude peut seulement les lire. La case « Console » (décochée par défaut) l'autorise à envoyer des commandes console (`say`, `op`…) : sans elle, Claude te donne la commande à taper, pour qu'une consigne glissée dans le chat ne puisse pas lui faire répéter le contenu d'un fichier à tous les joueurs. La case « Configuration » (décochée par défaut) l'autorise à changer la configuration : propriétés, réglages (mémoire, Java, arguments JVM), mods, EULA, cœurs, création de serveur, Hytale (port, mise à jour, authentification). Sans elle, une consigne glissée dans le chat ne peut pas lui faire passer `online-mode=false` ni afficher un secret dans le MOTD. Dans l'onglet, Claude voit en outre les secrets masqués (`••••••`) dans les fichiers, propriétés et journaux, et MCSM refuse toute écriture qui recopierait ce masque.
 
 ### Fichiers et paramètres des serveurs
 Claude (local ou depuis un PC client) gère :
@@ -99,6 +99,7 @@ Garde-fous :
 - seuls les fichiers texte de 1 Mio maximum sont acceptés, et l'écriture est atomique ;
 - **chaque version écrasée ou supprimée est copiée** dans `~/.local/share/mcsm/backups/<id>/history/` ;
 - `mcsm.toml` (passer par `update_settings`) et `libraries/` (arguments JVM de Forge) sont protégés ;
+- `server.properties` est lu et écrit comme le fait Java : une valeur modifiée est échappée (un `\` final ne peut plus avaler la ligne suivante), les clés contenant une espace, `=`, `:`, `#`, `!` ou `\` sont refusées, et les lignes non modifiées sont réécrites à l'identique ;
 - sur l'hôte, une case « Autoriser la lecture et la modification des fichiers à distance » (activée par défaut) coupe cet accès pour tous les PC clients ;
 - à distance, `java_path` doit être une JVM détectée sur l'hôte, pour qu'un client ne puisse pas lancer un programme arbitraire.
 

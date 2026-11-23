@@ -34,9 +34,16 @@ fn cli() -> Command {
                 .about("Héberge les serveurs sans interface (ex. service systemd utilisateur)"),
         )
         .subcommand(
-            Command::new("mcp").about(
-                "Serveur MCP stdio pour Claude Code (`--remote` pour viser un hôte distant)",
-            ),
+            Command::new("mcp")
+                .about(
+                    "Serveur MCP stdio pour Claude Code (`--remote` pour viser un hôte distant)",
+                )
+                .arg(
+                    Arg::new("redact")
+                        .long("redact")
+                        .action(clap::ArgAction::SetTrue)
+                        .help("Masque les secrets dans les réponses (onglet Claude de l'interface)"),
+                ),
         )
         .subcommand(
             Command::new("register-claude")
@@ -198,7 +205,7 @@ fn main() -> anyhow::Result<()> {
     match matches.subcommand() {
         None | Some(("gui", _)) => ui::run(paths),
         Some(("headless", _)) => headless(paths),
-        Some(("mcp", _)) => mcp::run(remote_name.as_deref()),
+        Some(("mcp", m)) => mcp::run(remote_name.as_deref(), m.get_flag("redact")),
         Some(("register-claude", _)) => {
             let binary = claude::find_binary()
                 .ok_or_else(|| anyhow::anyhow!("`claude` introuvable dans le PATH"))?;

@@ -8,6 +8,7 @@ use std::io::{BufRead, Write};
 use std::sync::Arc;
 
 use mcsm_core::control::{self, Client, Request};
+use mcsm_core::remote::redact::{self, MASK};
 use mcsm_core::remote::{Link, Profiles};
 use mcsm_core::{Error, Manager, Paths};
 use serde_json::{Value, json};
@@ -378,6 +379,8 @@ fn to_request(name: &str, arguments: Option<Value>) -> Result<Request, String> {
 struct Router {
     paths: Paths,
     local: Option<Arc<Manager>>,
+    /// Secrets masqués dans les réponses (`--redact`, onglet Claude de l'interface).
+    redact: bool,
     /// Hôte distant ciblé (`mcsm mcp --remote <nom>`).
     remote: Option<Link>,
 }
@@ -397,6 +400,24 @@ impl Router {
                 role.is_none_or(|r| r.allows_op(name))
             })
             .collect()
+    }
+
+    /// Exécute une requête ; avec `--redact`, masque les secrets de la réponse et refuse
+    /// d'écrire le masque (Claude ne voit que lui : il remplacerait le vrai secret).
+    fn call(&mut self, req: &Request) -> Result<Value, String> {
+        if self.redact && writes_mask(req) {
+            return Err(format!(
+                "refusé : le contenu contient le masque « {MASK} » d'un secret ; modifie seulement les \
+                 lignes voulues (edit_file) sans recopier les valeurs masquées"
+            ));
+        }
+        let value = self.run(req).map_err(|e| e.to_string())?;
+        if !self.redact {
+            return Ok(value);
+        }
+        let mut wrapped = json!({"ok": true, "data": value});
+        redact::for_limited_role(req, &mut wrapped);
+        Ok(wrapped.get_mut("data").map(Value::take).unwrap_or_default())
     }
 
     fn run(&mut self, req: &Request) -> Result<Value, Error> {
@@ -481,7 +502,7 @@ fn dispatch(router: &mut Router, msg: &Value) -> Option<Value> {
                 Err(format!("outil inconnu : {name}"))
             }
             .and_then(|()| to_request(name, params.get("arguments").cloned()))
-            .and_then(|req| router.run(&req).map_err(|e| e.to_string()));
+            .and_then(|req| router.call(&req));
             match outcome {
                 Ok(value) => {
                     let text = serde_json::to_string_pretty(&value).unwrap_or_default();
@@ -504,11 +525,21 @@ fn dispatch(router: &mut Router, msg: &Value) -> Option<Value> {
     Some(reply(&id, &result))
 }
 
+/// La requête écrirait-elle le masque d'un secret (recopié d'une réponse masquée) ?
+fn writes_mask(req: &Request) -> bool {
+    match req {
+        Request::WriteFile { content, .. } => content.contains(MASK),
+        Request::EditFile { new_text, .. } => new_text.contains(MASK),
+        Request::SetProperties { properties, .. } => properties.values().any(|v| v.contains(MASK)),
+        _ => false,
+    }
+}
+
 /// Boucle principale du serveur MCP sur stdin/stdout.
 ///
 /// # Errors
 /// Chemins introuvables ou stdout fermé.
-pub fn run(remote: Option<&str>) -> anyhow::Result<()> {
+pub fn run(remote: Option<&str>, redact: bool) -> anyhow::Result<()> {
     let paths = Paths::discover()?;
     let remote = match remote {
         Some(name) => {
@@ -523,6 +554,7 @@ pub fn run(remote: Option<&str>) -> anyhow::Result<()> {
     let mut router = Router {
         paths,
         local: None,
+        redact,
         remote,
     };
     let stdin = std::io::stdin();

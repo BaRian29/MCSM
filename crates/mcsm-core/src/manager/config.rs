@@ -63,6 +63,15 @@ impl Manager {
             self.notify();
             return Ok(());
         }
+        // `server.properties` : clés sans caractère spécial pour Java, valeurs sans contrôle
+        // (la valeur est en plus échappée à l'écriture : un `\` final reste dans la valeur).
+        if let Some((bad, _)) = changes.iter().find(|(k, v)| {
+            !crate::properties::is_valid_key(k) || v.chars().any(|c| c.is_control() && c != '\t')
+        }) {
+            return Err(Error::Invalid(format!(
+                "propriété invalide : {bad:?} (clé sans espace ni = : # ! \\, valeur sur une seule ligne)"
+            )));
+        }
         let file = entry.dir.join("server.properties");
         let mut props = Properties::parse(&std::fs::read_to_string(&file).unwrap_or_default());
         for (k, v) in changes {

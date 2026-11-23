@@ -106,6 +106,16 @@ fn claude_card(app: &mut App, ui: &mut egui::Ui) {
                  à tous les joueurs : coche seulement si tu en as besoin.",
             );
             ui.end_row();
+            ui.label("Configuration");
+            ui.checkbox(
+                &mut global.claude_config_access,
+                "Autoriser Claude à changer la configuration (propriétés, réglages, mods, EULA, cœurs, création…)",
+            )
+            .on_hover_text(
+                "Une consigne cachée dans le chat pourrait par exemple faire passer online-mode=false \
+                 (n'importe qui se connecte alors sous le pseudo d'un op) : coche seulement si tu en as besoin.",
+            );
+            ui.end_row();
         });
         if global != before {
             let r = app.manager.update_global(|g| *g = global);

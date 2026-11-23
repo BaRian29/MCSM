@@ -30,6 +30,11 @@ pub struct GlobalConfig {
     /// fichier lu avec `say`).
     #[serde(default)]
     pub claude_console_access: bool,
+    /// Autoriser Claude à changer la configuration depuis l'onglet Claude (propriétés,
+    /// réglages, mods, EULA, cœurs, création…) — désactivé par défaut : une consigne glissée
+    /// dans le chat pourrait faire passer `online-mode=false`.
+    #[serde(default)]
+    pub claude_config_access: bool,
     /// Accès distant (côté hôte).
     #[serde(default)]
     pub remote: crate::remote::HostSettings,

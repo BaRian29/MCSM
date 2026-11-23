@@ -147,13 +147,22 @@ fn send(app: &mut App, ctx: &egui::Context, prompt: String) {
         workdir: claude_workdir(&paths),
         mcp_config: paths.data_dir.join("claude-mcp.json"),
         mcp_args: remote.as_ref().map_or_else(
-            || vec!["mcp".to_owned()],
-            |host| vec!["mcp".to_owned(), "--remote".to_owned(), host.clone()],
+            // `--redact` : secrets masqués dans tout ce que l'onglet lit (fichiers, journaux…).
+            || vec!["mcp".to_owned(), "--redact".to_owned()],
+            |host| {
+                vec![
+                    "mcp".to_owned(),
+                    "--redact".to_owned(),
+                    "--remote".to_owned(),
+                    host.clone(),
+                ]
+            },
         ),
         model: global.claude_model,
         // Les outils fichiers de MCSM fonctionnent aussi sur un hôte distant.
         file_access: global.claude_file_access,
         console_access: global.claude_console_access,
+        config_access: global.claude_config_access,
         resume: app.claude.session.clone(),
         context,
     };
