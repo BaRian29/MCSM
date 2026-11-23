@@ -90,7 +90,7 @@ fn sparkline(ui: &mut egui::Ui, values: &[f64], max: f64, color: Color32, height
         .iter()
         .enumerate()
         .map(|(i, v)| {
-            let x = rect.left() + step * f32_of(to_f64(u64::try_from(i).unwrap_or(0)));
+            let x = step.mul_add(f32_of(to_f64(u64::try_from(i).unwrap_or(0))), rect.left());
             let y = rect
                 .height()
                 .mul_add(-f32_of((v / max).clamp(0.0, 1.0)), rect.bottom());

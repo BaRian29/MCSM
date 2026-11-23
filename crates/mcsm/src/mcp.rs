@@ -725,6 +725,6 @@ mod tests {
         assert!(safe.refusal("send_command").is_some());
         assert!(safe.refusal("get_logs").is_none() && safe.refusal("start_server").is_none());
         assert!(Locks::default().refusal("add_content_file").is_none());
-        assert!(Locks::default().args().is_empty());
+        assert_eq!(Locks::default().args(), Vec::<&str>::new());
     }
 }

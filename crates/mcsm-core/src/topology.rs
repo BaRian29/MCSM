@@ -168,7 +168,7 @@ mod tests {
     fn cpu_lists_round_trip() {
         assert_eq!(parse_cpu_list("0-3,8,10-11\n"), [0, 1, 2, 3, 8, 10, 11]);
         assert_eq!(parse_cpu_list("5"), [5]);
-        assert!(parse_cpu_list("3-1").is_empty());
+        assert_eq!(parse_cpu_list("3-1"), Vec::<u32>::new());
         assert_eq!(format_cpu_list(&[11, 0, 1, 2, 3, 8, 10]), "0-3,8,10-11");
         assert_eq!(format_cpu_list(&[]), "");
     }
