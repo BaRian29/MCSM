@@ -1,6 +1,6 @@
 [package]
 name = "mcsm-core"
-description = "Cœur de MCSM : registre, installeurs, supervision des serveurs Minecraft"
+description = "Cœur de MCSM : registre, installeurs, supervision des serveurs Minecraft et Hytale"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

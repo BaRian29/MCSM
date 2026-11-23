@@ -26,7 +26,7 @@ fn cli() -> Command {
     };
     Command::new("mcsm")
         .version(env!("CARGO_PKG_VERSION"))
-        .about("Gestionnaire de serveurs Minecraft (vanilla & moddés) avec intégration Claude Code")
+        .about("Gestionnaire de serveurs Minecraft (vanilla & moddés) et Hytale avec intégration Claude Code")
         .arg(remote().global(true))
         .subcommand(Command::new("gui").about("Ouvre l'interface graphique (défaut)"))
         .subcommand(

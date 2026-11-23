@@ -50,7 +50,23 @@ impl GlobalConfig {
     /// Erreur d'écriture.
     pub fn save(&self, paths: &Paths) -> Result<()> {
         let file = paths.config_file();
-        std::fs::write(&file, toml::to_string_pretty(self)?).at(&file)
+        // Écriture atomique et privée (0600) : le fichier contient les vérificateurs des codes.
+        let tmp = file.with_extension("toml.tmp");
+        {
+            use std::io::Write as _;
+            use std::os::unix::fs::OpenOptionsExt as _;
+            let mut out = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)
+                .at(&tmp)?;
+            out.write_all(toml::to_string_pretty(self)?.as_bytes())
+                .and_then(|()| out.sync_all())
+                .at(&tmp)?;
+        }
+        std::fs::rename(&tmp, &file).at(&file)
     }
 }
 

@@ -203,7 +203,7 @@ pub fn spawn(
         "mcp__mcsm__delete_file",
     ];
     let system = format!(
-        "Tu es l'assistant intégré à MCSM, un gestionnaire de serveurs Minecraft sur CachyOS (Arch Linux). \
+        "Tu es l'assistant intégré à MCSM, un gestionnaire de serveurs Minecraft et Hytale sur CachyOS (Arch Linux). \
 Agis via les outils mcp__mcsm__* (liste d'abord les serveurs si besoin). Réponds en français, \
 de façon concise. N'accepte jamais l'EULA Minecraft sans l'accord explicite de l'utilisateur. \
 Pour les fichiers des serveurs, utilise list_files/read_file/edit_file de MCSM. {}{}",

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -102,7 +102,8 @@ struct Snapshot {
 /// Point d'entrée unique pour toutes les opérations.
 pub struct Manager {
     paths: Paths,
-    global: Mutex<GlobalConfig>,
+    /// Configuration globale et date de modification du fichier lu.
+    global: Mutex<(GlobalConfig, Option<SystemTime>)>,
     registry: Mutex<Registry>,
     runtimes: Mutex<HashMap<ServerId, Arc<Mutex<Runtime>>>>,
     jobs: Mutex<Vec<JobInfo>>,
@@ -145,10 +146,11 @@ impl Manager {
     pub fn open(paths: Paths) -> Result<Arc<Self>> {
         paths.ensure()?;
         let global = GlobalConfig::load(&paths)?;
+        let stamp = config_mtime(&paths);
         let (registry, warnings) = Registry::scan(&paths, &global);
         Ok(Arc::new_cyclic(|me| Self {
             paths,
-            global: Mutex::new(global),
+            global: Mutex::new((global, stamp)),
             registry: Mutex::new(registry),
             runtimes: Mutex::new(HashMap::new()),
             jobs: Mutex::new(Vec::new()),
@@ -190,10 +192,19 @@ impl Manager {
     #[must_use]
     pub fn global(&self) -> GlobalConfig {
         let mut global = lock(&self.global);
-        if let Ok(fresh) = GlobalConfig::load(&self.paths) {
-            *global = fresh;
+        self.reload_global(&mut global);
+        global.0.clone()
+    }
+
+    /// Relit `config.toml` s'il a changé sur le disque (une autre instance, `mcsm host code`…).
+    /// Appelé à chaque requête distante : la date de modification évite de relire pour rien.
+    fn reload_global(&self, global: &mut (GlobalConfig, Option<SystemTime>)) {
+        let stamp = config_mtime(&self.paths);
+        if stamp != global.1
+            && let Ok(fresh) = GlobalConfig::load(&self.paths)
+        {
+            *global = (fresh, stamp);
         }
-        global.clone()
     }
 
     /// Modifie et sauvegarde la configuration globale.
@@ -202,12 +213,12 @@ impl Manager {
     /// Erreur d'écriture.
     pub fn update_global(&self, f: impl FnOnce(&mut GlobalConfig)) -> Result<()> {
         let mut global = lock(&self.global);
-        // Relire le disque : une autre instance (`mcsm host code`…) a pu modifier le fichier.
-        if let Ok(fresh) = GlobalConfig::load(&self.paths) {
-            *global = fresh;
-        }
-        f(&mut global);
-        global.save(&self.paths)
+        self.reload_global(&mut global);
+        f(&mut global.0);
+        global.0.save(&self.paths)?;
+        global.1 = config_mtime(&self.paths);
+        drop(global);
+        Ok(())
     }
 
     /// JVM détectées.
@@ -362,6 +373,12 @@ impl Manager {
             Ok,
         )
     }
+}
+
+fn config_mtime(paths: &Paths) -> Option<SystemTime> {
+    std::fs::metadata(paths.config_file())
+        .and_then(|m| m.modified())
+        .ok()
 }
 
 fn is_hytale(entry: &Entry) -> bool {

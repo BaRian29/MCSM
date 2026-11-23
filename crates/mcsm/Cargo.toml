@@ -1,6 +1,6 @@
 [package]
 name = "mcsm"
-description = "Minecraft Server Manager — GUI thème CachyOS, serveurs moddés, intégration Claude Code"
+description = "Minecraft & Hytale Server Manager — GUI thème CachyOS, serveurs moddés, intégration Claude Code"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
