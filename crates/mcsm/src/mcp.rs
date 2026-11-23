@@ -150,14 +150,9 @@ Pour Hytale, mc_version est ignoré (mets \"latest\") et l'utilisateur doit auto
                 &["project"],
             ),
         ),
-        (
-            "import_existing",
-            "Enregistre un serveur déjà présent sur le disque.",
-            schema(
-                &json!({"path": {"type": "string"}, "name": {"type": "string"}}),
-                &["path"],
-            ),
-        ),
+        // Pas d'`import_existing` : importer un dossier quelconque (archive piégée dans
+        // Téléchargements…) puis le démarrer exécuterait son code. L'import reste une action
+        // de l'utilisateur dans l'interface.
         (
             "accept_eula",
             "Accepte l'EULA Minecraft pour un serveur (uniquement si l'utilisateur l'a acceptée).",

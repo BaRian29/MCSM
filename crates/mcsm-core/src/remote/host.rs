@@ -49,14 +49,6 @@ fn record_failure(ip: IpAddr) {
     drop(map);
 }
 
-fn hostname() -> String {
-    std::fs::read_to_string("/etc/hostname")
-        .map(|h| h.trim().to_owned())
-        .ok()
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "mcsm".to_owned())
-}
-
 /// Réglages relus sur disque : un code régénéré par une autre instance (`mcsm host code`)
 /// révoque aussitôt les sessions de l'hôte en cours d'exécution.
 fn current_settings(m: &Manager) -> HostSettings {
@@ -72,6 +64,13 @@ fn refused_remotely(
 ) -> Option<&'static str> {
     match req {
         Request::ImportExisting { .. } => Some("opération réservée à l'hôte"),
+        // Une seule ligne : un retour à la ligne glisserait une commande derrière une autre
+        // (`say x` puis `auth login device`). Refusé aussi par le gestionnaire.
+        Request::SendCommand { command, .. }
+            if command.chars().any(crate::manager::is_forbidden_in_command) =>
+        {
+            Some("une commande console tient sur une seule ligne, sans caractère de contrôle")
+        }
         // La console Hytale gère aussi le compte lié au serveur (`auth login`, `auth logout`…) :
         // un Opérateur pourrait sinon le rattacher à son propre compte.
         Request::SendCommand { command, .. }
@@ -94,63 +93,6 @@ fn refused_remotely(
             Some("à distance, java_path doit être une JVM détectée sur l'hôte (voir list_java)")
         }
         _ => None,
-    }
-}
-
-/// Masque utilisé à la place des secrets.
-const MASK: &str = "••••••";
-
-/// Clé de configuration sensible (mot de passe RCON, secret, jeton de bot…) ?
-fn is_secret_key(key: &str) -> bool {
-    let k = key.to_ascii_lowercase();
-    [
-        "password", "secret", "token", "apikey", "api_key", "api-key",
-    ]
-    .iter()
-    .any(|w| k.contains(w))
-}
-
-/// Masque la valeur des lignes `clé = valeur` / `clé: valeur` dont la clé est sensible.
-fn redact_text(text: &str) -> String {
-    text.lines()
-        .map(|line| {
-            let sep = line.find(['=', ':']);
-            match sep.and_then(|i| line.get(..i).map(|k| (i, k))) {
-                Some((i, key)) if is_secret_key(key) => {
-                    let (head, _) = line.split_at(i.saturating_add(1));
-                    format!("{head} {MASK}")
-                }
-                _ => line.to_owned(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// Rôles Lecture et Opérateur : les mots de passe et jetons des fichiers de configuration
-/// (`rcon.password`, `Password` Hytale, jetons de bots Discord dans les configs de mods…)
-/// sont masqués, sinon un simple code Lecture donnerait par exemple l'accès RCON.
-fn redact_secrets(req: &Request, response: &mut Value) {
-    let Some(data) = response.get_mut("data") else {
-        return;
-    };
-    match req {
-        Request::GetProperties { .. } => {
-            if let Some(map) = data.as_object_mut() {
-                map.iter_mut()
-                    .filter(|(k, v)| is_secret_key(k) && v.as_str().is_some_and(|s| !s.is_empty()))
-                    .for_each(|(_, v)| *v = json!(MASK));
-            }
-        }
-        Request::ReadFile { .. } => {
-            if let Some(content) = data.get_mut("content") {
-                let redacted = content.as_str().map(redact_text);
-                if let Some(text) = redacted {
-                    *content = json!(text);
-                }
-            }
-        }
-        _ => {}
     }
 }
 
@@ -250,8 +192,9 @@ fn session(
     let Some(m) = manager.upgrade() else { return };
     let settings = current_settings(&m);
     drop(m);
-    let hello =
-        json!({"mcsm": env!("CARGO_PKG_VERSION"), "salt": settings.salt, "host": hostname()});
+    // Avant authentification, rien qui identifie la machine ou la version de MCSM : le
+    // sel suffit au client (les champs restent présents pour les anciens clients).
+    let hello = json!({"mcsm": "", "salt": settings.salt, "host": ""});
     if send_line(&mut stream, &hello).is_err() {
         return;
     }
@@ -318,7 +261,7 @@ fn session(
                 || {
                     let mut response = control::respond_value(&m, &line);
                     if grant.role != Role::Admin {
-                        redact_secrets(&req, &mut response);
+                        super::redact::for_limited_role(&req, &mut response);
                     }
                     response
                 },
@@ -434,19 +377,5 @@ mod tests {
         assert_eq!(failure_key(a), failure_key(b));
         let v4: IpAddr = "192.168.1.5".parse().expect("ip");
         assert_eq!(failure_key(v4), v4);
-    }
-
-    #[test]
-    fn masks_secrets_for_limited_roles() {
-        let text = "motd=Salut\nrcon.password=hunter2\n  \"Password\": \"abc\",\ntoken: xoxb-123\nmax-players=20";
-        let out = redact_text(text);
-        assert!(!out.contains("hunter2") && !out.contains("abc") && !out.contains("xoxb"));
-        assert!(out.contains("motd=Salut") && out.contains("max-players=20"));
-        let mut resp =
-            json!({"ok": true, "data": {"rcon.password": "x", "motd": "m", "Password": ""}});
-        redact_secrets(&Request::GetProperties { server: "a".into() }, &mut resp);
-        assert_eq!(resp["data"]["rcon.password"], MASK);
-        assert_eq!(resp["data"]["motd"], "m");
-        assert_eq!(resp["data"]["Password"], "");
     }
 }

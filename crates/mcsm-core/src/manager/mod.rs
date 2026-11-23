@@ -32,6 +32,8 @@ mod runtime;
 mod sampler;
 mod storage;
 
+pub use process::is_forbidden_in_command;
+
 use runtime::Runtime;
 
 const LOG_CAPACITY: usize = 5000;

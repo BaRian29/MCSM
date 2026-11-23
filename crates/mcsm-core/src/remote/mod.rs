@@ -27,6 +27,7 @@ use crate::paths::Paths;
 
 mod client;
 mod host;
+mod redact;
 
 pub use client::{Client, Link, Profile, Profiles, with_default_port};
 pub use host::{Listener, serve};

@@ -119,6 +119,9 @@ pub fn get_text(url: &str) -> Result<String> {
         .map_err(|e| http_err(url, &e))
 }
 
+/// Taille maximale d'un fichier téléchargé (jars, mods, modpacks, téléchargeur Hytale).
+pub const MAX_DOWNLOAD: u64 = 4 * 1024 * 1024 * 1024;
+
 /// Télécharge `url` vers `dest` (écriture atomique via un `.part`),
 /// en vérifiant éventuellement la somme de contrôle.
 /// `progress` reçoit (octets reçus, taille totale si connue).
@@ -136,6 +139,15 @@ pub fn download(
     }
     let mut response = agent().get(url).call().map_err(|e| http_err(url, &e))?;
     let total = response.body().content_length();
+    let too_big = || {
+        Error::Invalid(format!(
+            "téléchargement refusé : {url} dépasse {} Gio",
+            MAX_DOWNLOAD / 1024 / 1024 / 1024
+        ))
+    };
+    if total.is_some_and(|t| t > MAX_DOWNLOAD) {
+        return Err(too_big());
+    }
     let mut reader = response.body_mut().as_reader();
     let part = dest.with_extension("part");
     let mut file = std::fs::File::create(&part).at(&part)?;
@@ -151,6 +163,11 @@ pub fn download(
         file.write_all(chunk).at(&part)?;
         hasher.update(chunk);
         received = received.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+        if received > MAX_DOWNLOAD {
+            drop(file);
+            let _ = std::fs::remove_file(&part);
+            return Err(too_big());
+        }
         progress(received, total);
     }
     file.flush().at(&part)?;

@@ -246,7 +246,7 @@ impl Client {
     /// Hôte injoignable ou qui n'est pas un MCSM.
     pub fn probe(address: &str) -> Result<(String, String)> {
         let (_, hello, fp) = Self::open(address, None, Some(Duration::from_secs(10)))?;
-        Ok((hello.host, fp))
+        Ok((host_label(&hello, address), fp))
     }
 
     /// Appairage : dérive le jeton depuis le code et épingle l'empreinte
@@ -265,7 +265,7 @@ impl Client {
         let name = name.trim();
         Ok(Profile {
             name: if name.is_empty() {
-                hello.host
+                host_label(&hello, address)
             } else {
                 name.to_owned()
             },
@@ -378,5 +378,20 @@ impl Link {
         self.check_rejected()?;
         let result = Client::connect(&self.profile, None).and_then(|mut c| c.call(req));
         self.remember(result)
+    }
+}
+
+/// Nom à afficher pour un hôte : celui qu'il annonce (anciennes versions), sinon son adresse
+/// (les hôtes récents ne révèlent plus leur nom avant l'authentification).
+fn host_label(hello: &Hello, address: &str) -> String {
+    if hello.host.is_empty() {
+        address
+            .rsplit_once(':')
+            .filter(|(_, port)| port.parse::<u16>().is_ok())
+            .map_or(address, |(host, _)| host)
+            .trim_matches(['[', ']'])
+            .to_owned()
+    } else {
+        hello.host.clone()
     }
 }

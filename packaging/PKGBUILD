@@ -1,7 +1,7 @@
 # Maintainer: BaRian29
 # Construction locale : `cd packaging && makepkg -si`
 pkgname=mcsm
-pkgver=0.9.1
+pkgver=0.9.2
 pkgrel=1
 pkgdesc="Gestionnaire de serveurs Minecraft (moddés) et Hytale — GUI thème CachyOS, intégration Claude Code"
 arch=('x86_64' 'x86_64_v3' 'x86_64_v4')

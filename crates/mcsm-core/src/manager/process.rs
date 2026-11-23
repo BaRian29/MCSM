@@ -253,13 +253,21 @@ impl Manager {
     pub fn send_command(&self, key: &str, command: &str) -> Result<()> {
         let (id, entry) = self.entry(key)?;
         let command = command.trim().trim_start_matches('/');
+        // Une seule ligne : un retour à la ligne glisserait une seconde commande (par exemple
+        // `auth login device`) derrière une commande permise.
+        if let Some(bad) = command.chars().find(|c| is_forbidden_in_command(*c)) {
+            return Err(Error::Invalid(format!(
+                "caractère interdit dans une commande console : U+{:04X} (une seule ligne, sans caractère de contrôle)",
+                u32::from(bad)
+            )));
+        }
         let rt = self.runtime(&id);
         let mut guard = lock(&rt);
         if !guard.state.is_alive() {
             return Err(Error::NotRunning(entry.config.name));
         }
         guard.push(Stream::Mcsm, format!("> {command}"));
-        if command.starts_with("auth login") {
+        if command.to_ascii_lowercase().starts_with("auth login") {
             guard.login_requested = Some(Instant::now());
         }
         guard.write_line(command).at(&entry.dir)?;
@@ -363,4 +371,11 @@ fn tail(file: &std::path::Path, max: u64) -> Result<String> {
     let mut bytes = Vec::new();
     f.take(max).read_to_end(&mut bytes).at(file)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Caractère refusé dans une commande console : contrôles (dont `\r`, `\n`) et séparateurs
+/// de ligne Unicode.
+#[must_use]
+pub fn is_forbidden_in_command(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{85}')
 }

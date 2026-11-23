@@ -170,31 +170,85 @@ pub fn import(
     Ok((dir, config))
 }
 
+/// Taille totale maximale des `overrides` d'un modpack (protège d'une « zip bomb »).
+const MAX_OVERRIDES_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Nombre maximal de fichiers dans les `overrides`.
+const MAX_OVERRIDES_FILES: usize = 100_000;
+
+/// Fichier qu'un modpack ne doit pas fournir.
+///
+/// Configuration MCSM (Java, arguments JVM), bibliothèques de lancement (fichier d'arguments
+/// Forge), EULA (acceptée par l'utilisateur seulement), identifiants Hytale et fichiers
+/// temporaires de MCSM.
+#[must_use]
+pub fn is_protected_override(rel: &str) -> bool {
+    let path = Path::new(rel);
+    let first = path
+        .components()
+        .find(|c| !matches!(c, Component::CurDir))
+        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    first == "libraries"
+        || (path
+            .components()
+            .filter(|c| matches!(c, Component::Normal(_)))
+            .count()
+            == 1
+            && matches!(name.as_str(), "mcsm.toml" | "eula.txt"))
+        || crate::files::is_secret(path)
+        || name.ends_with(".mcsm-part")
+        || name.ends_with(".mcsm-tmp")
+}
+
 fn extract_overrides(archive: &mut zip::ZipArchive<std::fs::File>, dir: &Path) -> Result<()> {
+    let too_big = || {
+        Error::Invalid(format!(
+            "overrides du modpack trop volumineux (plus de {} Gio ou {MAX_OVERRIDES_FILES} fichiers)",
+            MAX_OVERRIDES_BYTES / 1024 / 1024 / 1024
+        ))
+    };
+    let mut written: u64 = 0;
+    let mut files: usize = 0;
     // `overrides/` puis `server-overrides/` (prioritaire), comme le spécifie Modrinth.
-    ["overrides/", "server-overrides/"]
-        .iter()
-        .try_for_each(|prefix| {
-            (0..archive.len()).try_for_each(|i| {
-                let mut entry = archive.by_index(i)?;
-                let name = entry.name()?.into_owned();
-                let Some(rel) = name.strip_prefix(prefix) else {
-                    return Ok(());
-                };
-                if rel.is_empty() {
-                    return Ok(());
-                }
-                let dest = safe_join(dir, rel)?;
-                if entry.is_dir() {
-                    return std::fs::create_dir_all(&dest).at(&dest);
-                }
-                if let Some(parent) = dest.parent() {
-                    std::fs::create_dir_all(parent).at(parent)?;
-                }
-                let mut out = std::fs::File::create(&dest).at(&dest)?;
-                std::io::copy(&mut entry, &mut out).at(&dest).map(drop)
-            })
-        })
+    for prefix in ["overrides/", "server-overrides/"] {
+        for i in 0..archive.len() {
+            let entry = archive.by_index(i)?;
+            let name = entry.name()?.into_owned();
+            let Some(rel) = name.strip_prefix(prefix) else {
+                continue;
+            };
+            if rel.is_empty() || is_protected_override(rel) {
+                continue;
+            }
+            let dest = safe_join(dir, rel)?;
+            if entry.is_dir() {
+                std::fs::create_dir_all(&dest).at(&dest)?;
+                continue;
+            }
+            files = files.saturating_add(1);
+            if files > MAX_OVERRIDES_FILES {
+                return Err(too_big());
+            }
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).at(parent)?;
+            }
+            // Taille réelle limitée pendant la copie (l'en-tête du zip peut mentir).
+            let left = MAX_OVERRIDES_BYTES.saturating_sub(written);
+            let mut out = std::fs::File::create(&dest).at(&dest)?;
+            let copied = std::io::copy(&mut entry.take(left.saturating_add(1)), &mut out).at(&dest)?;
+            if copied > left {
+                drop(out);
+                let _ = std::fs::remove_file(&dest);
+                return Err(too_big());
+            }
+            written = written.saturating_add(copied);
+        }
+    }
+    Ok(())
 }
 
 /// Télécharge la dernière version d'un modpack Modrinth (optionnellement pour une version de jeu).
@@ -243,5 +297,22 @@ mod tests {
                 loader: Some("0.16.9".into())
             })
         );
+    }
+
+    #[test]
+    fn protects_sensitive_overrides() {
+        for rel in [
+            "mcsm.toml",
+            "./mcsm.toml",
+            "eula.txt",
+            "libraries/net/minecraftforge/forge/unix_args.txt",
+            "auth.enc",
+            "world/region.mcsm-part",
+        ] {
+            assert!(is_protected_override(rel), "{rel}");
+        }
+        for rel in ["config/mod.toml", "mods/a.jar", "server.properties", "world/eula.txt"] {
+            assert!(!is_protected_override(rel), "{rel}");
+        }
     }
 }

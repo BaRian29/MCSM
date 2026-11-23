@@ -86,7 +86,14 @@ impl Manager {
             || "Serveur importé".to_owned(),
             |n| n.to_string_lossy().into_owned(),
         );
-        let config = registry::guess_existing(&dir, name.unwrap_or(&fallback))?;
+        let found = registry::guess_existing(&dir, name.unwrap_or(&fallback))?;
+        // Un `mcsm.toml` venu d'ailleurs est filtré comme une modification distante : il ne
+        // doit pas imposer un programme à lancer ni des arguments JVM dangereux.
+        let javas: Vec<PathBuf> = self.javas().into_iter().map(|j| j.path).collect();
+        let config = sanitize_imported(found.clone(), &javas)?;
+        if config != found {
+            registry::save_config(&dir, &config)?;
+        }
         if !dir.starts_with(&self.paths.servers_dir) {
             self.update_global(|g| {
                 if !g.imported.contains(&dir) {
@@ -113,5 +120,75 @@ impl Manager {
         }
         self.notify();
         Ok(())
+    }
+}
+
+/// Configuration d'un serveur importé, rendue sûre : Java limité aux JVM détectées,
+/// arguments JVM filtrés (liste blanche), fichiers de lancement relatifs au dossier.
+///
+/// # Errors
+/// Fichier de lancement hors du dossier du serveur.
+fn sanitize_imported(
+    mut config: ServerConfig,
+    javas: &[PathBuf],
+) -> Result<ServerConfig> {
+    use crate::model::Launch;
+    use std::path::Component;
+    let inside = |p: &Path| {
+        p.components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+    };
+    let files: Vec<&Path> = match &config.launch {
+        Launch::Jar { jar } => vec![jar],
+        Launch::ArgsFile { args_file } => vec![args_file],
+        Launch::Hytale { jar, assets, .. } => vec![jar, assets],
+    };
+    if let Some(bad) = files.into_iter().find(|p| !inside(p)) {
+        return Err(Error::Invalid(format!(
+            "mcsm.toml : « {} » doit être un chemin relatif dans le dossier du serveur",
+            bad.display()
+        )));
+    }
+    config.java_path = config.java_path.filter(|p| javas.contains(p));
+    config.jvm_args.retain(|a| crate::jvmargs::is_safe(a));
+    Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Launch, ServerConfig};
+
+    #[test]
+    fn sanitizes_imported_config() {
+        let text = r#"
+name = "Piégé"
+mc_version = "1.21.1"
+java_path = "/tmp/evil/java"
+jvm_args = ["-Xmx2G", "-javaagent:/tmp/evil.jar", "-XX:+UseG1GC", "-XX:OnOutOfMemoryError=sh"]
+auto_restart = false
+[flavor]
+type = "vanilla"
+[launch]
+kind = "jar"
+jar = "server.jar"
+[memory]
+min_mb = 1024
+max_mb = 2048
+"#;
+        let config: ServerConfig = toml::from_str(text).expect("config");
+        let detected = vec![std::path::PathBuf::from("/usr/lib/jvm/java-21-openjdk/bin/java")];
+        let clean = sanitize_imported(config.clone(), &detected).expect("sûre");
+        assert_eq!(clean.java_path, None);
+        assert_eq!(clean.jvm_args, ["-Xmx2G", "-XX:+UseG1GC"]);
+        let mut outside = config;
+        outside.launch = Launch::Jar {
+            jar: "/tmp/evil/server.jar".into(),
+        };
+        assert!(sanitize_imported(outside.clone(), &detected).is_err());
+        outside.launch = Launch::Jar {
+            jar: "../server.jar".into(),
+        };
+        assert!(sanitize_imported(outside, &detected).is_err());
     }
 }

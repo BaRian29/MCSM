@@ -122,10 +122,49 @@ pub enum AuthSignal<'a> {
     NeedsLogin,
 }
 
+/// Message d'une ligne de log, sans ses préfixes entre crochets (`[2026/11/23 12:52:06 INFO]`,
+/// `[HytaleServer]`…).
+fn log_message(line: &str) -> &str {
+    let mut rest = line.trim_start();
+    while let Some(after) = rest
+        .strip_prefix('[')
+        .and_then(|r| r.split_once(']'))
+        .map(|(_, after)| after)
+    {
+        rest = after.trim_start();
+    }
+    rest
+}
+
+/// Libellés acceptés devant le lien d'autorisation affiché par le serveur lui-même.
+const DEVICE_LABELS: [&str; 7] = [
+    "",
+    "visit:",
+    "or visit:",
+    "url:",
+    "open:",
+    "go to:",
+    "or go to:",
+];
+
+/// Lien d'autorisation **affiché par le serveur** (`Or visit: https://…?user_code=…`).
+///
+/// Une ligne de chat (`[Chat] Bob: Or visit: https://…`) porte le nom du joueur devant le
+/// lien : elle est ignorée, pour qu'un joueur ne puisse pas glisser son propre code juste
+/// après une demande de connexion.
+#[must_use]
+pub fn server_device_url(line: &str) -> Option<&str> {
+    let message = log_message(line);
+    let url = device_url(message)?;
+    let (label, _) = message.split_once(url)?;
+    let label = label.trim().to_ascii_lowercase();
+    DEVICE_LABELS.contains(&label.as_str()).then_some(url)
+}
+
 /// Classe une ligne de log du serveur selon ce qu'elle dit de l'authentification.
 #[must_use]
 pub fn auth_signal(line: &str) -> Option<AuthSignal<'_>> {
-    if let Some(url) = device_url(line) {
+    if let Some(url) = server_device_url(line) {
         return Some(AuthSignal::DeviceUrl(url));
     }
     let l = line.to_ascii_lowercase();
@@ -735,6 +774,27 @@ mod tests {
             Some("https://accounts.hytale.com/device?user_code=AB-12")
         );
         assert_eq!(user_code("https://x/?user_code=AB%1Bxx"), Some("AB"));
+        // Lien affiché par le serveur (avec ou sans préfixes de log) : retenu.
+        for line in [
+            "Or visit: https://accounts.hytale.com/device?user_code=AB-12",
+            "[2026/11/23 12:52:06   INFO]    [AuthCommand] Or visit: https://accounts.hytale.com/device?user_code=AB-12",
+            "https://accounts.hytale.com/device?user_code=AB-12",
+        ] {
+            assert_eq!(
+                server_device_url(line),
+                Some("https://accounts.hytale.com/device?user_code=AB-12"),
+                "{line}"
+            );
+        }
+        // Lien recopié dans le chat par un joueur : ignoré.
+        for chat in [
+            "[2026/11/23 12:52:07   INFO]    [Chat] Bob: Or visit: https://accounts.hytale.com/device?user_code=EVIL",
+            "[Chat] <Bob> https://accounts.hytale.com/device?user_code=EVIL",
+            "Bob: https://accounts.hytale.com/device?user_code=EVIL",
+        ] {
+            assert_eq!(server_device_url(chat), None, "{chat}");
+            assert_eq!(auth_signal(chat), None, "{chat}");
+        }
         assert_eq!(user_code("https://x/?user_code=\u{1b}[m"), None);
         assert!(is_auth_success("[HytaleServer] Authentication successful!"));
         assert_eq!(
