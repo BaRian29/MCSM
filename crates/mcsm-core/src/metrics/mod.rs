@@ -1,11 +1,9 @@
 //! Mesure des ressources **allouées** à un serveur : CPU rapporté aux cœurs autorisés
 //! (détail par thread Java et par cœur), heap/GC de la JVM, E/S disque, stockage.
 //!
-//! Sources : `/proc/<pid>/{stat,status,io,task/*}` et `/proc/stat` sous Linux, API Win32 sous
-//! Windows (voir `probe`), et le fichier de compteurs `hsperfdata` de la JVM (lecture passive,
-//! sans surcoût). Repli sur `jcmd GC.heap_info` quand les compteurs partagés sont désactivés
-//! (`-XX:+PerfDisableSharedMem`, flags d'Aikar). Sous Windows, les threads n'ont souvent pas de
-//! nom système : leurs vrais noms viennent du vidage `jcmd Thread.print` (champ `nid`).
+//! Sources : `/proc/<pid>/{stat,status,io,task/*}`, `/proc/stat`, et le fichier de compteurs
+//! `hsperfdata` de la JVM (lecture passive, sans surcoût). Repli sur `jcmd GC.heap_info`
+//! quand les compteurs partagés sont désactivés (`-XX:+PerfDisableSharedMem`, flags d'Aikar).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -16,14 +14,12 @@ use serde::{Deserialize, Serialize};
 
 mod diagnose;
 mod jvm;
-mod probe;
 mod procfs;
 mod storage;
 mod threads;
 
 pub use diagnose::{Finding, Severity, diagnose};
 pub use jvm::{Counter, Heap, gc_seconds, heap_from_hsperf, parse_hsperf, parse_jcmd_heap};
-pub use probe::rss_kb;
 pub use procfs::{Status, parse_io, parse_proc_stat, parse_status, parse_task_stat};
 pub use storage::{Storage, disk_free, storage};
 pub use threads::{Activity, WorldLoad, abbreviated, comm_matches, parse_thread_dump};
@@ -35,7 +31,7 @@ use threads::{COMM_LEN, worlds};
 pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 /// Historique conservé (6 minutes).
 const HISTORY: usize = 180;
-/// Ticks par seconde des temps CPU (`USER_HZ` de `/proc` ; Windows est ramené à la même unité).
+/// `USER_HZ` exposé par `/proc` sur Linux.
 const USER_HZ: f64 = 100.0;
 const TOP_THREADS: usize = 40;
 const JCMD_EVERY: Duration = Duration::from_secs(10);
@@ -167,9 +163,13 @@ impl NamesJob {
     }
 }
 
-/// Le nom système peut-il cacher un nom plus long (ou est-il inconnu) ?
+/// Le nom noyau peut-il cacher un nom plus long ?
 fn ambiguous(comm: &str) -> bool {
-    comm.is_empty() || comm.len() == COMM_LEN || abbreviated(comm).is_some()
+    comm.len() == COMM_LEN || abbreviated(comm).is_some()
+}
+
+fn proc_path(pid: u32, rel: &str) -> PathBuf {
+    PathBuf::from(format!("/proc/{pid}/{rel}"))
 }
 
 fn now_unix() -> u64 {
@@ -289,35 +289,46 @@ impl Tracker {
     }
 
     fn sample_threads(&mut self, secs: f64) -> Option<Vec<ThreadUsage>> {
-        let raw = probe::tasks(self.pid)?;
-        let comms: Vec<(u32, String)> = raw.iter().map(|t| (t.tid, t.comm.clone())).collect();
+        let raw: Vec<(u32, u64, Option<u32>, String)> =
+            std::fs::read_dir(proc_path(self.pid, "task"))
+                .ok()?
+                .flatten()
+                .filter_map(|e| {
+                    let tid: u32 = e.file_name().to_string_lossy().parse().ok()?;
+                    let (ticks, cpu) =
+                        parse_task_stat(&std::fs::read_to_string(e.path().join("stat")).ok()?)?;
+                    let comm = std::fs::read_to_string(e.path().join("comm"))
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
+                    Some((tid, ticks, cpu, comm))
+                })
+                .collect();
+        let comms: Vec<(u32, String)> = raw.iter().map(|(t, _, _, c)| (*t, c.clone())).collect();
         self.refresh_names(&comms);
         let mut threads: Vec<ThreadUsage> = raw
             .iter()
-            .map(|t| {
-                let before = self.threads.get(&t.tid).copied().unwrap_or(t.ticks);
-                let name = self
-                    .names
-                    .get(&t.tid)
-                    .filter(|n| !n.is_empty())
-                    .cloned()
-                    .unwrap_or_else(|| fallback_name(t));
+            .map(|(tid, ticks, cpu, comm)| {
+                let before = self.threads.get(tid).copied().unwrap_or(*ticks);
+                let name = self.names.get(tid).unwrap_or(comm).clone();
                 ThreadUsage {
-                    tid: t.tid,
+                    tid: *tid,
                     activity: Activity::of_thread(&name),
                     name,
-                    cpu_pct: pct(t.ticks.saturating_sub(before), secs),
-                    cpu: t.cpu,
+                    cpu_pct: pct(ticks.saturating_sub(before), secs),
+                    cpu: *cpu,
                 }
             })
             .collect();
-        self.threads = raw.iter().map(|t| (t.tid, t.ticks)).collect();
+        self.threads = raw.iter().map(|(t, ticks, _, _)| (*t, *ticks)).collect();
         threads.sort_by(|a, b| b.cpu_pct.total_cmp(&a.cpu_pct));
         Some(threads)
     }
 
     fn sample_cores(&mut self, threads: &[ThreadUsage], allowed: &[u32]) -> Vec<CoreUsage> {
-        let now = probe::cores();
+        let now = std::fs::read_to_string("/proc/stat")
+            .map(|t| parse_proc_stat(&t))
+            .unwrap_or_default();
         let cores = now
             .iter()
             .map(|(cpu, (busy, total))| {
@@ -353,7 +364,9 @@ impl Tracker {
     }
 
     fn sample_io(&mut self, secs: f64) -> (f64, f64) {
-        let now = probe::io(self.pid);
+        let now = std::fs::read_to_string(proc_path(self.pid, "io"))
+            .map(|t| parse_io(&t))
+            .ok();
         let rates = match (self.io, now) {
             (Some((r0, w0)), Some((r1, w1))) if secs > 0.0 => (
                 to_f64(r1.saturating_sub(r0)) / 1024.0 / secs,
@@ -381,34 +394,19 @@ impl Tracker {
     /// Prend un échantillon. `None` si le processus a disparu.
     pub fn sample(&mut self) -> Option<Live> {
         let now = Instant::now();
-        let probe::Process {
-            ticks: proc_ticks,
-            status,
-        } = probe::process(self.pid)?;
+        let (proc_ticks, _) =
+            parse_task_stat(&std::fs::read_to_string(proc_path(self.pid, "stat")).ok()?)?;
+        let status = parse_status(&std::fs::read_to_string(proc_path(self.pid, "status")).ok()?);
         let secs = self
             .last
             .map_or(0.0, |(t, _)| now.duration_since(t).as_secs_f64());
         let mut threads = self.sample_threads(secs)?;
-        let threads_total = if status.threads == 0 {
-            u32::try_from(threads.len()).unwrap_or(u32::MAX)
-        } else {
-            status.threads
-        };
         let cores = self.sample_cores(&threads, &status.cpus_allowed);
         let activities = activities(&threads);
         let worlds = worlds(&threads);
-        // Jamais moins que la somme des threads (certains systèmes sous-estiment le total).
-        let threads_pct: f64 = threads.iter().map(|t| t.cpu_pct).sum();
-        let proc_pct = self
-            .last
-            .map_or(0.0, |(_, before)| {
-                pct(proc_ticks.saturating_sub(before), secs)
-            })
-            .max(if self.last.is_some() {
-                threads_pct
-            } else {
-                0.0
-            });
+        let proc_pct = self.last.map_or(0.0, |(_, before)| {
+            pct(proc_ticks.saturating_sub(before), secs)
+        });
         let n_allowed = to_f64(u64::try_from(status.cpus_allowed.len().max(1)).unwrap_or(1));
         self.last = Some((now, proc_ticks));
         let (disk_read_kbps, disk_write_kbps) = self.sample_io(secs);
@@ -439,7 +437,7 @@ impl Tracker {
             pid: self.pid,
             allowed_cpus: status.cpus_allowed,
             cores_used: proc_pct / 100.0,
-            threads_total,
+            threads_total: status.threads,
             heap,
             current,
             activities,
@@ -448,15 +446,6 @@ impl Tracker {
             threads,
             history: self.history.iter().cloned().collect(),
         })
-    }
-}
-
-/// Nom affiché d'un thread non (encore) résolu : son nom système, sinon `thread <tid>`.
-fn fallback_name(t: &probe::Task) -> String {
-    if t.comm.is_empty() {
-        format!("thread {}", t.tid)
-    } else {
-        t.comm.clone()
     }
 }
 

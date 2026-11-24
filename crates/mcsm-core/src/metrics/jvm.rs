@@ -3,12 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::i64_to_f64;
+use super::{i64_to_f64, proc_path};
 
 /// Valeur d'un compteur hsperf.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,12 +175,15 @@ pub fn gc_seconds(map: &BTreeMap<String, Counter>) -> Option<f64> {
     Some(i64_to_f64(ticks) / i64_to_f64(freq))
 }
 
-/// Lit `<temp>/hsperfdata_*/<pid>` (`/tmp` sous Linux, `%TEMP%` sous Windows).
+/// Lit `/tmp/hsperfdata_*/<pid>`.
 pub(super) fn read_hsperf(pid: u32) -> Option<BTreeMap<String, Counter>> {
     use std::io::Read as _;
+    use std::os::unix::fs::MetadataExt as _;
     /// Un fichier hsperfdata fait quelques dizaines de Kio.
     const MAX_HSPERF: u64 = 1024 * 1024;
-    let trusted = super::probe::hsperf_owner(pid)?;
+    // /tmp est partagé : seul le fichier appartenant au propriétaire du processus est lu
+    // (un autre compte pourrait y déposer de fausses mesures ou un fichier énorme).
+    let owner = std::fs::metadata(proc_path(pid, "")).ok()?.uid();
     let name = pid.to_string();
     std::fs::read_dir(std::env::temp_dir())
         .ok()?
@@ -189,7 +192,7 @@ pub(super) fn read_hsperf(pid: u32) -> Option<BTreeMap<String, Counter>> {
         .map(|e| e.path().join(&name))
         .find(|path| {
             std::fs::symlink_metadata(path)
-                .is_ok_and(|m| m.is_file() && trusted(&m) && m.len() <= MAX_HSPERF)
+                .is_ok_and(|m| m.is_file() && m.uid() == owner && m.len() <= MAX_HSPERF)
         })
         .and_then(|path| {
             let mut bytes = Vec::new();
@@ -246,8 +249,8 @@ const JCMD_MAX_OUTPUT: u64 = 16 * 1024 * 1024;
 /// Lance `jcmd <pid> <commande>` (celui du JDK du serveur si présent) avec délai maximal.
 pub(super) fn run_jcmd(java: &Path, pid: u32, command: &str) -> Option<String> {
     use std::io::Read as _;
-    let local = java.with_file_name(crate::platform::exe("jcmd"));
-    let mut child = crate::platform::command(if local.is_file() {
+    let local = java.with_file_name("jcmd");
+    let mut child = Command::new(if local.is_file() {
         local
     } else {
         PathBuf::from("jcmd")

@@ -10,6 +10,7 @@
 //! - chaque PC a son propre code et son rôle (Lecture, Opérateur, Admin), vérifiés à chaque
 //!   requête ; révoquer un code coupe immédiatement ce client, y compris sa session ouverte.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -461,12 +462,13 @@ impl Identity {
         let (cert_path, key_path) = (dir.join("cert.der"), dir.join("key.der"));
         if let (Ok(cert), Ok(key)) = (std::fs::read(&cert_path), std::fs::read(&key_path)) {
             // Installations antérieures : resserrer les droits si besoin.
-            crate::platform::restrict_dir(&dir).at(&dir)?;
-            crate::platform::restrict_file(&key_path).at(&key_path)?;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).at(&dir)?;
+            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
+                .at(&key_path)?;
             return Ok(Self { cert, key });
         }
         std::fs::create_dir_all(&dir).at(&dir)?;
-        crate::platform::restrict_dir(&dir).at(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).at(&dir)?;
         let generated = rcgen::generate_simple_self_signed(vec![TLS_NAME.to_owned()])
             .map_err(|e| Error::Remote(format!("certificat : {e}")))?;
         let identity = Self {

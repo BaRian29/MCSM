@@ -1,5 +1,5 @@
-//! Icône dans la zone de notification : protocole `StatusNotifierItem` sous Linux (KDE Plasma
-//! et autres bureaux compatibles), zone de notification native sous Windows.
+//! Icône dans la zone de notification (protocole `StatusNotifierItem`, KDE Plasma et
+//! autres bureaux compatibles).
 //!
 //! - clic gauche : réaffiche la fenêtre ;
 //! - clic droit : menu « Afficher MCSM » / « Quitter » ;
@@ -11,18 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui;
+use ksni::blocking::TrayMethods as _;
 use mcsm_core::manager::Manager;
 use mcsm_core::sync::lock;
-
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "linux")]
-use linux as imp;
-
-#[cfg(windows)]
-mod windows;
-#[cfg(windows)]
-use windows as imp;
 
 /// Demande venant de l'icône.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +31,7 @@ pub struct Shell {
     window: Arc<Mutex<Option<egui::Context>>>,
     /// Quitter pour de bon à la prochaine fermeture de fenêtre.
     exit: AtomicBool,
-    _tray: imp::Tray,
+    _handle: ksni::blocking::Handle<McsmTray>,
 }
 
 impl Shell {
@@ -50,13 +41,13 @@ impl Shell {
         let (tx, rx) = mpsc::channel();
         let running = Arc::new(AtomicUsize::new(manager.running_count()));
         let window = Arc::new(Mutex::new(None::<egui::Context>));
-        let notifier = Notifier {
+        let tray = McsmTray {
             tx,
             running: Arc::clone(&running),
             window: Arc::clone(&window),
         };
-        let tray = match imp::Tray::spawn(notifier) {
-            Ok(t) => t,
+        let handle = match tray.spawn() {
+            Ok(h) => h,
             Err(e) => {
                 eprintln!(
                     "mcsm : pas d'icône de notification ({e}) — fermer la fenêtre quittera MCSM"
@@ -64,13 +55,14 @@ impl Shell {
                 return None;
             }
         };
-        spawn_status_updater(Arc::downgrade(manager), tray.refresher(), running);
-        Some(Arc::new(Self {
+        let shell = Arc::new(Self {
             events: Mutex::new(rx),
             window,
             exit: AtomicBool::new(false),
-            _tray: tray,
-        }))
+            _handle: handle.clone(),
+        });
+        spawn_status_updater(Arc::downgrade(manager), handle, running);
+        Some(shell)
     }
 
     /// Fenêtre ouverte (ou fermée avec `None`).
@@ -99,23 +91,20 @@ impl Shell {
     }
 }
 
-/// Met à jour l'infobulle (nombre de serveurs en ligne) quand il change. `refresh` signale
-/// le changement à l'icône et renvoie `false` quand elle a disparu.
+/// Met à jour l'infobulle (nombre de serveurs en ligne) quand il change.
 fn spawn_status_updater(
     manager: std::sync::Weak<Manager>,
-    refresh: impl Fn() -> bool + Send + 'static,
+    handle: ksni::blocking::Handle<McsmTray>,
     running: Arc<AtomicUsize>,
 ) {
     std::thread::spawn(move || {
         while let Some(m) = manager.upgrade() {
             let now = m.running_count();
             drop(m);
-            let alive = if running.swap(now, Ordering::SeqCst) == now {
-                true
-            } else {
-                refresh()
-            };
-            if !alive {
+            if running.swap(now, Ordering::SeqCst) != now {
+                handle.update(|_| ());
+            }
+            if handle.is_closed() {
                 break;
             }
             std::thread::sleep(Duration::from_secs(2));
@@ -123,29 +112,98 @@ fn spawn_status_updater(
     });
 }
 
-/// Ce que l'icône transmet à l'application (événements, nombre de serveurs en ligne).
-pub struct Notifier {
+/// L'icône elle-même.
+pub struct McsmTray {
     tx: Sender<TrayEvent>,
     running: Arc<AtomicUsize>,
     window: Arc<Mutex<Option<egui::Context>>>,
 }
 
-impl Notifier {
-    /// Transmet un événement et réveille la fenêtre ouverte.
-    pub fn send(&self, event: TrayEvent) {
+impl McsmTray {
+    fn send(&self, event: TrayEvent) {
         let _ = self.tx.send(event);
         if let Some(ctx) = lock(&self.window).as_ref() {
             ctx.request_repaint();
         }
     }
 
-    /// « N serveurs en ligne ».
-    pub fn status_line(&self) -> String {
+    fn status_line(&self) -> String {
         match self.running.load(Ordering::SeqCst) {
             0 => "Aucun serveur en ligne".to_owned(),
             1 => "1 serveur en ligne".to_owned(),
             n => format!("{n} serveurs en ligne"),
         }
+    }
+}
+
+impl ksni::Tray for McsmTray {
+    fn id(&self) -> String {
+        "mcsm".into()
+    }
+
+    fn title(&self) -> String {
+        "MCSM".into()
+    }
+
+    fn category(&self) -> ksni::Category {
+        ksni::Category::ApplicationStatus
+    }
+
+    fn icon_name(&self) -> String {
+        "mcsm".into()
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        [22_u16, 32, 48]
+            .into_iter()
+            .map(|size| ksni::Icon {
+                width: i32::from(size),
+                height: i32::from(size),
+                data: icon_argb(u32::from(size)),
+            })
+            .collect()
+    }
+
+    fn tool_tip(&self) -> ksni::ToolTip {
+        ksni::ToolTip {
+            title: "MCSM".into(),
+            description: format!(
+                "{} — clic gauche : afficher, clic droit : quitter",
+                self.status_line()
+            ),
+            ..Default::default()
+        }
+    }
+
+    fn activate(&mut self, _x: i32, _y: i32) {
+        self.send(TrayEvent::Show);
+    }
+
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        use ksni::menu::{MenuItem, StandardItem};
+        vec![
+            StandardItem {
+                label: "Afficher MCSM".into(),
+                icon_name: "window-restore".into(),
+                activate: Box::new(|t: &mut Self| t.send(TrayEvent::Show)),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: self.status_line(),
+                enabled: false,
+                ..Default::default()
+            }
+            .into(),
+            MenuItem::Separator,
+            StandardItem {
+                label: "Quitter".into(),
+                icon_name: "application-exit".into(),
+                activate: Box::new(|t: &mut Self| t.send(TrayEvent::Quit)),
+                ..Default::default()
+            }
+            .into(),
+        ]
     }
 }
 
@@ -185,18 +243,6 @@ pub fn icon_argb(size: u32) -> Vec<u8> {
             } else {
                 [0, 0, 0, 0]
             }
-        })
-        .collect()
-}
-
-/// Même icône en RGBA (fenêtre, zone de notification Windows).
-#[must_use]
-pub fn icon_rgba(size: u32) -> Vec<u8> {
-    icon_argb(size)
-        .chunks_exact(4)
-        .flat_map(|px| match *px {
-            [a, r, g, b] => [r, g, b, a],
-            _ => [0; 4],
         })
         .collect()
 }

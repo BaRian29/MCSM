@@ -362,11 +362,12 @@ fn composer(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
     }
 }
 
-/// Dossier de travail de `claude` (`~/.cache/mcsm/claude`, créé vide et privé).
+/// Dossier de travail de `claude` (`~/.cache/mcsm/claude`, créé vide en 0700).
 fn claude_workdir(paths: &mcsm_core::paths::Paths) -> PathBuf {
     let dir = paths.cache_dir.join("claude");
     if std::fs::create_dir_all(&dir).is_ok() {
-        let _ = mcsm_core::platform::restrict_dir(&dir);
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     }
     dir
 }

@@ -22,9 +22,8 @@ pub enum Error {
     #[error("TOML invalide dans {path} : {source}")]
     TomlDe {
         path: PathBuf,
-        /// En boîte : garde `Error` compact (chemins Windows plus larges).
         #[source]
-        source: Box<toml::de::Error>,
+        source: toml::de::Error,
     },
     #[error("sérialisation TOML : {0}")]
     TomlSer(#[from] toml::ser::Error),
@@ -40,17 +39,8 @@ pub enum Error {
     Invalid(String),
     #[error("aucune version compatible : {0}")]
     NoVersion(String),
-    #[cfg_attr(
-        not(windows),
-        error(
-            "Java {0} introuvable — installe-le (ex. `sudo pacman -S jdk{0}-openjdk`, ou `jdk-openjdk` pour la plus récente)"
-        )
-    )]
-    #[cfg_attr(
-        windows,
-        error(
-            "Java {0} introuvable — installe-le (ex. `winget install EclipseAdoptium.Temurin.{0}.JDK`, ou https://adoptium.net)"
-        )
+    #[error(
+        "Java {0} introuvable — installe-le (ex. `sudo pacman -S jdk{0}-openjdk`, ou `jdk-openjdk` pour la plus récente)"
     )]
     JavaMissing(u32),
     #[error("somme de contrôle invalide pour {0}")]

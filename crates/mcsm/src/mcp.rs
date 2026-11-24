@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 const PROTOCOL: &str = "2025-06-18";
 
-const INSTRUCTIONS: &str = "MCSM gère les serveurs Minecraft et Hytale installés sur ce PC. \
+const INSTRUCTIONS: &str = "MCSM gère les serveurs Minecraft et Hytale installés sur ce PC (CachyOS/Arch). \
 Commence par list_servers. Le paramètre `server` accepte l'id ou le nom. \
 Après start_server, appelle wait_until_ready. Les mods/plugins viennent de Modrinth \
 (search_content puis install_content). Ne crée un serveur avec accept_eula=true que si l'utilisateur \
@@ -278,7 +278,7 @@ charge de chaque cœur (part du serveur vs autres programmes), heap/GC, E/S disq
         ),
         (
             "set_cpu_cores",
-            "Épingle un serveur sur des processeurs logiques (taskset sous Linux, affinité sous Windows), appliqué à chaud. Liste vide = tous les cœurs. \
+            "Épingle un serveur sur des processeurs logiques (taskset), appliqué à chaud. Liste vide = tous les cœurs. \
 Conseil : cœurs physiques entiers, sur le même CCD (3D V-Cache si dispo), éviter les cœurs E.",
             schema(
                 &json!({"server": server_prop(), "cores": {"type": "array", "items": {"type": "integer", "minimum": 0}}}),

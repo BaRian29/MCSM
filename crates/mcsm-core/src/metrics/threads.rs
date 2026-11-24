@@ -99,12 +99,10 @@ pub fn abbreviated(comm: &str) -> Option<(&str, &str)> {
 /// `name` (vrai nom Java) peut-il être affiché par le noyau sous la forme `comm` ?
 ///
 /// Identique, tronqué à la fin ou abrégé au milieu. Évite d'attribuer à un thread le nom
-/// d'un ancien thread dont l'identifiant a été réutilisé. Un nom système inconnu (vide : threads
-/// Windows sans description) ne contredit aucun nom.
+/// d'un ancien thread dont l'identifiant a été réutilisé.
 #[must_use]
 pub fn comm_matches(comm: &str, name: &str) -> bool {
-    comm.is_empty()
-        || comm == name
+    comm == name
         || (comm.len() == COMM_LEN && name.starts_with(comm))
         || abbreviated(comm).is_some_and(|(head, tail)| {
             name.len() > COMM_LEN && name.starts_with(head) && name.ends_with(tail)

@@ -95,36 +95,6 @@ enum Host {
     Unavailable(String),
 }
 
-/// Services démarrés avant la première fenêtre (elle peut n'apparaître que plus tard, au clic
-/// sur l'icône) : socket de contrôle (CLI, Claude) et accès distant.
-struct Startup {
-    host: Host,
-    listener: Option<remote::Listener>,
-    listener_error: Option<String>,
-}
-
-impl Startup {
-    fn begin(manager: &Arc<Manager>) -> Self {
-        let host = match control::serve(manager) {
-            Ok(()) => Host::Serving,
-            Err(e) => Host::Unavailable(e.to_string()),
-        };
-        let (listener, listener_error) = if manager.global().remote.enabled {
-            match remote::serve(manager) {
-                Ok(l) => (Some(l), None),
-                Err(e) => (None, Some(e.to_string())),
-            }
-        } else {
-            (None, None)
-        };
-        Self {
-            host,
-            listener,
-            listener_error,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToastKind {
     Info,
@@ -176,21 +146,19 @@ impl App {
         cc: &eframe::CreationContext<'_>,
         manager: Arc<Manager>,
         shell: Option<Arc<tray::Shell>>,
-        startup: Startup,
     ) -> Self {
-        let Startup {
-            host,
-            listener,
-            listener_error,
-        } = startup;
+        let host = match control::serve(&manager) {
+            Ok(()) => Host::Serving,
+            Err(e) => Host::Unavailable(e.to_string()),
+        };
         let profiles = Profiles::load(manager.paths()).unwrap_or_default();
         let mut app = Self {
             target: Target::Local(Arc::clone(&manager)),
             target_error: None,
             grant: None,
             profiles,
-            listener,
-            listener_error,
+            listener: None,
+            listener_error: None,
             revealed_code: None,
             jobs: Vec::new(),
             claude: claude_tab::ClaudeTab::new(),
@@ -213,6 +181,9 @@ impl App {
         let warnings = app.manager.take_warnings();
         for w in warnings {
             app.toast_error(w);
+        }
+        if app.manager.global().remote.enabled {
+            app.restart_listener();
         }
         app
     }
@@ -432,13 +403,9 @@ impl App {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("MCSM").strong().size(18.0).color(theme::TEXT));
                         ui.label(
-                            RichText::new(if cfg!(windows) {
-                                "Minecraft & Hytale · Windows"
-                            } else {
-                                "Minecraft & Hytale · CachyOS"
-                            })
-                            .small()
-                            .color(theme::MUTED),
+                            RichText::new("Minecraft & Hytale · CachyOS")
+                                .small()
+                                .color(theme::MUTED),
                         );
                     });
                     ui.add_space(24.0);
@@ -682,12 +649,7 @@ fn native_options() -> eframe::NativeOptions {
             .with_title("MCSM — Minecraft & Hytale Server Manager")
             .with_app_id("mcsm")
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([960.0, 600.0])
-            .with_icon(egui::IconData {
-                rgba: tray::icon_rgba(64),
-                width: 64,
-                height: 64,
-            }),
+            .with_min_inner_size([960.0, 600.0]),
         ..Default::default()
     }
 }
@@ -695,30 +657,18 @@ fn native_options() -> eframe::NativeOptions {
 /// Lance l'interface.
 ///
 /// Avec une zone de notification, fermer la fenêtre range MCSM dans l'icône : clic gauche
-/// pour la rouvrir, clic droit → « Quitter » pour arrêter l'application. `hidden` : démarrer
-/// directement dans l'icône (lancement avec la session), la fenêtre s'ouvrant au premier clic.
+/// pour la rouvrir, clic droit → « Quitter » pour arrêter l'application.
 ///
 /// # Errors
 /// Échec d'initialisation de la fenêtre ou des chemins.
-pub fn run(paths: Paths, hidden: bool) -> anyhow::Result<()> {
+pub fn run(paths: Paths) -> anyhow::Result<()> {
     let manager = Manager::open(paths)?;
     let shell = tray::Shell::start(&manager);
-    let mut startup = Some(Startup::begin(&manager));
-    if hidden && let Some(shell) = &shell {
-        match shell.wait_event() {
-            tray::TrayEvent::Show => {}
-            tray::TrayEvent::Quit => {
-                manager.shutdown_all(Duration::from_secs(60));
-                return Ok(());
-            }
-        }
-    }
     let app: Rc<RefCell<Option<App>>> = Rc::default();
     loop {
         let slot = Rc::clone(&app);
         let m = Arc::clone(&manager);
         let sh = shell.clone();
-        let first = startup.take();
         eframe::run_native(
             "mcsm",
             native_options(),
@@ -726,18 +676,7 @@ pub fn run(paths: Paths, hidden: bool) -> anyhow::Result<()> {
                 let mut guard = slot.borrow_mut();
                 match guard.as_mut() {
                     Some(existing) => existing.attach(cc),
-                    None => {
-                        *guard = Some(App::new(
-                            cc,
-                            m,
-                            sh,
-                            first.unwrap_or_else(|| Startup {
-                                host: Host::Unavailable("déjà démarré".into()),
-                                listener: None,
-                                listener_error: None,
-                            }),
-                        ));
-                    }
+                    None => *guard = Some(App::new(cc, m, sh)),
                 }
                 drop(guard);
                 Ok(Box::new(Window(slot)))
@@ -761,10 +700,10 @@ pub fn run(paths: Paths, hidden: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Ouvre un dossier dans le gestionnaire de fichiers (`xdg-open`, Explorateur). Le processus
-/// est attendu dans un fil, pour ne pas laisser de zombie à chaque clic.
+/// Ouvre un dossier dans le gestionnaire de fichiers (`xdg-open`). Le processus est attendu
+/// dans un fil, pour ne pas laisser de zombie à chaque clic.
 pub fn open_folder(path: &std::path::Path) {
-    if let Ok(mut child) = mcsm_core::platform::open_in_file_manager(path) {
+    if let Ok(mut child) = std::process::Command::new("xdg-open").arg(path).spawn() {
         std::thread::spawn(move || child.wait());
     }
 }

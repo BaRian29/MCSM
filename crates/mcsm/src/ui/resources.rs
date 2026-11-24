@@ -445,8 +445,6 @@ fn cores(ui: &mut egui::Ui, live: &Live, topo: &[CpuInfo]) {
                     .color(theme::MUTED),
             );
         });
-        // Windows n'expose pas le dernier cœur de chaque thread : charge totale seulement.
-        let per_thread = live.threads.iter().any(|t| t.cpu.is_some());
         egui::Grid::new("cores")
             .num_columns(3)
             .spacing([10.0, 5.0])
@@ -463,10 +461,7 @@ fn cores(ui: &mut egui::Ui, live: &Live, topo: &[CpuInfo]) {
                         label.color(theme::MUTED.gamma_multiply(0.6))
                     });
                     let resp = split_bar(ui, c.total_pct, c.server_pct, 150.0, 12.0);
-                    let tip = if !per_thread {
-                        "charge totale du cœur (le système n'indique pas où tournent les threads du serveur)"
-                            .to_owned()
-                    } else if c.threads.is_empty() {
+                    let tip = if c.threads.is_empty() {
                         "aucun thread du serveur actif ici".to_owned()
                     } else {
                         format!(
@@ -475,13 +470,8 @@ fn cores(ui: &mut egui::Ui, live: &Live, topo: &[CpuInfo]) {
                         )
                     };
                     resp.on_hover_text(tip);
-                    let text = if per_thread {
-                        format!("{:.0} % · srv {:.0} %", c.total_pct, c.server_pct)
-                    } else {
-                        format!("{:.0} %", c.total_pct)
-                    };
                     ui.label(
-                        RichText::new(text)
+                        RichText::new(format!("{:.0} % · srv {:.0} %", c.total_pct, c.server_pct))
                             .small()
                             .color(if c.allowed { theme::TEXT } else { theme::MUTED }),
                     );

@@ -1,11 +1,11 @@
 # MCSM — Minecraft & Hytale Server Manager
 
-Application Rust (egui) pour gérer les serveurs Minecraft et Hytale installés sur ton PC — **Linux (CachyOS / Arch) et Windows 10/11** — avec un thème inspiré de CachyOS : fond ardoise profond et accent sarcelle/cyan.
+Application Rust (egui) pour gérer les serveurs Minecraft et Hytale installés sur ton PC, avec un thème inspiré de CachyOS : fond ardoise profond et accent sarcelle/cyan.
 
 - **Serveurs vanilla et moddés** : Vanilla, Paper, Fabric, Forge, NeoForge. Tu peux aussi importer un modpack Modrinth (recherche intégrée ou fichier `.mrpack`) ou un serveur déjà présent sur le disque.
 - **Serveurs dédiés Hytale** : installation et mise à jour via le `hytale-downloader` officiel, authentification du serveur en un clic, édition de `config.json`, mods `.zip`/`.jar` (voir plus bas).
 - **Console en direct** : couleurs par niveau de log, envoi de commandes, joueurs connectés, RAM utilisée, uptime.
-- **Configuration** : `server.properties` éditable (les booléens deviennent des cases à cocher), mémoire JVM, choix de Java (détection automatique dans `/usr/lib/jvm`, ou sous Windows dans `Program Files` — Temurin, Oracle, Microsoft, Zulu, Corretto… — selon le Java exigé par le manifeste Mojang), arguments JVM, redémarrage automatique après un crash.
+- **Configuration** : `server.properties` éditable (les booléens deviennent des cases à cocher), mémoire JVM, choix de Java (détection automatique dans `/usr/lib/jvm` selon le Java exigé par le manifeste Mojang), arguments JVM, redémarrage automatique après un crash.
 - **Mods / plugins** : recherche Modrinth filtrée sur le chargeur et la version du serveur. Les dépendances obligatoires sont installées aussi, avec vérification SHA-1. On peut activer ou désactiver un mod (`.jar.disabled`) ou le supprimer.
 - **Ressources par serveur**, rapportées à ce qui lui est **alloué** (voir plus bas) : CPU, RAM, disque, diagnostic du lag, et choix des cœurs CPU du serveur.
 - **Sauvegardes zip** : monde, configuration et mods. Si un serveur Minecraft tourne, `save-off` puis `save-all flush` sont envoyés avant la copie. Les fichiers retéléchargeables (bibliothèques, `Assets.zip` et binaires Hytale) sont exclus, et les archives déjà compressées sont copiées telles quelles.
@@ -27,32 +27,9 @@ cd packaging && makepkg -si
 cargo build --release && ./target/release/mcsm
 ```
 
-## Installation (Windows 10 / 11)
-
-Lance `MCSM-<version>-setup.exe` : installation **par utilisateur, sans droits administrateur**, dans `%LOCALAPPDATA%\Programs\MCSM`, avec raccourci du menu Démarrer et entrée dans « Applications installées ». Options : raccourci sur le bureau, **démarrage avec Windows** (directement dans la zone de notification, `mcsm-gui.exe --tray`) et commande `mcsm` dans le `PATH`. La désinstallation ne supprime jamais tes serveurs ni tes réglages.
-
-```powershell
-winget install EclipseAdoptium.Temurin.21.JDK   # Minecraft 1.20.5 à 1.21.x (17 pour 1.18–1.20.4)
-winget install EclipseAdoptium.Temurin.25.JDK   # Hytale et Minecraft 26.x
-```
-
-Au premier démarrage d'un serveur, autorise Java dans le pare-feu Windows (réseaux privés) ; idem pour `mcsm.exe` si tu actives l'accès distant.
-
-Deux exécutables : `mcsm.exe` (application console : CLI, serveur MCP pour Claude Code) et `mcsm-gui.exe`, petit lanceur sans fenêtre console utilisé par les raccourcis.
-
-### Construire l'installeur depuis CachyOS
-
-```bash
-sudo pacman -S mingw-w64-gcc nsis
-rustup target add x86_64-pc-windows-gnu
-packaging/windows/build.sh            # → target/windows/MCSM-<version>-setup.exe (+ .sha256)
-```
-
-L'exécutable embarque icône, informations de version et manifeste (`crates/mcsm/build.rs`) ; il ne dépend que de DLL système. Le workflow `.github/workflows/windows.yml` fait la même chose sur un runner Windows (MSVC), après Clippy et les tests.
-
 ## Arrière-plan et zone de notification
 
-MCSM place une icône dans la zone de notification, à côté de l'horloge (Linux : protocole `StatusNotifierItem` — KDE Plasma, Xfce, Cinnamon… ; sous GNOME, il faut l'extension *AppIndicator* ; Windows : zone de notification native). `mcsm gui --tray` démarre directement dans l'icône, fenêtre fermée.
+MCSM place une icône dans la zone de notification, à côté de l'horloge (protocole `StatusNotifierItem` : KDE Plasma, Xfce, Cinnamon… ; sous GNOME, il faut l'extension *AppIndicator*).
 
 - **Fermer la fenêtre** (croix, Alt+F4) la retire de l'écran et de la barre des tâches, mais MCSM **continue de tourner** : serveurs, socket pour Claude Code et accès à distance restent actifs.
 - **Clic gauche sur l'icône** : la fenêtre réapparaît, dans l'état où tu l'as laissée.
@@ -260,16 +237,14 @@ mcsm headless        # hôte sans interface (cf. systemctl --user enable --now m
 
 ## Emplacements
 
-| Quoi | Linux | Windows |
-|---|---|---|
-| Serveurs | `~/.local/share/mcsm/servers/<id>/` (chaque dossier contient un `mcsm.toml`) | `%LOCALAPPDATA%\mcsm\data\servers\<id>\` |
-| Sauvegardes | `~/.local/share/mcsm/backups/<id>/` | `%LOCALAPPDATA%\mcsm\data\backups\<id>\` |
-| Configuration | `~/.config/mcsm/config.toml` | `%APPDATA%\mcsm\config\config.toml` |
-| Socket | `$XDG_RUNTIME_DIR/mcsm.sock` | `%LOCALAPPDATA%\mcsm\cache\mcsm.sock` (`AF_UNIX`) |
-| Hôtes distants appairés | `~/.config/mcsm/remotes.toml` (droits 600) | `%APPDATA%\mcsm\config\remotes.toml` |
-| Certificat TLS de l'hôte | `~/.config/mcsm/remote/` (droits 600) | `%APPDATA%\mcsm\config\remote\` |
-
-Sous Windows, ces dossiers du profil ne sont accessibles qu'au compte (ACL du profil) : c'est l'équivalent des droits 600/700 de Linux. Les mondes sont dans `%LOCALAPPDATA%` pour ne pas suivre un profil itinérant.
+| Quoi | Où |
+|---|---|
+| Serveurs | `~/.local/share/mcsm/servers/<id>/` (chaque dossier contient un `mcsm.toml`) |
+| Sauvegardes | `~/.local/share/mcsm/backups/<id>/` |
+| Configuration | `~/.config/mcsm/config.toml` |
+| Socket | `$XDG_RUNTIME_DIR/mcsm.sock` |
+| Hôtes distants appairés | `~/.config/mcsm/remotes.toml` (droits 600) |
+| Certificat TLS de l'hôte | `~/.config/mcsm/remote/` (droits 600) |
 
 La variable `MCSM_HOME=/chemin` place tout sous un même dossier, ce qui est pratique pour les tests.
 
@@ -284,17 +259,13 @@ crates/
     install/        installeurs mojang, paper (Fill v3), fabric, forge/neoforge
     hytale.rs       hytale-downloader, config.json, authentification
     remote/         accès distant : mod (codes, rôles, identité TLS), host (écoute), client
-    control.rs      protocole JSON (socket AF_UNIX, Linux et Windows) — une requête = un outil MCP
-    platform/       ce qui dépend de l'OS : unix (droits, taskset, xdg-open, df), windows (API Win32 :
-                    affinité, topologie CPU, espace disque, JDK de Program Files)
-    metrics/        ressources : threads (rôles, noms abrégés, mondes Hytale), probe (/proc ou Win32),
-                    procfs, jvm (hsperfdata, jcmd), storage, diagnose
+    control.rs      protocole JSON (socket Unix) — une requête = un outil MCP
+    metrics/        ressources : threads (rôles, noms abrégés, mondes Hytale), procfs, jvm (hsperfdata,
+                    jcmd), storage, diagnose
     topology.rs, files.rs, backup.rs, fsutil.rs (écritures atomiques, chemins confinés), sync.rs,
     ansi.rs, modrinth, mrpack…
   mcsm/             binaire : GUI egui (thème CachyOS, onglets serveur dans ui/servers/),
-                    icône de notification (ksni sous Linux, tray-icon sous Windows), serveur MCP
-                    stdio, CLI, pilotage de `claude` ; bin/mcsm-gui.rs : lanceur Windows sans console
-packaging/windows/  installeur NSIS (mcsm.nsi), guide LISEZMOI.txt, build.sh
+                    icône de notification (ksni), serveur MCP stdio, CLI, pilotage de `claude`
   mcsm-android/     client Android (egui + android-activity) de l'accès distant, construit avec cargo-apk
 ```
 
@@ -308,7 +279,7 @@ packaging/windows/  installeur NSIS (mcsm.nsi), guide LISEZMOI.txt, build.sh
 - Avec l'icône de notification, la fenêtre est recréée à chaque réouverture : sur Wayland, le gestionnaire de fenêtres peut la placer ailleurs qu'avant.
 - Quand `mcsm headless` tourne, la GUI ne peut pas héberger le socket local : utilise l'un ou l'autre sur un même PC. L'interface peut en revanche se connecter au headless d'un autre PC via l'accès à distance.
 - À distance, l'onglet Claude ne peut pas lire ni modifier directement les fichiers de l'hôte. Il passe uniquement par les outils MCSM.
-- Les mesures reposent sur `/proc` (Linux) ou l'API Win32 (Windows). Sous Linux, la part du serveur affichée par cœur est une approximation (dernier cœur utilisé par chaque thread) ; Windows n'indiquant pas où tourne chaque thread, seule la charge totale de chaque cœur y est affichée. Sous Windows, les E/S comptent toutes les entrées/sorties du processus (disque et réseau), et l'épinglage CPU porte sur les 64 premiers processeurs logiques. Le TPS exact n'est pas lu : utilise `spark` pour un profilage fin. Les threads virtuels Java ne sont pas des threads système : ils s'exécutent sur les workers `ForkJoinPool-N-worker`, et leur charge est comptée dans « Pool parallèle », sans détail par tâche.
+- Les mesures reposent sur `/proc` : Linux uniquement. La part du serveur affichée par cœur est une approximation (dernier cœur utilisé par chaque thread). Le TPS exact n'est pas lu : utilise `spark` pour un profilage fin. Les threads virtuels Java ne sont pas des threads système : ils s'exécutent sur les workers `ForkJoinPool-N-worker`, et leur charge est comptée dans « Pool parallèle », sans détail par tâche.
 - Les modpacks Quilt ne sont pas supportés. Il n'y a pas encore de restauration de sauvegarde en un clic (le zip est à extraire à la main).
 - Hytale : la liste des joueurs connectés n'est pas encore détectée (format de log non documenté), et l'URL du téléchargeur est repérée par heuristique (`user_code=`). Le téléchargeur officiel n'existe qu'en x86_64 et arm64.
 - Les vieux Forge (< 1.17) se lancent via leur jar universel ; selon la version, il peut être nécessaire de choisir Java 8 dans la configuration.

@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 
@@ -36,34 +36,21 @@ pub enum Event {
 /// Trouve l'exécutable `claude` (PATH, puis emplacements d'installation courants).
 #[must_use]
 pub fn find_binary() -> Option<PathBuf> {
-    // Sous Windows : `claude.exe` (installeur natif) avant `claude.cmd` (npm).
-    let names: &[&str] = if cfg!(windows) {
-        &["claude.exe", "claude.cmd"]
-    } else {
-        &["claude"]
-    };
+    let from_path = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .map(|dir| dir.join("claude"));
     let home = dirs::home_dir();
-    let dirs_in_path: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
     let usual = [
-        ".local/bin",
-        ".claude/local",
-        ".npm-global/bin",
-        "AppData/Roaming/npm",
+        ".local/bin/claude",
+        ".claude/local/claude",
+        ".npm-global/bin/claude",
     ]
     .into_iter()
     .filter_map(|rel| home.as_ref().map(|h| h.join(rel)));
-    names
-        .iter()
-        .flat_map(|name| {
-            dirs_in_path
-                .iter()
-                .cloned()
-                .chain(usual.clone())
-                .chain(std::iter::once(PathBuf::from("/usr/bin")))
-                .map(move |dir| dir.join(name))
-        })
+    from_path
+        .chain(usual)
+        .chain(std::iter::once(PathBuf::from("/usr/bin/claude")))
         .find(|p| p.is_file())
 }
 
@@ -258,7 +245,7 @@ pub fn spawn(
 ) -> std::io::Result<Run> {
     write_mcp_config(&opts.mcp_config, &opts.exe, &opts.mcp_args)?;
     let system = format!(
-        "Tu es l'assistant intégré à MCSM, un gestionnaire de serveurs Minecraft et Hytale sur {os}. \
+        "Tu es l'assistant intégré à MCSM, un gestionnaire de serveurs Minecraft et Hytale sur CachyOS (Arch Linux). \
 Agis via les outils mcp__mcsm__* (liste d'abord les serveurs si besoin). Réponds en français, \
 de façon concise. N'accepte jamais l'EULA Minecraft sans l'accord explicite de l'utilisateur. \
 Pour les fichiers des serveurs, utilise list_files/read_file/edit_file de MCSM. \
@@ -285,10 +272,9 @@ Paramètres → Console). "
 cœurs, création de serveur, et les fichiers server.properties, ops.json, listes, datapacks, mods, plugins) : \
 explique-lui quoi changer, ou qu'il peut l'autoriser dans Paramètres → Configuration. "
         },
-        opts.context,
-        os = mcsm_core::platform::SYSTEM_NAME,
+        opts.context
     );
-    let mut cmd = mcsm_core::platform::command(&opts.binary);
+    let mut cmd = Command::new(&opts.binary);
     cmd.arg("-p")
         .arg(prompt)
         .args(["--output-format", "stream-json", "--verbose"])
@@ -368,10 +354,10 @@ pub fn register_mcp(
 ) -> std::io::Result<String> {
     // `mcsm` pour ce PC, `mcsm-<hôte>` pour un hôte distant.
     let name = remote.map_or_else(|| "mcsm".to_owned(), |r| format!("mcsm-{r}"));
-    let _ = mcsm_core::platform::command(binary)
+    let _ = Command::new(binary)
         .args(["mcp", "remove", "--scope", "user", &name])
         .output();
-    let mut cmd = mcsm_core::platform::command(binary);
+    let mut cmd = Command::new(binary);
     cmd.args(["mcp", "add", "--scope", "user", &name, "--"])
         .arg(exe)
         .arg("mcp");

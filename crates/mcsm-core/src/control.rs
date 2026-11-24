@@ -1,8 +1,9 @@
-//! Protocole de contrôle (JSON par ligne sur socket local `AF_UNIX`, Linux comme Windows)
-//! partagé par la GUI, la CLI et le serveur MCP.
+//! Protocole de contrôle (JSON par ligne sur socket Unix) partagé par la GUI, la CLI et le serveur MCP.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +16,6 @@ use crate::install::{self, CreateSpec};
 use crate::manager::{Manager, Settings};
 use crate::model::{FlavorKind, HytaleAuth, Memory};
 use crate::modrinth;
-use crate::platform::{UnixListener, UnixStream};
 
 /// Une requête. Le nom de l'opération sert aussi de nom d'outil MCP.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -644,7 +644,7 @@ fn respond(manager: &Manager, line: &str) -> Wire {
     }
 }
 
-/// Publie le gestionnaire sur le socket local (thread en arrière-plan).
+/// Publie le gestionnaire sur le socket Unix (thread en arrière-plan).
 ///
 /// # Errors
 /// Une autre instance écoute déjà, ou le socket ne peut pas être créé.
@@ -655,7 +655,7 @@ pub fn serve(manager: &Arc<Manager>) -> Result<()> {
     }
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path).at(&path)?;
-    crate::platform::restrict_file(&path).at(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).at(&path)?;
     let manager = Arc::downgrade(manager);
     std::thread::spawn(move || {
         listener.incoming().flatten().for_each(|stream| {

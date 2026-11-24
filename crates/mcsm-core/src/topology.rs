@@ -103,11 +103,7 @@ pub fn parse_cache_size(text: &str) -> Option<u64> {
     num.parse::<u64>().ok().and_then(|n| n.checked_mul(mult))
 }
 
-/// Fichier de `/sys` (jamais sous Windows, où `/sys/…` viserait la racine du lecteur courant).
 fn read(path: &Path) -> Option<String> {
-    if cfg!(windows) {
-        return None;
-    }
     std::fs::read_to_string(path).ok()
 }
 
@@ -118,16 +114,6 @@ fn read_u32(path: &Path) -> Option<u32> {
 /// Processeurs logiques en ligne.
 #[must_use]
 pub fn online() -> Vec<u32> {
-    #[cfg(windows)]
-    {
-        let cpus: Vec<u32> = crate::platform::windows::topology()
-            .iter()
-            .map(|c| c.cpu)
-            .collect();
-        if !cpus.is_empty() {
-            return cpus;
-        }
-    }
     read(Path::new("/sys/devices/system/cpu/online"))
         .map(|t| parse_cpu_list(&t))
         .filter(|l| !l.is_empty())
@@ -137,16 +123,9 @@ pub fn online() -> Vec<u32> {
         })
 }
 
-/// Détecte la topologie (`/sys` sous Linux, `GetLogicalProcessorInformationEx` sous Windows).
+/// Détecte la topologie.
 #[must_use]
 pub fn detect() -> Vec<CpuInfo> {
-    #[cfg(windows)]
-    {
-        let topo = crate::platform::windows::topology();
-        if !topo.is_empty() {
-            return topo;
-        }
-    }
     let base = Path::new("/sys/devices/system/cpu");
     let p_cores = read(Path::new("/sys/devices/cpu_core/cpus")).map(|t| parse_cpu_list(&t));
     let e_cores = read(Path::new("/sys/devices/cpu_atom/cpus")).map(|t| parse_cpu_list(&t));

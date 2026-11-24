@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
 
@@ -108,7 +109,7 @@ impl Manager {
     /// Change les cœurs alloués ; appliqué immédiatement si le serveur tourne.
     ///
     /// # Errors
-    /// Cœur inexistant, serveur inconnu ou échec de l'épinglage (`taskset`, affinité Win32).
+    /// Cœur inexistant, serveur inconnu ou échec de `taskset`.
     pub fn set_cpu(&self, key: &str, cpu: CpuAllocation) -> Result<()> {
         let online = topology::online();
         if let Some(bad) = cpu
@@ -128,8 +129,16 @@ impl Manager {
         }
         if let Some(pid) = self.snapshot(&id).pid {
             let list = topology::format_cpu_list(entry.config.cpu.cores().unwrap_or(&online));
-            let cpus = entry.config.cpu.cores().unwrap_or(&online);
-            crate::platform::repin(pid, cpus).map_err(Error::Invalid)?;
+            let out = Command::new("taskset")
+                .args(["-a", "-p", "-c", &list, &pid.to_string()])
+                .output()
+                .map_err(|e| Error::Invalid(format!("taskset : {e}")))?;
+            if !out.status.success() {
+                return Err(Error::Invalid(format!(
+                    "taskset : {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )));
+            }
             lock(&self.runtime(&id)).push(Stream::Mcsm, format!("⚙ Cœurs alloués : {list}"));
         }
         self.notify();
