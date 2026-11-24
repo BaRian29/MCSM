@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/mcsm-core", "crates/mcsm"]
 
 [workspace.package]
-version = "0.9.9"
+version = "0.10.0"
 edition = "2024"
 license = "MIT"
 rust-version = "1.88"
@@ -30,6 +30,11 @@ clap = "4"
 eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "links", "wayland", "x11"] }
 egui = { version = "0.37", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
 rfd = "0.15"
+ksni = { version = "0.3.7", default-features = false, features = ["blocking", "async-io"] }
+windows-sys = "0.61"
+uds_windows = "1.2"
+tray-icon = { version = "0.26", default-features = false }
+embed-resource = "3"
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }

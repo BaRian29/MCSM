@@ -1,7 +1,6 @@
 //! Occupation disque d'un serveur (mondes Minecraft et Hytale, mods, journaux…).
 
 use std::path::Path;
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
@@ -43,17 +42,7 @@ fn dir_size(path: &Path) -> u64 {
 /// Espace libre (octets) sur le système de fichiers de `path`.
 #[must_use]
 pub fn disk_free(path: &Path) -> Option<u64> {
-    let out = Command::new("df")
-        .args(["-B1", "--output=avail"])
-        .arg(path)
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .nth(1)?
-        .trim()
-        .parse()
-        .ok()
+    crate::platform::disk_free(path)
 }
 
 /// Mesure l'occupation disque (parcours complet : à appeler hors du thread d'interface).

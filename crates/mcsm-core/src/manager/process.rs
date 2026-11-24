@@ -1,7 +1,7 @@
 //! Cycle de vie des processus : démarrage, arrêt, console.
 
 use std::io::{BufRead, BufReader, Read};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -10,7 +10,7 @@ use super::{Manager, STOP_GRACE, eula_accepted, is_hytale, lock};
 use crate::error::{Error, IoContext, Result};
 use crate::hytale;
 use crate::model::{Launch, LogLine, RunState, ServerId, Stream};
-use crate::topology;
+use crate::platform;
 
 impl Manager {
     // ---------------------------------------------------------------- processus
@@ -33,23 +33,19 @@ impl Manager {
         if guard.state.is_alive() {
             return Err(Error::AlreadyRunning(entry.config.name));
         }
-        // Épinglage CPU : `taskset` exécute ensuite Java dans le même processus (même PID).
-        let mut cmd = entry.config.cpu.cores().map_or_else(
-            || Command::new(&java),
-            |cores| {
-                let mut c = Command::new("taskset");
-                c.arg("-c").arg(topology::format_cpu_list(cores)).arg(&java);
-                c
-            },
-        );
+        // Épinglage CPU : `taskset` sous Linux (même PID), masque d'affinité sous Windows.
+        let mut cmd = platform::launcher(&java, entry.config.cpu.cores());
         cmd.arg(format!("-Xms{}M", entry.config.memory.min_mb()))
             .arg(format!("-Xmx{}M", entry.config.memory.max_mb()))
             .args(&entry.config.jvm_args);
         match &entry.config.launch {
             Launch::Jar { jar } => cmd.arg("-jar").arg(jar).arg("nogui"),
-            Launch::ArgsFile { args_file } => {
-                cmd.arg(format!("@{}", args_file.display())).arg("nogui")
-            }
+            Launch::ArgsFile { args_file } => cmd
+                .arg(format!(
+                    "@{}",
+                    platform::args_file(&entry.dir, args_file).display()
+                ))
+                .arg("nogui"),
             Launch::Hytale {
                 jar,
                 assets,
@@ -81,6 +77,9 @@ impl Manager {
                 entry.config.memory.max_mb()
             ),
         );
+        if let Err(e) = platform::pin_after_spawn(child.id(), entry.config.cpu.cores()) {
+            guard.push(Stream::Mcsm, format!("⚠ Cœurs non appliqués : {e}"));
+        }
         guard.child = Some(child);
         guard.state = RunState::Starting;
         guard.stop_requested = false;

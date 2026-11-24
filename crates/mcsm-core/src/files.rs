@@ -55,11 +55,15 @@ pub struct Written {
 /// Vérifie la forme d'un chemin relatif (pur, sans accès disque).
 ///
 /// # Errors
-/// Chemin vide, absolu ou contenant `..`.
+/// Chemin vide, absolu, contenant `..`, ou (Windows) un nom que le système réinterprète.
 pub fn check_relative(rel: &str) -> Result<PathBuf> {
     let trimmed = rel.trim().trim_start_matches("./");
     let path = Path::new(trimmed);
-    let ok = !trimmed.is_empty() && crate::fsutil::is_contained(path);
+    let ok = !trimmed.is_empty()
+        && crate::fsutil::is_contained(path)
+        && crate::fsutil::normal_parts(path)
+            .iter()
+            .all(|part| plain_name(part));
     if ok {
         Ok(path.to_path_buf())
     } else {
@@ -67,25 +71,57 @@ pub fn check_relative(rel: &str) -> Result<PathBuf> {
     }
 }
 
-/// Chemin protégé contre l'écriture ?
+/// Noms de périphériques réservés par Windows (quelle que soit l'extension).
+const RESERVED_NAMES: [&str; 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// Composant de chemin désignant bien le fichier qu'il nomme.
+///
+/// Sous Windows, le système retire les points et espaces finaux (`mcsm.toml.` = `mcsm.toml`),
+/// ouvre un flux alterné après `:` (`eula.txt:x`), résout les noms courts 8.3 (`MCSM~1.TOM`) et
+/// les périphériques (`NUL`, `COM1.txt`) : ces formes contourneraient les protections par nom.
+#[must_use]
+pub fn plain_name(part: &str) -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    let lower = part.to_ascii_lowercase();
+    let stem = lower.split('.').next().unwrap_or_default();
+    let short_name = part
+        .split_once('~')
+        .is_some_and(|(_, rest)| rest.starts_with(|c: char| c.is_ascii_digit()));
+    !part.ends_with(['.', ' '])
+        && !part
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+        && !short_name
+        && !RESERVED_NAMES.contains(&stem.trim_end())
+}
+
+/// Chemin protégé contre l'écriture ? (Casse ignorée : Windows ne la distingue pas.)
 #[must_use]
 pub fn is_protected(rel: &Path) -> bool {
-    rel == Path::new(CONFIG_FILE)
-        || rel
-            .components()
-            .next()
-            .is_some_and(|c| c.as_os_str() == "libraries")
+    let parts = crate::fsutil::normal_parts(rel);
+    let lower = |s: &String| s.to_ascii_lowercase();
+    (parts.len() == 1 && parts.first().map(lower).as_deref() == Some(CONFIG_FILE))
+        || parts
+            .first()
+            .is_some_and(|first| lower(first) == "libraries")
 }
 
 /// Fichiers d'identifiants (Hytale) : ni lus, ni modifiés, ni supprimés par les outils,
 /// quel que soit le rôle — ils permettraient d'usurper le compte lié au serveur.
 const SECRET_FILES: [&str; 2] = ["auth.enc", "auth.key"];
 
-/// Fichier d'identifiants inaccessible ?
+/// Fichier d'identifiants inaccessible ? (Casse ignorée.)
 #[must_use]
 pub fn is_secret(rel: &Path) -> bool {
-    rel.file_name()
-        .is_some_and(|n| SECRET_FILES.iter().any(|s| n == *s))
+    rel.file_name().is_some_and(|n| {
+        let name = n.to_string_lossy().to_ascii_lowercase();
+        SECRET_FILES.contains(&name.as_str())
+    })
 }
 
 /// Résout `rel` dans `root` en refusant toute sortie, y compris par lien symbolique.
@@ -114,8 +150,10 @@ fn resolve(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf)> {
     }
 }
 
+/// Chemin relatif affiché, toujours avec `/` (identique sous Windows pour Claude, la CLI et
+/// les clients distants).
 fn display(rel: &Path) -> String {
-    rel.to_string_lossy().into_owned()
+    crate::fsutil::normal_parts(rel).join("/")
 }
 
 /// Liste un dossier (récursif : 6 niveaux, 1500 entrées, dossiers lourds ignorés).
@@ -334,8 +372,8 @@ const CODE_DIRS: [&str; 6] = [
 ];
 
 /// Extensions de code, de scripts ou d'archives chargés par le serveur (`KubeJS`, `CraftTweaker`,
-/// `ComputerCraft`, scripts Groovy/Python/shell…).
-const CODE_EXTENSIONS: [&str; 13] = [
+/// `ComputerCraft`, scripts Groovy/Python/shell, scripts et binaires Windows…).
+const CODE_EXTENSIONS: [&str; 19] = [
     "jar",
     "zip",
     "class",
@@ -349,6 +387,12 @@ const CODE_EXTENSIONS: [&str; 13] = [
     "groovy",
     "py",
     "sh",
+    "bat",
+    "cmd",
+    "ps1",
+    "vbs",
+    "exe",
+    "dll",
 ];
 
 /// Données de mods de permissions (rangs, groupes) stockées en texte.
@@ -415,6 +459,32 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn protections_ignore_case() {
+        assert!(is_protected(Path::new("MCSM.TOML")));
+        assert!(is_protected(Path::new("Libraries/x/win_args.txt")));
+        assert!(!is_protected(Path::new("config/mcsm.toml")));
+        assert!(is_secret(Path::new("universe/AUTH.ENC")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_aliases_are_refused() {
+        for bad in [
+            "mcsm.toml.",
+            "config /mod.toml",
+            "eula.txt:flux",
+            "MCSM~1.TOM",
+            "NUL",
+            "config/com1.txt",
+            "config/aux .json",
+        ] {
+            assert!(check_relative(bad).is_err(), "{bad}");
+        }
+        assert!(check_relative("config/a.b.toml").is_ok());
+        assert!(check_relative("world~nether/level.dat").is_ok());
+    }
+
     fn sandbox(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("mcsm-files-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -433,6 +503,7 @@ mod tests {
         assert!(!is_protected(Path::new("config/mcsm.toml")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn symlink_escape_is_refused() {
         let dir = sandbox("link");

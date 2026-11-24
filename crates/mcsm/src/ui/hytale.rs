@@ -144,10 +144,13 @@ fn status_row(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, status: AuthS
 (« Failed to get hardware UUID »). Le serveur reste authentifié jusqu'à son arrêt, mais il faudra \
 se reconnecter au prochain démarrage.",
                     );
-                    ui.label(muted(
+                    ui.label(muted(if cfg!(windows) {
+                        "Vérifie que le service « Windows Management Instrumentation » fonctionne (identifiant \
+matériel), puis redémarre le serveur et reconnecte-le une dernière fois."
+                    } else {
                         "Vérifie que /etc/machine-id existe et n'est pas vide (sinon : sudo systemd-machine-id-setup), \
-puis redémarre le serveur et reconnecte-le une dernière fois.",
-                    ));
+puis redémarre le serveur et reconnecte-le une dernière fois."
+                    }));
                 });
         }
         AuthStatus::Unknown | AuthStatus::NeedsLogin | AuthStatus::Pending => {

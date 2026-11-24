@@ -1,0 +1,46 @@
+MCSM — Minecraft & Hytale Server Manager (Windows)
+==================================================
+
+Démarrage
+---------
+Lance MCSM depuis le menu Démarrer. Fermer la fenêtre range MCSM dans la zone de
+notification (à côté de l'horloge) : les serveurs continuent de tourner. Clic gauche
+sur l'icône pour rouvrir, clic droit → Quitter pour tout arrêter proprement.
+
+Java
+----
+Minecraft et Hytale ont besoin de Java. MCSM détecte les JDK installés dans
+Program Files (Temurin, Oracle, Microsoft, Zulu, Corretto, BellSoft…), dans
+%USERPROFILE%\.jdks et via JAVA_HOME. Le plus simple, dans un terminal :
+
+    winget install EclipseAdoptium.Temurin.25.JDK   (Hytale, Minecraft 26.x)
+    winget install EclipseAdoptium.Temurin.21.JDK   (Minecraft 1.20.5 à 1.21.x)
+    winget install EclipseAdoptium.Temurin.17.JDK   (Minecraft 1.18 à 1.20.4)
+
+Puis Paramètres → Java → ⟳ dans MCSM.
+
+Pare-feu
+--------
+Au premier démarrage d'un serveur, Windows demande d'autoriser « Java(TM) Platform
+SE binary » (ou OpenJDK) : accepte sur les réseaux privés. De même pour mcsm.exe si
+tu actives l'accès distant (application Android, autre PC). Pour jouer depuis
+Internet, redirige aussi le port sur ta box : TCP 25565 (Minecraft), UDP 5520 (Hytale).
+
+Claude Code
+-----------
+Installe Claude Code (installeur natif : claude.exe), puis dans MCSM :
+Paramètres → Claude → « Enregistrer (protégé) ». En ligne de commande (si l'option
+PATH a été cochée) : mcsm register-claude --safe
+
+Où sont mes données ?
+---------------------
+Serveurs, mondes, sauvegardes : %LOCALAPPDATA%\mcsm\data
+Réglages, codes d'accès distant : %APPDATA%\mcsm\config
+La désinstallation ne supprime jamais ces dossiers.
+
+Limites connues sous Windows
+----------------------------
+- Onglet Ressources : Windows n'indique pas sur quel cœur tourne chaque thread ;
+  la charge par cœur affichée est la charge totale du cœur.
+- Les E/S affichées comptent toutes les entrées/sorties du processus (disque et réseau).
+- Épinglage CPU : 64 premiers processeurs logiques (groupe 0).

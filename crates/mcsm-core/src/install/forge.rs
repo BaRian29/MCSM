@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::Deserialize;
 
@@ -171,7 +170,7 @@ pub fn install(
     step("Téléchargement de l'installeur");
     http::download(&url, &installer, None, progress)?;
     step("Exécution de l'installeur (peut prendre quelques minutes)");
-    let output = Command::new(java)
+    let output = crate::platform::command(java)
         .arg("-jar")
         .arg(&installer)
         .arg("--installServer")
@@ -193,15 +192,18 @@ pub fn install(
     Ok((version, launch))
 }
 
-/// Trouve `unix_args.txt` (Forge ≥ 1.17) ou à défaut le jar Forge à la racine.
+/// Trouve le fichier d'arguments de la plateforme (`unix_args.txt` / `win_args.txt`, Forge ≥ 1.17)
+/// ou à défaut le jar Forge à la racine.
 ///
 /// # Errors
 /// Rien de lançable trouvé.
 pub fn find_launch(dir: &Path) -> Result<Launch> {
-    if let Some(args) = find_file(&dir.join("libraries"), "unix_args.txt", 8) {
+    if let Some(args) = find_file(&dir.join("libraries"), crate::platform::ARGS_FILE, 8) {
+        // Séparateurs `/` : le chemin enregistré reste valable sous Linux comme sous Windows.
         let rel = args
             .strip_prefix(dir)
             .map_or_else(|_| args.clone(), Path::to_path_buf);
+        let rel = PathBuf::from(crate::fsutil::normal_parts(&rel).join("/"));
         return Ok(Launch::ArgsFile { args_file: rel });
     }
     std::fs::read_dir(dir)

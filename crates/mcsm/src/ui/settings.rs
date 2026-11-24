@@ -166,7 +166,13 @@ fn java_card(app: &App, ui: &mut egui::Ui) {
         });
         let javas = app.manager.javas();
         if javas.is_empty() {
-            ui.label(RichText::new("Aucune JVM trouvée dans /usr/lib/jvm.").color(theme::WARN));
+            ui.label(
+                RichText::new(format!(
+                    "Aucune JVM trouvée ({}).",
+                    mcsm_core::platform::JAVA_LOCATIONS
+                ))
+                .color(theme::WARN),
+            );
         }
         for j in &javas {
             ui.horizontal(|ui| {
@@ -179,7 +185,12 @@ fn java_card(app: &App, ui: &mut egui::Ui) {
                 .small()
                 .color(theme::MUTED),
         );
-        ui.label(RichText::new("sudo pacman -S jdk21-openjdk jdk17-openjdk jdk8-openjdk").monospace().small());
+        let hint = if cfg!(windows) {
+            "winget install EclipseAdoptium.Temurin.21.JDK (17, 8 : même commande)".to_owned()
+        } else {
+            "sudo pacman -S jdk21-openjdk jdk17-openjdk jdk8-openjdk".to_owned()
+        };
+        ui.label(RichText::new(hint).monospace().small());
     });
 }
 

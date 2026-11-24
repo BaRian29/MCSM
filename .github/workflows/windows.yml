@@ -1,0 +1,37 @@
+# Installeur Windows : Clippy et tests sur Windows, puis exécutables MSVC et installeur NSIS.
+name: Windows
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Clippy
+        run: cargo clippy --workspace --exclude mcsm-android --all-targets
+      - name: Tests
+        run: cargo test --workspace --exclude mcsm-android
+      - name: Compilation
+        run: cargo build --release -p mcsm
+      - name: Installeur
+        shell: bash
+        run: |
+          if ! command -v makensis >/dev/null; then
+            choco install nsis -y --no-progress
+            export PATH="/c/Program Files (x86)/NSIS:$PATH"
+          fi
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          makensis -V2 -DVERSION="$version" -DBINDIR="$PWD/target/release" \
+            -DOUTFILE="$PWD/MCSM-$version-setup.exe" packaging/windows/mcsm.nsi
+          sha256sum "MCSM-$version-setup.exe" > "MCSM-$version-setup.exe.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MCSM-windows
+          path: MCSM-*-setup.exe*

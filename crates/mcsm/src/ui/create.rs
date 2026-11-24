@@ -472,7 +472,10 @@ une URL d'autorisation s'affiche dans la tâche en bas de la fenêtre : ouvre-la
 (une seule fois, les identifiants sont ensuite conservés chiffrés).",
         );
         ui.label(
-            RichText::new("Prérequis : Java 25 (sudo pacman -S jdk-openjdk), port UDP ouvert sur le pare-feu / la box.")
+            RichText::new(format!(
+                "Prérequis : Java 25 ({}), port UDP ouvert sur le pare-feu / la box.",
+                mcsm_core::platform::java_install_hint(25)
+            ))
                 .small()
                 .color(theme::MUTED),
         );

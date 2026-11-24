@@ -51,7 +51,10 @@ impl GlobalConfig {
             return Ok(Self::default());
         }
         let text = std::fs::read_to_string(&file).at(&file)?;
-        toml::from_str(&text).map_err(|source| Error::TomlDe { path: file, source })
+        toml::from_str(&text).map_err(|source| Error::TomlDe {
+            path: file,
+            source: Box::new(source),
+        })
     }
 
     /// Sauvegarde la configuration.
@@ -72,7 +75,10 @@ impl GlobalConfig {
 pub fn load_config(dir: &Path) -> Result<ServerConfig> {
     let file = dir.join(CONFIG_FILE);
     let text = std::fs::read_to_string(&file).at(&file)?;
-    toml::from_str(&text).map_err(|source| Error::TomlDe { path: file, source })
+    toml::from_str(&text).map_err(|source| Error::TomlDe {
+        path: file,
+        source: Box::new(source),
+    })
 }
 
 /// Écrit `mcsm.toml` dans un dossier serveur.

@@ -55,21 +55,10 @@ pub fn level(line: &str) -> Level {
     }
 }
 
-/// Mémoire résidente (Mio) d'un processus via `/proc/<pid>/status`.
+/// Mémoire résidente (Mio) d'un processus (`/proc/<pid>/status`, mémoire de travail Windows).
 #[must_use]
 pub fn rss_mb(pid: u32) -> Option<u64> {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    parse_vmrss_kb(&status).map(|kb| kb / 1024)
-}
-
-fn parse_vmrss_kb(status: &str) -> Option<u64> {
-    status
-        .lines()
-        .find_map(|l| l.strip_prefix("VmRSS:"))?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
+    crate::metrics::rss_kb(pid).map(|kb| kb / 1024)
 }
 
 #[cfg(test)]
@@ -99,10 +88,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_rss() {
-        assert_eq!(
-            parse_vmrss_kb("Name:\tjava\nVmRSS:\t  204800 kB\n"),
-            Some(204_800)
-        );
+    fn reads_own_rss() {
+        assert!(rss_mb(std::process::id()).is_some());
     }
 }

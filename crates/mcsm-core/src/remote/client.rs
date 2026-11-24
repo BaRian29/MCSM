@@ -57,7 +57,10 @@ impl Profiles {
             return Ok(Self::default());
         }
         let text = std::fs::read_to_string(&file).at(&file)?;
-        toml::from_str(&text).map_err(|source| Error::TomlDe { path: file, source })
+        toml::from_str(&text).map_err(|source| Error::TomlDe {
+            path: file,
+            source: Box::new(source),
+        })
     }
 
     /// Enregistre les profils avec des droits restreints.

@@ -2,7 +2,8 @@
 //!
 //! - [`manager::Manager`] : registre des serveurs, processus, tâches de fond ;
 //! - [`install`] / [`mrpack`] / [`modrinth`] : vanilla, Paper, Fabric, Forge, `NeoForge`, modpacks ;
-//! - [`control`] : protocole JSON sur socket Unix, utilisé par la CLI et le serveur MCP de Claude.
+//! - [`control`] : protocole JSON sur socket local, utilisé par la CLI et le serveur MCP de Claude ;
+//! - [`platform`] : ce qui dépend du système (Linux, Windows).
 
 pub mod ansi;
 pub mod backup;
@@ -22,6 +23,7 @@ pub mod model;
 pub mod modrinth;
 pub mod mrpack;
 pub mod paths;
+pub mod platform;
 pub mod properties;
 pub mod registry;
 pub mod remote;

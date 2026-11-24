@@ -10,10 +10,17 @@ use sha1::Digest as _;
 
 use crate::error::{Error, IoContext, Result};
 
+#[cfg(windows)]
 const USER_AGENT: &str = concat!(
     "mcsm/",
     env!("CARGO_PKG_VERSION"),
-    " (Minecraft Server Manager; Arch Linux)"
+    " (Minecraft Server Manager; Windows)"
+);
+#[cfg(not(windows))]
+const USER_AGENT: &str = concat!(
+    "mcsm/",
+    env!("CARGO_PKG_VERSION"),
+    " (Minecraft Server Manager; Linux)"
 );
 
 /// Somme de contrôle attendue pour un téléchargement.

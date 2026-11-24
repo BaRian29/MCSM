@@ -10,6 +10,18 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use mcsm_core::control::{self, Request};
 use mcsm_core::{Manager, Paths, remote};
 
+/// Sous-commande `gui` (`--tray` : démarrage dans la zone de notification).
+fn gui_command() -> Command {
+    Command::new("gui")
+                .about("Ouvre l'interface graphique (défaut)")
+                .arg(
+                    Arg::new("tray")
+                        .long("tray")
+                        .action(ArgAction::SetTrue)
+                        .help("Démarre dans la zone de notification, fenêtre fermée (lancement avec la session)"),
+                )
+}
+
 // Note : l'API « builder » de clap est utilisée plutôt que les dérivations, car ces dernières
 // génèrent un `#[allow(clippy::restriction)]` incompatible avec `forbid(undocumented_unsafe_blocks)`.
 fn cli() -> Command {
@@ -28,10 +40,10 @@ fn cli() -> Command {
         .version(env!("CARGO_PKG_VERSION"))
         .about("Gestionnaire de serveurs Minecraft (vanilla & moddés) et Hytale avec intégration Claude Code")
         .arg(remote().global(true))
-        .subcommand(Command::new("gui").about("Ouvre l'interface graphique (défaut)"))
+        .subcommand(gui_command())
         .subcommand(
             Command::new("headless")
-                .about("Héberge les serveurs sans interface (ex. service systemd utilisateur)"),
+                .about("Héberge les serveurs sans interface (service systemd utilisateur, tâche planifiée Windows…)"),
         )
         .subcommand(
             Command::new("mcp")
@@ -221,7 +233,8 @@ fn main() -> anyhow::Result<()> {
     let remote_name = matches.get_one::<String>("remote").cloned();
     let target = || cli::Target::new(&paths, remote_name.as_deref());
     match matches.subcommand() {
-        None | Some(("gui", _)) => ui::run(paths),
+        None => ui::run(paths, false),
+        Some(("gui", m)) => ui::run(paths, m.get_flag("tray")),
         Some(("headless", _)) => headless(paths),
         Some(("mcp", m)) => mcp::run(
             remote_name.as_deref(),

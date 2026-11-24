@@ -50,10 +50,14 @@ pub struct PackInfo {
 /// Joint un chemin relatif d'archive en refusant toute sortie du dossier.
 ///
 /// # Errors
-/// [`Error::UnsafePath`] pour les chemins absolus ou contenant `..`.
+/// [`Error::UnsafePath`] pour les chemins absolus, contenant `..` ou (Windows) un nom
+/// réinterprété par le système (voir [`crate::files::plain_name`]).
 pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
     let rel_path = Path::new(rel);
-    if crate::fsutil::is_contained(rel_path) && !rel.is_empty() {
+    let plain = crate::fsutil::normal_parts(rel_path)
+        .iter()
+        .all(|p| crate::files::plain_name(p));
+    if crate::fsutil::is_contained(rel_path) && !rel.is_empty() && plain {
         Ok(root.join(rel_path))
     } else {
         Err(Error::UnsafePath(rel.to_owned()))
@@ -192,7 +196,9 @@ pub fn is_protected_override(rel: &str) -> bool {
         .map(|p| p.to_ascii_lowercase())
         .collect();
     let name = parts.last().map(String::as_str).unwrap_or_default();
-    parts.first().is_some_and(|first| first == "libraries")
+    // Un alias Windows (`eula.txt.`, `MCSM~1.TOM`) pourrait viser un fichier protégé.
+    parts.iter().any(|p| !crate::files::plain_name(p))
+        || parts.first().is_some_and(|first| first == "libraries")
         || (parts.len() == 1 && matches!(name, "mcsm.toml" | "eula.txt"))
         || crate::files::is_secret(path)
         || name.ends_with(".mcsm-part")

@@ -81,7 +81,7 @@ impl Manager {
     /// # Errors
     /// Dossier invalide ou rien de lançable.
     pub fn import_existing(&self, dir: &Path, name: Option<&str>) -> Result<ServerSummary> {
-        let dir = dir.canonicalize().at(dir)?;
+        let dir = crate::fsutil::canonical(dir)?;
         let fallback = dir.file_name().map_or_else(
             || "Serveur importé".to_owned(),
             |n| n.to_string_lossy().into_owned(),

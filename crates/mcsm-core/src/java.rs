@@ -1,4 +1,4 @@
-//! Détection des JVM installées (Arch : `/usr/lib/jvm/*`).
+//! Détection des JVM installées (Linux : `/usr/lib/jvm/*` ; Windows : `Program Files\<éditeur>\*`).
 
 use std::path::{Path, PathBuf};
 
@@ -39,20 +39,16 @@ fn major_from_dir_name(home: &Path) -> Option<u32> {
         .find_map(|part| part.parse().ok())
 }
 
-/// Liste les JVM de `/usr/lib/jvm` (et `$JAVA_HOME`), triées par version.
+/// Liste les JVM installées (et `$JAVA_HOME`), triées par version.
 #[must_use]
 pub fn detect() -> Vec<JavaInstall> {
-    let roots = std::fs::read_dir("/usr/lib/jvm")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path());
+    let roots = crate::platform::java_homes().into_iter();
     let java_home = std::env::var_os("JAVA_HOME").map(PathBuf::from);
     let mut found: Vec<JavaInstall> = roots
         .chain(java_home)
         .filter(|home| !home.is_symlink())
         .filter_map(|home| {
-            let bin = home.join("bin/java");
+            let bin = crate::platform::java_in(&home);
             let major = major_from_release(&home).or_else(|| major_from_dir_name(&home))?;
             bin.is_file().then(|| JavaInstall {
                 major,

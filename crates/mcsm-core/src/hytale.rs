@@ -15,7 +15,7 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 
 use serde::{Deserialize, Serialize};
@@ -229,11 +229,20 @@ pub fn downloader_arch(arch: &str) -> Option<&'static str> {
     }
 }
 
-/// L'entrée d'archive est-elle le binaire Linux du téléchargeur pour `arch` ?
+/// Système visé dans les noms de binaires du téléchargeur.
+const DOWNLOADER_OS: &str = if cfg!(windows) { "windows" } else { "linux" };
+
+/// Nom du binaire du téléchargeur pour cette plateforme
+/// (`hytale-downloader-linux-amd64`, `hytale-downloader-windows-amd64.exe`).
+fn downloader_name(arch: &str) -> String {
+    crate::platform::exe(&format!("hytale-downloader-{DOWNLOADER_OS}-{arch}"))
+}
+
+/// L'entrée d'archive est-elle le binaire du téléchargeur pour `arch` et cette plateforme ?
 fn is_downloader_binary(entry: &str, arch: &str) -> bool {
     let file = entry.rsplit('/').next().unwrap_or(entry);
-    file == format!("hytale-downloader-linux-{arch}")
-        || (file == "hytale-downloader" && entry.contains("linux"))
+    file == downloader_name(arch)
+        || (file == crate::platform::exe("hytale-downloader") && entry.contains(DOWNLOADER_OS))
 }
 
 /// Version déduite du nom de l'archive téléchargée (`2026.01.17-4b0f30090.zip`).
@@ -392,7 +401,7 @@ pub fn ensure_downloader(cache_dir: &Path, step: &dyn Fn(&str)) -> Result<PathBu
         ))
     })?;
     let dir = downloader_dir(cache_dir);
-    let binary = dir.join(format!("hytale-downloader-linux-{arch}"));
+    let binary = dir.join(downloader_name(arch));
     if binary.is_file() {
         return Ok(binary);
     }
@@ -413,7 +422,8 @@ pub fn ensure_downloader(cache_dir: &Path, step: &dyn Fn(&str)) -> Result<PathBu
         })
         .ok_or_else(|| {
             Error::Invalid(format!(
-                "binaire hytale-downloader-linux-{arch} absent de l'archive officielle"
+                "binaire {} absent de l'archive officielle",
+                downloader_name(arch)
             ))
         })?;
     let mut entry = archive.by_index(index)?;
@@ -425,26 +435,12 @@ pub fn ensure_downloader(cache_dir: &Path, step: &dyn Fn(&str)) -> Result<PathBu
     Ok(binary)
 }
 
-#[cfg(unix)]
 fn restrict_dir(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).at(path)
+    crate::platform::restrict_dir(path).at(path)
 }
 
-#[cfg(not(unix))]
-fn restrict_dir(_path: &Path) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(unix)]
 fn make_executable(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).at(path)
-}
-
-#[cfg(not(unix))]
-fn make_executable(_path: &Path) -> Result<()> {
-    Ok(())
+    crate::platform::make_executable(path).at(path)
 }
 
 /// Relaie chaque ligne d'un flux dans `tx`.
@@ -466,7 +462,7 @@ fn run_downloader(binary: &Path, patchline: Patchline, step: &dyn Fn(&str)) -> R
         .parent()
         .ok_or_else(|| Error::Invalid("dossier du téléchargeur introuvable".into()))?;
     restrict_dir(dir)?;
-    let mut child = Command::new(binary)
+    let mut child = crate::platform::command(binary)
         .arg("-patchline")
         .arg(patchline.as_arg())
         .current_dir(dir)
@@ -850,14 +846,19 @@ mod tests {
         );
         assert_eq!(flatten_entry("Assets.zip"), Some("Assets.zip"));
         assert_eq!(flatten_entry("start.sh"), None);
-        assert!(is_downloader_binary(
-            "hytale-downloader-linux-amd64",
-            "amd64"
-        ));
-        assert!(!is_downloader_binary(
-            "hytale-downloader-windows-amd64.exe",
-            "amd64"
-        ));
+        let (own, other) = if cfg!(windows) {
+            (
+                "hytale-downloader-windows-amd64.exe",
+                "hytale-downloader-linux-amd64",
+            )
+        } else {
+            (
+                "hytale-downloader-linux-amd64",
+                "hytale-downloader-windows-amd64.exe",
+            )
+        };
+        assert!(is_downloader_binary(own, "amd64"));
+        assert!(!is_downloader_binary(other, "amd64"));
         assert_eq!(downloader_arch("x86_64"), Some("amd64"));
     }
 
