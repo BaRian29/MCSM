@@ -161,6 +161,7 @@ pub struct Run {
 impl Run {
     /// Interrompt Claude.
     pub fn cancel(&self) {
+        // Ignoré volontairement : `claude` a pu terminer de lui-même entre-temps.
         let _ = lock(&self.child).kill();
     }
 
@@ -316,6 +317,7 @@ explique-lui quoi changer, ou qu'il peut l'autoriser dans Paramètres → Config
                     wake();
                     sent
                 })
+                // Fin normale : sortie fermée ou discussion abandonnée (récepteur fermé).
                 .ok();
         });
     }
@@ -330,6 +332,7 @@ explique-lui quoi changer, ou qu'il peut l'autoriser dans Paramètres → Config
                     wake();
                     sent
                 })
+                // Fin normale : sortie fermée ou discussion abandonnée (récepteur fermé).
                 .ok();
         });
     }
@@ -354,6 +357,8 @@ pub fn register_mcp(
 ) -> std::io::Result<String> {
     // `mcsm` pour ce PC, `mcsm-<hôte>` pour un hôte distant.
     let name = remote.map_or_else(|| "mcsm".to_owned(), |r| format!("mcsm-{r}"));
+    // Ignoré volontairement : l'entrée n'existe pas au premier enregistrement ; l'ajout qui
+    // suit, lui, est vérifié.
     let _ = Command::new(binary)
         .args(["mcp", "remove", "--scope", "user", &name])
         .output();

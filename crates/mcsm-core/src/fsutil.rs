@@ -24,6 +24,21 @@ pub fn normal_parts(rel: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Supprime un fichier temporaire ou partiel (archive téléchargée, `.part`, envoi décodé…).
+///
+/// Nettoyage au mieux : l'opération principale a déjà réussi ou échoué, et un reste dans le
+/// cache n'en change pas l'issue. Seul le cas utile est distingué : rien à supprimer.
+pub fn remove_leftover(path: &Path) {
+    // Ignoré volontairement : voir ci-dessus (l'erreur éventuelle n'est pas actionnable).
+    let _ = std::fs::remove_file(path);
+}
+
+/// Supprime un dossier créé par une installation qui a échoué (voir [`remove_leftover`]).
+pub fn remove_leftover_dir(path: &Path) {
+    // Ignoré volontairement : l'erreur d'installation, elle, est remontée à l'appelant.
+    let _ = std::fs::remove_dir_all(path);
+}
+
 /// Écrit `bytes` dans `path` de façon atomique.
 ///
 /// Fichier temporaire voisin, `fsync`, puis renommage : une coupure en cours d'écriture
@@ -51,7 +66,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let written = out.write_all(bytes).and_then(|()| out.sync_all());
     drop(out);
     if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
+        remove_leftover(&tmp);
         return Err(e).at(&tmp);
     }
     std::fs::rename(&tmp, path).at(path)

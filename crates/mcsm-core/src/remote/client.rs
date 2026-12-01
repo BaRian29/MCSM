@@ -285,7 +285,8 @@ impl Client {
     /// Hôte injoignable, empreinte différente, code révoqué.
     pub fn connect(profile: &Profile, timeout: Option<Duration>) -> Result<Self> {
         let (mut client, _, _) = Self::open(&profile.address, Some(&profile.fingerprint), timeout)?;
-        let _ = client.authenticate(&profile.token)?;
+        // Seule la réussite compte ici : le rôle et le nom sont relus à la connexion.
+        client.authenticate(&profile.token)?;
         Ok(client)
     }
 
@@ -310,6 +311,7 @@ pub struct Link {
 }
 
 impl Link {
+    /// Lien vers un hôte appairé ; la connexion est ouverte à la première requête.
     #[must_use]
     pub const fn new(profile: Profile) -> Self {
         Self {

@@ -72,7 +72,7 @@ impl Manager {
     ) -> Result<ServerSummary> {
         let pack = mrpack::download_from_modrinth(project, mc, &self.paths.cache_dir, step)?;
         let result = self.import_mrpack(&pack, name, memory_mb, accept_eula, step);
-        let _ = std::fs::remove_file(&pack);
+        crate::fsutil::remove_leftover(&pack);
         result
     }
 

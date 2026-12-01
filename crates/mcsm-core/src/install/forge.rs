@@ -178,8 +178,8 @@ pub fn install(
         .current_dir(dir)
         .output()
         .at(java)?;
-    let _ = std::fs::remove_file(&installer);
-    let _ = std::fs::remove_file(dir.join("installer.jar.log"));
+    crate::fsutil::remove_leftover(&installer);
+    crate::fsutil::remove_leftover(&dir.join("installer.jar.log"));
     if !output.status.success() {
         let text = String::from_utf8_lossy(&output.stdout);
         let lines: Vec<&str> = text.lines().collect();

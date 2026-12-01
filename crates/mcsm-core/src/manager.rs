@@ -115,6 +115,8 @@ pub struct Manager {
     storage: Mutex<HashMap<ServerId, metrics::Storage>>,
     /// Serveurs dont une sauvegarde est en cours.
     backups_running: Mutex<std::collections::HashSet<ServerId>>,
+    /// Anti-abus de l'accès distant, conservé d'une écoute à la suivante.
+    remote_limits: Arc<crate::remote::Limits>,
     me: Weak<Self>,
 }
 
@@ -163,9 +165,16 @@ impl Manager {
             live: Mutex::new(HashMap::new()),
             storage: Mutex::new(HashMap::new()),
             backups_running: Mutex::new(std::collections::HashSet::new()),
+            remote_limits: Arc::default(),
             me: Weak::clone(me),
         }))
         .inspect(|m| m.spawn_sampler())
+    }
+
+    /// État anti-abus partagé par les écoutes distantes successives.
+    #[must_use]
+    pub fn remote_limits(&self) -> Arc<crate::remote::Limits> {
+        Arc::clone(&self.remote_limits)
     }
 
     /// Chemins utilisés.

@@ -53,6 +53,7 @@ impl Target {
     pub fn spawn(&self, req: Request) {
         let target = self.clone();
         std::thread::spawn(move || {
+            // Résultat suivi côté hôte (liste des tâches, succès comme échec) : rien à faire ici.
             let _ = match &target {
                 Self::Local(m) => control::handle(m, req),
                 Self::Remote(link) => link.call_dedicated(&req),
@@ -290,21 +291,31 @@ impl Target {
         }
     }
 
-    pub fn clear_jobs(&self) {
+    /// Efface les tâches terminées.
+    ///
+    /// # Errors
+    /// Hôte distant injoignable.
+    pub fn clear_jobs(&self) -> Result<()> {
         match self {
-            Self::Local(m) => m.clear_finished_jobs(),
-            Self::Remote(l) => {
-                let _ = l.call(&Request::ClearJobs);
+            Self::Local(m) => {
+                m.clear_finished_jobs();
+                Ok(())
             }
+            Self::Remote(l) => l.call(&Request::ClearJobs).map(drop),
         }
     }
 
-    pub fn rescan(&self) {
+    /// Relit les serveurs et les JVM.
+    ///
+    /// # Errors
+    /// Hôte distant injoignable.
+    pub fn rescan(&self) -> Result<()> {
         match self {
-            Self::Local(m) => m.rescan(),
-            Self::Remote(l) => {
-                let _ = l.call(&Request::Rescan);
+            Self::Local(m) => {
+                m.rescan();
+                Ok(())
             }
+            Self::Remote(l) => l.call(&Request::Rescan).map(drop),
         }
     }
 

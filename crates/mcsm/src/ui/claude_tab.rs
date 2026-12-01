@@ -54,7 +54,11 @@ impl ClaudeTab {
             Event::ToolResult { is_error, text } => {
                 let pending = self.items.iter_mut().rev().find_map(|item| match item {
                     Item::Tool { result, .. } if result.is_none() => Some(result),
-                    _ => None,
+                    Item::Tool { .. }
+                    | Item::User(_)
+                    | Item::Assistant(_)
+                    | Item::Info(_)
+                    | Item::Error(_) => None,
                 });
                 if let Some(slot) = pending {
                     *slot = Some((is_error, text));
@@ -134,6 +138,7 @@ fn send(app: &mut App, ctx: &egui::Context, prompt: String) {
         String::new()
     };
     if let Some(host) = &remote {
+        // Écrire dans une `String` ne peut pas échouer.
         let _ = write!(
             context,
             " Les outils agissent sur l'hôte distant « {host} » (un autre PC), pas sur ce PC."
@@ -367,6 +372,7 @@ fn claude_workdir(paths: &mcsm_core::paths::Paths) -> PathBuf {
     let dir = paths.cache_dir.join("claude");
     if std::fs::create_dir_all(&dir).is_ok() {
         use std::os::unix::fs::PermissionsExt as _;
+        // Au mieux : le dossier parent (cache de MCSM) est déjà en 0700.
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     }
     dir

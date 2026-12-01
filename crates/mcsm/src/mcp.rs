@@ -538,12 +538,7 @@ fn dispatch(router: &mut Router, msg: &Value) -> Option<Value> {
 
 /// La requête écrirait-elle le masque d'un secret (recopié d'une réponse masquée) ?
 fn writes_mask(req: &Request) -> bool {
-    match req {
-        Request::WriteFile { content, .. } => content.contains(MASK),
-        Request::EditFile { new_text, .. } => new_text.contains(MASK),
-        Request::SetProperties { properties, .. } => properties.values().any(|v| v.contains(MASK)),
-        _ => false,
-    }
+    req.written_texts().iter().any(|text| text.contains(MASK))
 }
 
 /// Outils qui changent la configuration ou ajoutent du code (verrou `--lock-config`, case
@@ -628,14 +623,9 @@ impl Locks {
 
 /// Fichier de configuration ou de code que la requête modifierait.
 fn touched_config(req: &Request) -> Option<&str> {
-    match req {
-        Request::WriteFile { path, .. }
-        | Request::EditFile { path, .. }
-        | Request::DeleteFile { path, .. } => {
-            mcsm_core::files::is_config_path(std::path::Path::new(path)).then_some(path.as_str())
-        }
-        _ => None,
-    }
+    req.modified_file()
+        .filter(|path| mcsm_core::files::is_config_path(std::path::Path::new(path)))
+        .map(String::as_str)
 }
 
 /// Boucle principale du serveur MCP sur stdin/stdout.

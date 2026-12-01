@@ -131,14 +131,24 @@ impl Manager {
         let live = self.state(&id) == RunState::Running && !is_hytale(&entry);
         if live {
             step("Sauvegarde du monde en cours (save-all)");
-            let _ = self.send_command(key, "save-off");
-            let _ = self.send_command(key, "save-all flush");
+            // Serveur arrêté entre-temps : la copie reste cohérente, il suffit de le signaler.
+            let flushed = self
+                .send_command(key, "save-off")
+                .and_then(|()| self.send_command(key, "save-all flush"));
+            if let Err(e) = flushed {
+                step(&format!(
+                    "⚠ save-all non envoyé ({e}) : copie sans vidage préalable"
+                ));
+            }
             std::thread::sleep(Duration::from_secs(5));
         }
         step("Compression");
         let result = backup::create(&entry.dir, &dest, &id.0);
-        if live {
-            let _ = self.send_command(key, "save-on");
+        if live && let Err(e) = self.send_command(key, "save-on") {
+            // Sans `save-on`, le serveur cesserait d'enregistrer le monde : à signaler.
+            step(&format!(
+                "⚠ save-on non renvoyé ({e}) : tape « save-on » dans la console si le serveur tourne encore"
+            ));
         }
         result
     }

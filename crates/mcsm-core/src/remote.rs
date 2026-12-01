@@ -30,7 +30,7 @@ mod host;
 pub mod redact;
 
 pub use client::{Client, Link, Profile, Profiles, with_default_port};
-pub use host::{Listener, serve};
+pub use host::{Limits, Listener, serve};
 
 /// Port TCP par défaut de l'accès distant.
 pub const DEFAULT_PORT: u16 = 47820;

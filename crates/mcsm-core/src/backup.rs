@@ -87,7 +87,8 @@ pub fn create(server_dir: &Path, dest_dir: &Path, id: &str) -> Result<PathBuf> {
     let mut files = Vec::new();
     walk(server_dir, server_dir, &mut files)?;
     let file = std::fs::File::create(&dest).at(&dest)?;
-    let mut zip = zip::ZipWriter::new(file);
+    // Tampon : l'archive s'écrit en nombreux petits morceaux (en-têtes, blocs compressés).
+    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
     let options = SimpleFileOptions::default().large_file(true);
     files.iter().try_for_each(|path| -> Result<()> {
         let rel = path.strip_prefix(server_dir).unwrap_or(path);

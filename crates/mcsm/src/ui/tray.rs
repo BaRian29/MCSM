@@ -81,13 +81,16 @@ impl Shell {
     }
 
     /// Marque la sortie définitive.
+    ///
+    /// Ordres `Relaxed` dans ce module : drapeau et compteur autonomes, qui ne publient
+    /// aucune autre donnée (rien à synchroniser au-delà de leur propre valeur).
     pub fn request_exit(&self) {
-        self.exit.store(true, Ordering::SeqCst);
+        self.exit.store(true, Ordering::Relaxed);
     }
 
     /// La sortie définitive a-t-elle été demandée ?
     pub fn exiting(&self) -> bool {
-        self.exit.load(Ordering::SeqCst)
+        self.exit.load(Ordering::Relaxed)
     }
 }
 
@@ -101,7 +104,7 @@ fn spawn_status_updater(
         while let Some(m) = manager.upgrade() {
             let now = m.running_count();
             drop(m);
-            if running.swap(now, Ordering::SeqCst) != now {
+            if running.swap(now, Ordering::Relaxed) != now {
                 handle.update(|_| ());
             }
             if handle.is_closed() {
@@ -121,6 +124,7 @@ pub struct McsmTray {
 
 impl McsmTray {
     fn send(&self, event: TrayEvent) {
+        // Ignoré volontairement : l'application est en train de quitter (récepteur fermé).
         let _ = self.tx.send(event);
         if let Some(ctx) = lock(&self.window).as_ref() {
             ctx.request_repaint();
@@ -128,7 +132,7 @@ impl McsmTray {
     }
 
     fn status_line(&self) -> String {
-        match self.running.load(Ordering::SeqCst) {
+        match self.running.load(Ordering::Relaxed) {
             0 => "Aucun serveur en ligne".to_owned(),
             1 => "1 serveur en ligne".to_owned(),
             n => format!("{n} serveurs en ligne"),

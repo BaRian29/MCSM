@@ -550,7 +550,9 @@ impl App {
                         .any(|j| !matches!(j.status, JobStatus::Running { .. }))
                         && ui.small_button("Effacer").clicked()
                     {
-                        self.target.clear_jobs();
+                        if let Err(e) = self.target.clear_jobs() {
+                            self.toast_error(format!("Tâches non effacées : {e}"));
+                        }
                         self.jobs
                             .retain(|j| matches!(j.status, JobStatus::Running { .. }));
                     }

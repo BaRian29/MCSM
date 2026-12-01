@@ -301,6 +301,7 @@ pub fn json_properties(text: &str) -> Result<Vec<(String, String)>> {
 
 /// Convertit `raw` en suivant le type de la valeur existante (ou en le devinant).
 fn typed_value(existing: Option<&Value>, key: &str, raw: &str) -> Result<Value> {
+    // Message explicite à la place de l'erreur brute de conversion (déjà résumée par `what`).
     let bad = |what: &str| Error::Invalid(format!("{key} : « {raw} » n'est pas {what}"));
     match existing {
         Some(Value::Bool(_)) => raw
@@ -421,7 +422,7 @@ pub fn ensure_downloader(cache_dir: &Path, step: &dyn Fn(&str)) -> Result<PathBu
     std::io::copy(&mut entry, &mut out).at(&binary)?;
     drop(out);
     make_executable(&binary)?;
-    let _ = std::fs::remove_file(&archive_path);
+    crate::fsutil::remove_leftover(&archive_path);
     Ok(binary)
 }
 
@@ -601,7 +602,7 @@ fn fetch_into(
         .to_owned();
     step(&format!("Extraction de Hytale {version}"));
     let result = extract_game(&archive, dir, keep_configs);
-    let _ = std::fs::remove_file(&archive);
+    crate::fsutil::remove_leftover(&archive);
     result.map(|_| version)
 }
 

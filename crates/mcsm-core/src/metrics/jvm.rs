@@ -280,6 +280,8 @@ pub(super) fn run_jcmd(java: &Path, pid: u32, command: &str) -> Option<String> {
                 std::thread::sleep(Duration::from_millis(50));
             }
             _ => {
+                // Ignorés volontairement : `jcmd` a pu se terminer entre-temps, et l'absence de
+                // réponse est déjà le résultat renvoyé.
                 let _ = child.kill();
                 let _ = child.wait();
                 return None;

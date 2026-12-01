@@ -6,6 +6,7 @@ mod mcp;
 mod target;
 mod ui;
 
+use anyhow::Context as _;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use mcsm_core::control::{self, Request};
 use mcsm_core::{Manager, Paths, remote};
@@ -217,7 +218,7 @@ fn headless(paths: Paths) -> anyhow::Result<()> {
 
 fn main() -> anyhow::Result<()> {
     let matches = cli().get_matches();
-    let paths = Paths::discover()?;
+    let paths = Paths::discover().context("dossiers de MCSM")?;
     let remote_name = matches.get_one::<String>("remote").cloned();
     let target = || cli::Target::new(&paths, remote_name.as_deref());
     match matches.subcommand() {
@@ -234,10 +235,11 @@ fn main() -> anyhow::Result<()> {
         Some(("register-claude", m)) => {
             let binary = claude::find_binary()
                 .ok_or_else(|| anyhow::anyhow!("`claude` introuvable dans le PATH"))?;
-            let exe = std::env::current_exe()?;
+            let exe = std::env::current_exe().context("chemin de mcsm")?;
             println!(
                 "{}",
-                claude::register_mcp(&binary, &exe, remote_name.as_deref(), m.get_flag("safe"))?
+                claude::register_mcp(&binary, &exe, remote_name.as_deref(), m.get_flag("safe"))
+                    .context("enregistrement dans Claude Code")?
             );
             Ok(())
         }

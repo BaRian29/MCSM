@@ -2,6 +2,16 @@
 
 use std::path::{Path, PathBuf};
 
+/// Fin d'un processus, pour l'utilisateur : « code 1 », ou « interrompu par un signal »
+/// quand il n'y a pas de code de sortie.
+#[must_use]
+pub fn exit_label(code: Option<i32>) -> String {
+    code.map_or_else(
+        || "interrompu par un signal".to_owned(),
+        |c| format!("code {c}"),
+    )
+}
+
 /// Toutes les erreurs remontées par `mcsm-core`.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -47,7 +57,7 @@ pub enum Error {
     Checksum(String),
     #[error("chemin dangereux refusé : {0}")]
     UnsafePath(String),
-    #[error("l'installeur a échoué (code {code:?}) :\n{tail}")]
+    #[error("l'installeur a échoué ({}) :\n{tail}", exit_label(*.code))]
     Installer { code: Option<i32>, tail: String },
     #[error(
         "cette action nécessite l'application MCSM ouverte (c'est elle qui fait tourner les serveurs) — lance `mcsm`"
@@ -79,5 +89,21 @@ impl<T> IoContext<T> for std::io::Result<T> {
             path: path.to_path_buf(),
             source,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_label_is_readable() {
+        assert_eq!(exit_label(Some(1)), "code 1");
+        assert_eq!(exit_label(None), "interrompu par un signal");
+        let err = Error::Installer {
+            code: Some(2),
+            tail: "x".into(),
+        };
+        assert_eq!(err.to_string(), "l'installeur a échoué (code 2) :\nx");
     }
 }

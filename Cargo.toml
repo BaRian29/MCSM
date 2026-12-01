@@ -57,6 +57,9 @@ clone_on_ref_ptr = "deny"
 clone_on_copy = "deny"
 undocumented_unsafe_blocks = "forbid"
 
+# Justifier s'il y a une bonne raison d'utiliser un mod.rs
+mod_module_files = "warn"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

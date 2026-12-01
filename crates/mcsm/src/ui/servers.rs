@@ -133,7 +133,9 @@ fn sidebar(app: &mut App, ui: &mut egui::Ui) {
             .on_hover_text("Rescanner les serveurs et Java")
             .clicked()
         {
-            app.target.rescan();
+            if let Err(e) = app.target.rescan() {
+                app.toast_error(format!("Rescan impossible : {e}"));
+            }
             app.refresh(true);
         }
     });

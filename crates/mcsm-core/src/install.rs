@@ -245,7 +245,7 @@ pub fn create(
         return hytale::create(cache_dir, &dir, &hspec, step)
             .map(|config| (dir.clone(), config))
             .inspect_err(|_| {
-                let _ = std::fs::remove_dir_all(&dir);
+                crate::fsutil::remove_leftover_dir(&dir);
             });
     }
     check_version(&spec.mc_version)?;
@@ -264,7 +264,7 @@ pub fn create(
     let (flavor, launch) = match result {
         Ok(ok) => ok,
         Err(e) => {
-            let _ = std::fs::remove_dir_all(&dir);
+            crate::fsutil::remove_leftover_dir(&dir);
             return Err(e);
         }
     };

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use rustls::{ServerConnection, StreamOwned};
@@ -18,9 +18,44 @@ use crate::error::{Error, Result};
 use crate::manager::Manager;
 use crate::sync::lock;
 
-fn failures() -> &'static Mutex<HashMap<IpAddr, (u32, Instant)>> {
-    static FAILURES: OnceLock<Mutex<HashMap<IpAddr, (u32, Instant)>>> = OnceLock::new();
-    FAILURES.get_or_init(|| Mutex::new(HashMap::new()))
+/// Compteur de connexions, au total et par adresse.
+type Table = Mutex<(usize, HashMap<IpAddr, usize>)>;
+
+/// État anti-abus de l'accès distant : échecs d'authentification et places occupées.
+///
+/// Possédé par le gestionnaire (et non par des `static`) : il survit aux redémarrages de
+/// l'écoute — couper puis rétablir l'accès distant ne lève pas un blocage — et chaque test
+/// dispose du sien.
+#[derive(Debug, Default)]
+pub struct Limits {
+    failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+    sessions: Table,
+    pending: Table,
+}
+
+impl Limits {
+    fn locked_out(&self, ip: IpAddr) -> bool {
+        let mut map = lock(&self.failures);
+        map.retain(|_, (_, since)| since.elapsed() < FAILURE_WINDOW);
+        map.get(&failure_key(ip))
+            .is_some_and(|(n, _)| *n >= MAX_FAILURES)
+    }
+
+    fn record_failure(&self, ip: IpAddr) {
+        let mut map = lock(&self.failures);
+        let entry = map
+            .entry(failure_key(ip))
+            .or_insert_with(|| (0, Instant::now()));
+        entry.0 = entry.0.saturating_add(1);
+        drop(map);
+    }
+
+    const fn table(&self, pool: Pool) -> &Table {
+        match pool {
+            Pool::Sessions => &self.sessions,
+            Pool::Pending => &self.pending,
+        }
+    }
 }
 
 /// Clé de blocage : l'adresse IPv4, ou le préfixe /64 en IPv6 (un attaquant dispose en
@@ -34,22 +69,6 @@ fn failure_key(ip: IpAddr) -> IpAddr {
             IpAddr::V6(segments.into())
         }
     }
-}
-
-fn locked_out(ip: IpAddr) -> bool {
-    let mut map = lock(failures());
-    map.retain(|_, (_, since)| since.elapsed() < FAILURE_WINDOW);
-    map.get(&failure_key(ip))
-        .is_some_and(|(n, _)| *n >= MAX_FAILURES)
-}
-
-fn record_failure(ip: IpAddr) {
-    let mut map = lock(failures());
-    let entry = map
-        .entry(failure_key(ip))
-        .or_insert_with(|| (0, Instant::now()));
-    entry.0 = entry.0.saturating_add(1);
-    drop(map);
 }
 
 /// Nom de la machine, communiqué seulement après authentification.
@@ -104,7 +123,51 @@ fn refused_remotely(
         } if !p.as_os_str().is_empty() && !m.javas().iter().any(|j| &j.path == p) => {
             Some("à distance, java_path doit être une JVM détectée sur l'hôte (voir list_java)")
         }
-        _ => None,
+        // Liste exhaustive : toute nouvelle requête doit être examinée pour l'accès distant.
+        Request::ListServers
+        | Request::ServerInfo { .. }
+        | Request::StartServer { .. }
+        | Request::StopServer { .. }
+        | Request::RestartServer { .. }
+        | Request::KillServer { .. }
+        | Request::WaitUntilReady { .. }
+        | Request::SendCommand { .. }
+        | Request::GetLogs { .. }
+        | Request::ReadLogFile { .. }
+        | Request::CreateServer(_)
+        | Request::ImportModpack { .. }
+        | Request::AcceptEula { .. }
+        | Request::GetProperties { .. }
+        | Request::SetProperties { .. }
+        | Request::UpdateSettings { .. }
+        | Request::ListContent { .. }
+        | Request::SearchContent { .. }
+        | Request::InstallContent { .. }
+        | Request::SetContentEnabled { .. }
+        | Request::RemoveContent { .. }
+        | Request::Backup { .. }
+        | Request::ListBackups { .. }
+        | Request::ListVersions { .. }
+        | Request::SearchModpacks { .. }
+        | Request::ListJava
+        | Request::ListJobs
+        | Request::ListFiles { .. }
+        | Request::ReadFile { .. }
+        | Request::WriteFile { .. }
+        | Request::EditFile { .. }
+        | Request::DeleteFile { .. }
+        | Request::GetMetrics { .. }
+        | Request::SetCpuCores { .. }
+        | Request::CpuTopology
+        | Request::DeleteServer { .. }
+        | Request::ImportMrpackData { .. }
+        | Request::AddContentFile { .. }
+        | Request::HytaleLogin { .. }
+        | Request::ConfigureHytale { .. }
+        | Request::UpdateHytale { .. }
+        | Request::ClearJobs
+        | Request::Rescan
+        | Request::WhoAmI => None,
     }
 }
 
@@ -146,36 +209,31 @@ const MAX_PENDING: usize = 16;
 /// l'interface d'un PC client ouvre parfois quelques connexions à la fois.
 const MAX_PENDING_PER_IP: usize = 4;
 
-/// Compteur de connexions, au total et par adresse.
-type Table = Mutex<(usize, HashMap<IpAddr, usize>)>;
-
-/// Toutes les connexions ouvertes.
-fn sessions() -> &'static Table {
-    static SESSIONS: OnceLock<Table> = OnceLock::new();
-    SESSIONS.get_or_init(|| Mutex::new((0, HashMap::new())))
-}
-
-/// Connexions pas encore authentifiées.
-fn pending() -> &'static Table {
-    static PENDING: OnceLock<Table> = OnceLock::new();
-    PENDING.get_or_init(|| Mutex::new((0, HashMap::new())))
+/// Compteur concerné par une place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pool {
+    /// Toutes les connexions ouvertes.
+    Sessions,
+    /// Connexions pas encore authentifiées.
+    Pending,
 }
 
 /// Une place dans un compteur, rendue quand la valeur est lâchée.
 struct Slot {
-    table: &'static Table,
+    limits: Arc<Limits>,
+    pool: Pool,
     key: IpAddr,
 }
 
 impl Slot {
     fn acquire(
-        table: &'static Table,
+        limits: &Arc<Limits>,
+        pool: Pool,
         ip: IpAddr,
-        max_total: usize,
-        max_per_ip: usize,
+        (max_total, max_per_ip): (usize, usize),
     ) -> Option<Self> {
         let key = failure_key(ip);
-        let mut guard = lock(table);
+        let mut guard = lock(limits.table(pool));
         let (total, per_ip) = &mut *guard;
         let mine = per_ip.get(&key).copied().unwrap_or(0);
         if *total >= max_total || mine >= max_per_ip {
@@ -184,23 +242,32 @@ impl Slot {
         *total = total.saturating_add(1);
         per_ip.insert(key, mine.saturating_add(1));
         drop(guard);
-        Some(Self { table, key })
+        Some(Self {
+            limits: Arc::clone(limits),
+            pool,
+            key,
+        })
     }
 
     /// Place de connexion (authentifiée ou non).
-    fn session(ip: IpAddr) -> Option<Self> {
-        Self::acquire(sessions(), ip, MAX_SESSIONS, MAX_SESSIONS_PER_IP)
+    fn session(limits: &Arc<Limits>, ip: IpAddr) -> Option<Self> {
+        Self::acquire(
+            limits,
+            Pool::Sessions,
+            ip,
+            (MAX_SESSIONS, MAX_SESSIONS_PER_IP),
+        )
     }
 
     /// Place réservée aux connexions en cours d'authentification.
-    fn pending(ip: IpAddr) -> Option<Self> {
-        Self::acquire(pending(), ip, MAX_PENDING, MAX_PENDING_PER_IP)
+    fn pending(limits: &Arc<Limits>, ip: IpAddr) -> Option<Self> {
+        Self::acquire(limits, Pool::Pending, ip, (MAX_PENDING, MAX_PENDING_PER_IP))
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        let mut guard = lock(self.table);
+        let mut guard = lock(self.limits.table(self.pool));
         let (total, per_ip) = &mut *guard;
         *total = total.saturating_sub(1);
         let left = per_ip
@@ -227,7 +294,12 @@ const AUTH_DEADLINE: Duration = Duration::from_secs(10);
 /// `deadline` (compté comme un échec d'authentification). Lâcher la valeur renvoyée (authentification réussie ou fin de session) arrête
 /// aussitôt la garde, qui ne retient donc pas la connexion au-delà de la session.
 /// `None` si la garde ne peut pas être posée (la connexion est alors refusée).
-fn auth_deadline(tcp: &TcpStream, ip: IpAddr, deadline: Duration) -> Option<mpsc::Sender<()>> {
+fn auth_deadline(
+    tcp: &TcpStream,
+    ip: IpAddr,
+    deadline: Duration,
+    limits: Arc<Limits>,
+) -> Option<mpsc::Sender<()>> {
     let watch = tcp.try_clone().ok()?;
     let (disarm, armed) = mpsc::channel::<()>();
     std::thread::Builder::new()
@@ -238,7 +310,8 @@ fn auth_deadline(tcp: &TcpStream, ip: IpAddr, deadline: Duration) -> Option<mpsc
                 Err(mpsc::RecvTimeoutError::Timeout)
             ) {
                 // Compté comme un échec : à force, l'adresse est bloquée dès l'acceptation.
-                record_failure(ip);
+                limits.record_failure(ip);
+                // Ignoré volontairement : le client a pu fermer la connexion de lui-même.
                 let _ = watch.shutdown(Shutdown::Both);
             }
         })
@@ -262,10 +335,12 @@ fn authenticate(
     stream: &mut BufReader<TlsServer>,
     ip: IpAddr,
     settings: &HostSettings,
+    limits: &Limits,
 ) -> Option<Grant> {
     // Pas de ligne d'authentification (simple vérification d'empreinte) : pas un échec.
     let auth_line = read_line(stream, MAX_AUTH_LINE)?;
-    if locked_out(ip) {
+    if limits.locked_out(ip) {
+        // Au mieux : le refus vaut avec ou sans message (le client a pu déjà partir).
         let _ = send_line(
             stream,
             &json!({"ok": false, "error": "trop de tentatives depuis cette adresse — réessaie dans 15 minutes"}),
@@ -277,8 +352,9 @@ fn authenticate(
         .and_then(|a| from_hex(&a.token).ok())
         .and_then(|token| settings.grant_for(&token));
     if grant.is_none() {
-        record_failure(ip);
+        limits.record_failure(ip);
         std::thread::sleep(Duration::from_secs(1));
+        // Au mieux : le refus vaut avec ou sans message.
         let _ = send_line(
             stream,
             &json!({"ok": false, "error": "code de connexion invalide ou révoqué"}),
@@ -294,6 +370,7 @@ fn session(
     config: Arc<rustls::ServerConfig>,
     pending: Slot,
 ) {
+    let limits = Arc::clone(&pending.limits);
     let ip = peer.ip();
     // Délais obligatoires : sans eux, un client muet ou qui ne lit jamais ses réponses
     // bloquerait un fil indéfiniment. Impossible à poser : connexion refusée.
@@ -305,7 +382,7 @@ fn session(
     }
     // Coupe la connexion si elle n'est pas authentifiée à temps, quel que soit le rythme
     // auquel le client envoie ses octets (poignée de main TLS comprise).
-    let Some(deadline) = auth_deadline(&tcp, ip, AUTH_DEADLINE) else {
+    let Some(deadline) = auth_deadline(&tcp, ip, AUTH_DEADLINE, Arc::clone(&limits)) else {
         return;
     };
     let Ok(conn) = ServerConnection::new(config) else {
@@ -322,7 +399,7 @@ fn session(
     if send_line(&mut stream, &hello).is_err() {
         return;
     }
-    let Some(grant) = authenticate(&mut stream, ip, &settings) else {
+    let Some(grant) = authenticate(&mut stream, ip, &settings, &limits) else {
         return;
     };
     // Version et nom de machine : seulement pour un client authentifié (champs ignorés par
@@ -340,7 +417,7 @@ fn session(
     // Authentifiée : la place « en attente » est libérée pour les suivants.
     drop(pending);
     // Session authentifiée : délai d'inactivité plus long (en cas d'échec, le délai court
-    // déjà posé reste en place).
+    // déjà posé reste en place, ce qui est le choix sûr).
     let _ = stream
         .get_ref()
         .sock
@@ -351,6 +428,7 @@ fn session(
         // Code révoqué ou accès coupé : la session tombe. Le rôle est relu à chaque requête.
         let current = current_settings(&m);
         let Some(grant) = current.current_grant(&grant.id).filter(|_| current.enabled) else {
+            // Au mieux : la session est fermée dans tous les cas.
             let _ = send_line(
                 &mut stream,
                 &json!({"ok": false, "error": "accès révoqué par l'hôte"}),
@@ -440,19 +518,20 @@ pub fn serve(manager: &Arc<Manager>) -> Result<Listener> {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&stop);
     let weak = Arc::downgrade(manager);
+    let limits = manager.remote_limits();
     std::thread::spawn(move || {
         while !flag.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((tcp, peer)) => {
                     // Adresse bloquée (échecs répétés, délais d'authentification dépassés) ou
                     // trop de connexions ouvertes : fermeture immédiate, avant même TLS.
-                    if locked_out(peer.ip()) {
+                    if limits.locked_out(peer.ip()) {
                         continue;
                     }
-                    let Some(slot) = Slot::session(peer.ip()) else {
+                    let Some(slot) = Slot::session(&limits, peer.ip()) else {
                         continue;
                     };
-                    let Some(pending) = Slot::pending(peer.ip()) else {
+                    let Some(pending) = Slot::pending(&limits, peer.ip()) else {
                         continue;
                     };
                     // Le socket d'écoute est non bloquant ; la session doit être bloquante.
@@ -482,15 +561,16 @@ mod tests {
 
     #[test]
     fn sessions_are_capped_per_address() {
+        let limits = Arc::new(Limits::default());
         let ip: IpAddr = "203.0.113.7".parse().expect("ip");
         let slots: Vec<Slot> = (0..MAX_SESSIONS_PER_IP)
-            .map(|_| Slot::session(ip).expect("place libre"))
+            .map(|_| Slot::session(&limits, ip).expect("place libre"))
             .collect();
-        assert!(Slot::session(ip).is_none());
+        assert!(Slot::session(&limits, ip).is_none());
         let other: IpAddr = "203.0.113.8".parse().expect("ip");
-        assert!(Slot::session(other).is_some());
+        assert!(Slot::session(&limits, other).is_some());
         drop(slots);
-        assert!(Slot::session(ip).is_some());
+        assert!(Slot::session(&limits, ip).is_some());
     }
 
     #[test]
@@ -510,7 +590,13 @@ mod tests {
         let mut slow = TcpStream::connect(addr).expect("connexion");
         let (server_side, _) = listener.accept().expect("accept");
         let test_ip: IpAddr = "192.0.2.77".parse().expect("ip");
-        let guard = auth_deadline(&server_side, test_ip, Duration::from_millis(200));
+        let limits = Arc::new(Limits::default());
+        let guard = auth_deadline(
+            &server_side,
+            test_ip,
+            Duration::from_millis(200),
+            Arc::clone(&limits),
+        );
         assert!(guard.is_some());
         slow.set_read_timeout(Some(Duration::from_secs(5)))
             .expect("délai");
@@ -520,7 +606,7 @@ mod tests {
         assert!(closed && start.elapsed() < Duration::from_secs(3));
         drop(guard);
         // Le délai dépassé compte comme un échec pour l'adresse.
-        let count = lock(failures()).get(&test_ip).map_or(0, |(n, _)| *n);
+        let count = lock(&limits.failures).get(&test_ip).map_or(0, |(n, _)| *n);
         assert_eq!(count, 1);
 
         // Client authentifié à temps : la garde levée ne coupe rien.
@@ -530,6 +616,7 @@ mod tests {
             &server_side,
             test_ip,
             Duration::from_millis(200),
+            Arc::clone(&limits),
         ));
         std::thread::sleep(Duration::from_millis(400));
         (&server_side).write_all(b"ok\n").expect("écriture");
@@ -542,19 +629,30 @@ mod tests {
     }
 
     #[test]
+    fn lockout_after_repeated_failures_is_per_instance() {
+        let limits = Limits::default();
+        let ip: IpAddr = "192.0.2.10".parse().expect("ip");
+        (0..MAX_FAILURES).for_each(|_| limits.record_failure(ip));
+        assert!(limits.locked_out(ip));
+        // Un autre état (autre gestionnaire, autre test) n'est pas touché.
+        assert!(!Limits::default().locked_out(ip));
+    }
+
+    #[test]
     fn pending_connections_are_capped() {
+        let limits = Arc::new(Limits::default());
         let ip: IpAddr = "198.51.100.9".parse().expect("ip");
         let mine: Vec<Slot> = (0..MAX_PENDING_PER_IP)
-            .map(|_| Slot::pending(ip).expect("place libre"))
+            .map(|_| Slot::pending(&limits, ip).expect("place libre"))
             .collect();
-        assert!(Slot::pending(ip).is_none());
+        assert!(Slot::pending(&limits, ip).is_none());
         // Les autres adresses se partagent le reste, jamais plus de MAX_PENDING au total.
         let others: Vec<Slot> = (1..=255_u8)
-            .filter_map(|n| Slot::pending(IpAddr::from([198, 51, 101, n])))
+            .filter_map(|n| Slot::pending(&limits, IpAddr::from([198, 51, 101, n])))
             .collect();
         assert_eq!(mine.len().saturating_add(others.len()), MAX_PENDING);
         drop(others);
         drop(mine);
-        assert!(Slot::pending(ip).is_some());
+        assert!(Slot::pending(&limits, ip).is_some());
     }
 }

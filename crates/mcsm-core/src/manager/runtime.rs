@@ -174,6 +174,7 @@ pub(super) fn poll_exit(rt: &Mutex<Runtime>) -> Option<bool> {
     if guard.stop_deadline.is_some_and(|d| Instant::now() >= d) {
         guard.push(Stream::Mcsm, "⚠ Arrêt trop long, processus tué".into());
         if let Some(child) = guard.child.as_mut() {
+            // Ignoré volontairement : le processus a pu se terminer entre-temps.
             let _ = child.kill();
         }
         guard.stop_deadline = None;
@@ -199,7 +200,10 @@ pub(super) fn poll_exit(rt: &Mutex<Runtime>) -> Option<bool> {
         if clean {
             "■ Serveur arrêté".into()
         } else {
-            format!("✖ Le serveur s'est arrêté brutalement (code {code:?})")
+            format!(
+                "✖ Le serveur s'est arrêté brutalement ({})",
+                crate::error::exit_label(code)
+            )
         },
     );
     let restarts = guard.restarts;

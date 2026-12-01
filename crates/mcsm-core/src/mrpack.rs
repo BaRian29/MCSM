@@ -280,7 +280,7 @@ fn extract_overrides(archive: &mut zip::ZipArchive<std::fs::File>, dir: &Path) -
                 std::io::copy(&mut entry.take(left.saturating_add(1)), &mut out).at(&dest)?;
             if copied > left {
                 drop(out);
-                let _ = std::fs::remove_file(&dest);
+                crate::fsutil::remove_leftover(&dest);
                 return Err(too_big());
             }
             written = written.saturating_add(copied);

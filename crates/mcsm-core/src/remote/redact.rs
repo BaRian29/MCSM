@@ -330,7 +330,51 @@ pub fn for_limited_role(req: &Request, response: &mut Value) {
                     }
                 }
             }
-            _ => {}
+            // Réponses sans secret structuré : seul le masquage générique ci-dessous s'applique.
+            // Liste exhaustive : une nouvelle requête doit dire si sa réponse en contient.
+            Request::ListServers
+            | Request::ServerInfo { .. }
+            | Request::StartServer { .. }
+            | Request::StopServer { .. }
+            | Request::RestartServer { .. }
+            | Request::KillServer { .. }
+            | Request::WaitUntilReady { .. }
+            | Request::SendCommand { .. }
+            | Request::GetLogs { .. }
+            | Request::ReadLogFile { .. }
+            | Request::CreateServer(_)
+            | Request::ImportModpack { .. }
+            | Request::ImportExisting { .. }
+            | Request::AcceptEula { .. }
+            | Request::SetProperties { .. }
+            | Request::UpdateSettings { .. }
+            | Request::ListContent { .. }
+            | Request::SearchContent { .. }
+            | Request::InstallContent { .. }
+            | Request::SetContentEnabled { .. }
+            | Request::RemoveContent { .. }
+            | Request::Backup { .. }
+            | Request::ListBackups { .. }
+            | Request::ListVersions { .. }
+            | Request::SearchModpacks { .. }
+            | Request::ListJava
+            | Request::ListJobs
+            | Request::ListFiles { .. }
+            | Request::WriteFile { .. }
+            | Request::EditFile { .. }
+            | Request::DeleteFile { .. }
+            | Request::GetMetrics { .. }
+            | Request::SetCpuCores { .. }
+            | Request::CpuTopology
+            | Request::DeleteServer { .. }
+            | Request::ImportMrpackData { .. }
+            | Request::AddContentFile { .. }
+            | Request::HytaleLogin { .. }
+            | Request::ConfigureHytale { .. }
+            | Request::UpdateHytale { .. }
+            | Request::ClearJobs
+            | Request::Rescan
+            | Request::WhoAmI => {}
         }
     }
     drop_auth_urls(response);

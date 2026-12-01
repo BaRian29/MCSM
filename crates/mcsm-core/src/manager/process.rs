@@ -336,6 +336,8 @@ impl Manager {
             .map(|(id, _)| id.clone())
             .filter(|id| self.state(id).is_alive())
             .collect();
+        // Ignorés volontairement : un serveur peut s'être arrêté entre la liste et l'ordre
+        // (`NotRunning`), ce qui est le but recherché ; l'attente ci-dessous fait foi.
         for id in &alive {
             let _ = self.stop(&id.0);
         }

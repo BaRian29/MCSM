@@ -165,7 +165,7 @@ pub fn download(
         received = received.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
         if received > MAX_DOWNLOAD {
             drop(file);
-            let _ = std::fs::remove_file(&part);
+            crate::fsutil::remove_leftover(&part);
             return Err(too_big());
         }
         progress(received, total);
@@ -173,7 +173,7 @@ pub fn download(
     file.flush().at(&part)?;
     drop(file);
     if !hasher.matches(checksum) {
-        let _ = std::fs::remove_file(&part);
+        crate::fsutil::remove_leftover(&part);
         return Err(Error::Checksum(url.to_owned()));
     }
     std::fs::rename(&part, dest).at(dest)
@@ -184,6 +184,7 @@ pub fn download(
 pub fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut s, b| {
         use std::fmt::Write as _;
+        // Écrire dans une `String` ne peut pas échouer.
         let _ = write!(s, "{b:02x}");
         s
     })
@@ -197,6 +198,7 @@ pub fn urlencode(raw: &str) -> String {
             out.push(char::from(b));
         } else {
             use std::fmt::Write as _;
+            // Écrire dans une `String` ne peut pas échouer.
             let _ = write!(out, "%{b:02X}");
         }
         out

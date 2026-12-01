@@ -32,6 +32,7 @@ pub(super) fn backups(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         if let Some(dir) = app.target.local_backups_dir(&s.id.0)
             && ui.button("Ouvrir le dossier des sauvegardes").clicked()
         {
+            // Ignoré volontairement : sans dossier, le gestionnaire de fichiers le signale.
             let _ = std::fs::create_dir_all(&dir);
             open_folder(&dir);
         }

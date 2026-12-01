@@ -271,6 +271,7 @@ impl Tracker {
                 .name("mcsm-jcmd".into())
                 .spawn(move || {
                     if let Some(dump) = run_jcmd(&java, pid, "Thread.print") {
+                        // Ignoré volontairement : le suivi a pu disparaître (serveur arrêté).
                         let _ = tx.send(parse_thread_dump(&dump));
                     }
                 });

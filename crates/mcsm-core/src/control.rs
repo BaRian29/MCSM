@@ -228,35 +228,218 @@ pub enum Request {
 }
 
 impl Request {
+    // Correspondances exhaustives (pas de `_`) : une nouvelle requête doit être classée
+    // explicitement, sans quoi elle échapperait aux filtres de l'accès distant et du MCP.
+
     /// Opération sur les fichiers d'un serveur ?
     #[must_use]
     pub const fn is_file_op(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::ListFiles { .. }
-                | Self::ReadFile { .. }
-                | Self::WriteFile { .. }
-                | Self::EditFile { .. }
-                | Self::DeleteFile { .. }
-                // Un .jar déposé dans mods/ est du code exécuté par le serveur.
-                | Self::AddContentFile { .. }
-        )
+            | Self::ReadFile { .. }
+            | Self::WriteFile { .. }
+            | Self::EditFile { .. }
+            | Self::DeleteFile { .. }
+            // Un .jar déposé dans mods/ est du code exécuté par le serveur.
+            | Self::AddContentFile { .. } => true,
+            Self::ListServers
+            | Self::ServerInfo { .. }
+            | Self::StartServer { .. }
+            | Self::StopServer { .. }
+            | Self::RestartServer { .. }
+            | Self::KillServer { .. }
+            | Self::WaitUntilReady { .. }
+            | Self::SendCommand { .. }
+            | Self::GetLogs { .. }
+            | Self::ReadLogFile { .. }
+            | Self::CreateServer(_)
+            | Self::ImportModpack { .. }
+            | Self::ImportExisting { .. }
+            | Self::AcceptEula { .. }
+            | Self::GetProperties { .. }
+            | Self::SetProperties { .. }
+            | Self::UpdateSettings { .. }
+            | Self::ListContent { .. }
+            | Self::SearchContent { .. }
+            | Self::InstallContent { .. }
+            | Self::SetContentEnabled { .. }
+            | Self::RemoveContent { .. }
+            | Self::Backup { .. }
+            | Self::ListBackups { .. }
+            | Self::ListVersions { .. }
+            | Self::SearchModpacks { .. }
+            | Self::ListJava
+            | Self::ListJobs
+            | Self::GetMetrics { .. }
+            | Self::SetCpuCores { .. }
+            | Self::CpuTopology
+            | Self::DeleteServer { .. }
+            | Self::ImportMrpackData { .. }
+            | Self::HytaleLogin { .. }
+            | Self::ConfigureHytale { .. }
+            | Self::UpdateHytale { .. }
+            | Self::ClearJobs
+            | Self::Rescan
+            | Self::WhoAmI => false,
+        }
     }
 
     /// L'opération agit-elle sur un processus vivant (donc doit passer par l'hôte) ?
     #[must_use]
     pub const fn needs_host(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::StartServer { .. }
-                | Self::StopServer { .. }
-                | Self::RestartServer { .. }
-                | Self::KillServer { .. }
-                | Self::WaitUntilReady { .. }
-                | Self::SendCommand { .. }
-                | Self::GetLogs { .. }
-                | Self::HytaleLogin { .. }
-        )
+            | Self::StopServer { .. }
+            | Self::RestartServer { .. }
+            | Self::KillServer { .. }
+            | Self::WaitUntilReady { .. }
+            | Self::SendCommand { .. }
+            | Self::GetLogs { .. }
+            | Self::HytaleLogin { .. } => true,
+            Self::ListServers
+            | Self::ServerInfo { .. }
+            | Self::ReadLogFile { .. }
+            | Self::CreateServer(_)
+            | Self::ImportModpack { .. }
+            | Self::ImportExisting { .. }
+            | Self::AcceptEula { .. }
+            | Self::GetProperties { .. }
+            | Self::SetProperties { .. }
+            | Self::UpdateSettings { .. }
+            | Self::ListContent { .. }
+            | Self::SearchContent { .. }
+            | Self::InstallContent { .. }
+            | Self::SetContentEnabled { .. }
+            | Self::RemoveContent { .. }
+            | Self::Backup { .. }
+            | Self::ListBackups { .. }
+            | Self::ListVersions { .. }
+            | Self::SearchModpacks { .. }
+            | Self::ListJava
+            | Self::ListJobs
+            | Self::ListFiles { .. }
+            | Self::ReadFile { .. }
+            | Self::WriteFile { .. }
+            | Self::EditFile { .. }
+            | Self::DeleteFile { .. }
+            | Self::GetMetrics { .. }
+            | Self::SetCpuCores { .. }
+            | Self::CpuTopology
+            | Self::DeleteServer { .. }
+            | Self::ImportMrpackData { .. }
+            | Self::AddContentFile { .. }
+            | Self::ConfigureHytale { .. }
+            | Self::UpdateHytale { .. }
+            | Self::ClearJobs
+            | Self::Rescan
+            | Self::WhoAmI => false,
+        }
+    }
+
+    /// Textes que la requête écrirait (contenu, remplacement, valeurs de propriétés).
+    #[must_use]
+    pub fn written_texts(&self) -> Vec<&str> {
+        match self {
+            Self::WriteFile { content, .. } => vec![content.as_str()],
+            Self::EditFile { new_text, .. } => vec![new_text.as_str()],
+            Self::SetProperties { properties, .. } => {
+                properties.values().map(String::as_str).collect()
+            }
+            Self::ListServers
+            | Self::ServerInfo { .. }
+            | Self::StartServer { .. }
+            | Self::StopServer { .. }
+            | Self::RestartServer { .. }
+            | Self::KillServer { .. }
+            | Self::WaitUntilReady { .. }
+            | Self::SendCommand { .. }
+            | Self::GetLogs { .. }
+            | Self::ReadLogFile { .. }
+            | Self::CreateServer(_)
+            | Self::ImportModpack { .. }
+            | Self::ImportExisting { .. }
+            | Self::AcceptEula { .. }
+            | Self::GetProperties { .. }
+            | Self::UpdateSettings { .. }
+            | Self::ListContent { .. }
+            | Self::SearchContent { .. }
+            | Self::InstallContent { .. }
+            | Self::SetContentEnabled { .. }
+            | Self::RemoveContent { .. }
+            | Self::Backup { .. }
+            | Self::ListBackups { .. }
+            | Self::ListVersions { .. }
+            | Self::SearchModpacks { .. }
+            | Self::ListJava
+            | Self::ListJobs
+            | Self::ListFiles { .. }
+            | Self::ReadFile { .. }
+            | Self::DeleteFile { .. }
+            | Self::GetMetrics { .. }
+            | Self::SetCpuCores { .. }
+            | Self::CpuTopology
+            | Self::DeleteServer { .. }
+            | Self::ImportMrpackData { .. }
+            | Self::AddContentFile { .. }
+            | Self::HytaleLogin { .. }
+            | Self::ConfigureHytale { .. }
+            | Self::UpdateHytale { .. }
+            | Self::ClearJobs
+            | Self::Rescan
+            | Self::WhoAmI => Vec::new(),
+        }
+    }
+
+    /// Fichier du serveur modifié ou supprimé par la requête (chemin relatif).
+    #[must_use]
+    pub const fn modified_file(&self) -> Option<&String> {
+        match self {
+            Self::WriteFile { path, .. }
+            | Self::EditFile { path, .. }
+            | Self::DeleteFile { path, .. } => Some(path),
+            Self::ListServers
+            | Self::ServerInfo { .. }
+            | Self::StartServer { .. }
+            | Self::StopServer { .. }
+            | Self::RestartServer { .. }
+            | Self::KillServer { .. }
+            | Self::WaitUntilReady { .. }
+            | Self::SendCommand { .. }
+            | Self::GetLogs { .. }
+            | Self::ReadLogFile { .. }
+            | Self::CreateServer(_)
+            | Self::ImportModpack { .. }
+            | Self::ImportExisting { .. }
+            | Self::AcceptEula { .. }
+            | Self::GetProperties { .. }
+            | Self::SetProperties { .. }
+            | Self::UpdateSettings { .. }
+            | Self::ListContent { .. }
+            | Self::SearchContent { .. }
+            | Self::InstallContent { .. }
+            | Self::SetContentEnabled { .. }
+            | Self::RemoveContent { .. }
+            | Self::Backup { .. }
+            | Self::ListBackups { .. }
+            | Self::ListVersions { .. }
+            | Self::SearchModpacks { .. }
+            | Self::ListJava
+            | Self::ListJobs
+            | Self::ListFiles { .. }
+            | Self::ReadFile { .. }
+            | Self::GetMetrics { .. }
+            | Self::SetCpuCores { .. }
+            | Self::CpuTopology
+            | Self::DeleteServer { .. }
+            | Self::ImportMrpackData { .. }
+            | Self::AddContentFile { .. }
+            | Self::HytaleLogin { .. }
+            | Self::ConfigureHytale { .. }
+            | Self::UpdateHytale { .. }
+            | Self::ClearJobs
+            | Self::Rescan
+            | Self::WhoAmI => None,
+        }
     }
 }
 
@@ -546,7 +729,7 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             let result = m.tracked(format!("Import de {file_name}"), |step| {
                 m.import_mrpack(&path, name.as_deref(), memory_mb, accept_eula, step)
             });
-            let _ = std::fs::remove_file(&path);
+            crate::fsutil::remove_leftover(&path);
             to_value(&result?)
         }
         Request::AddContentFile {
@@ -653,7 +836,9 @@ pub fn serve(manager: &Arc<Manager>) -> Result<()> {
     if UnixStream::connect(&path).is_ok() {
         return Err(Error::HostAlreadyRunning(path));
     }
-    let _ = std::fs::remove_file(&path);
+    // Socket orphelin d'une instance arrêtée brutalement (aucune instance ne répond, vérifié
+    // ci-dessus) ; s'il ne peut pas être retiré, `bind` le signale juste après.
+    crate::fsutil::remove_leftover(&path);
     let listener = UnixListener::bind(&path).at(&path)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).at(&path)?;
     let manager = Arc::downgrade(manager);
@@ -677,6 +862,7 @@ pub fn serve(manager: &Arc<Manager>) -> Result<()> {
                         let text = serde_json::to_string(&wire).map_err(drop)?;
                         writeln!(writer, "{text}").map_err(drop)
                     })
+                    // Fin normale : client déconnecté ou application en cours d'arrêt.
                     .ok();
             });
         });
@@ -695,9 +881,17 @@ impl Client {
     /// Se connecte à l'instance hôte.
     ///
     /// # Errors
-    /// [`Error::NeedsHost`] si aucune instance n'écoute.
+    /// [`Error::NeedsHost`] si aucune instance n'écoute ; erreur d'E/S sinon (droits…).
     pub fn connect(socket: &Path) -> Result<Self> {
-        let stream = UnixStream::connect(socket).map_err(|_| Error::NeedsHost)?;
+        let stream = UnixStream::connect(socket).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+                Error::NeedsHost
+            }
+            _ => Error::Io {
+                path: socket.to_path_buf(),
+                source: e,
+            },
+        })?;
         let reader = BufReader::new(stream.try_clone().at(socket)?);
         Ok(Self {
             reader,
@@ -714,6 +908,7 @@ impl Client {
             context: "requête".into(),
             source,
         })?;
+        // Connexion rompue en cours d'échange : l'hôte s'est arrêté, quelle qu'en soit la cause.
         writeln!(self.writer, "{text}").map_err(|_| Error::NeedsHost)?;
         let mut line = String::new();
         self.reader
@@ -726,6 +921,32 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classifies_writes_and_file_ops() {
+        let write = Request::WriteFile {
+            server: "s".into(),
+            path: "config/a.toml".into(),
+            content: "x=1".into(),
+        };
+        assert!(write.is_file_op());
+        assert_eq!(write.written_texts(), ["x=1"]);
+        assert_eq!(
+            write.modified_file().map(String::as_str),
+            Some("config/a.toml")
+        );
+        let props = Request::SetProperties {
+            server: "s".into(),
+            properties: [("motd".to_owned(), "salut".to_owned())].into(),
+        };
+        assert!(!props.is_file_op());
+        assert_eq!(props.written_texts(), ["salut"]);
+        assert_eq!(props.modified_file(), None);
+        let list = Request::ListServers;
+        assert!(!list.is_file_op() && !list.needs_host());
+        assert!(list.written_texts().is_empty());
+        assert!(Request::StartServer { server: "s".into() }.needs_host());
+    }
 
     #[test]
     fn request_from_tool_arguments() {
