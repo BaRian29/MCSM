@@ -2,7 +2,6 @@
 
 use egui::{RichText, Stroke};
 use mcsm_core::remote::{Client, Profile, Profiles};
-use mcsm_core::{Lang, i18n};
 use mcsm_core::{tr, trf};
 
 use crate::app::Nav;
@@ -66,6 +65,8 @@ pub fn show(screen: &mut Hosts, ui: &mut egui::Ui, profiles: &Profiles, back: bo
         screen.forget = None;
     }
     let mut nav = Nav::Stay;
+    // À part : la liste des hôtes, dessinée ensuite, renvoie sa propre navigation.
+    let mut language = None;
     egui::Panel::top("hosts_top")
         .frame(top_frame())
         .show(ui, |ui| {
@@ -81,19 +82,7 @@ pub fn show(screen: &mut Hosts, ui: &mut egui::Ui, profiles: &Profiles, back: bo
                     "remote Minecraft and Hytale servers"
                 )));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Bascule vers l'autre langue (« 🌐 EN » quand l'interface est en français).
-                    let other = match i18n::current() {
-                        Lang::Fr => Lang::En,
-                        Lang::En => Lang::Fr,
-                    };
-                    let label = format!("🌐 {}", other.code().to_uppercase());
-                    if ui
-                        .add(theme::button(&label))
-                        .on_hover_text(other.native_name())
-                        .clicked()
-                    {
-                        nav = Nav::Language(other);
-                    }
+                    language = theme::language_button(ui);
                 });
             });
         });
@@ -119,7 +108,7 @@ pub fn show(screen: &mut Hosts, ui: &mut egui::Ui, profiles: &Profiles, back: bo
                     nav = host_list(ui, screen, profiles);
                 });
         });
-    nav
+    language.map_or(nav, Nav::Language)
 }
 
 fn top_frame() -> egui::Frame {

@@ -211,3 +211,17 @@ pub const fn role_color(role: Role) -> Color32 {
         Role::Admin => ACCENT,
     }
 }
+
+/// Bouton de langue (« 🌐 EN » quand l'interface est en français) : renvoie la langue choisie.
+pub fn language_button(ui: &mut egui::Ui) -> Option<mcsm_core::Lang> {
+    use mcsm_core::{Lang, i18n};
+    let other = match i18n::current() {
+        Lang::Fr => Lang::En,
+        Lang::En => Lang::Fr,
+    };
+    let label = format!("🌐 {}", other.code().to_uppercase());
+    ui.add(button(&label))
+        .on_hover_text(other.native_name())
+        .clicked()
+        .then_some(other)
+}

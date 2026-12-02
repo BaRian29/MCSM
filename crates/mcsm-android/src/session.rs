@@ -125,6 +125,11 @@ pub fn show(s: &mut Session, ui: &mut egui::Ui, toasts: &mut Toasts, back: bool)
                         ui.spinner();
                     }
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(lang) = theme::language_button(ui) {
+                        nav = Nav::Language(lang);
+                    }
+                });
             });
             jobs_bar(ui, s);
         });
