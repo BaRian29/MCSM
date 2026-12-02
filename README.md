@@ -24,12 +24,21 @@ A Rust (egui) application to manage the Minecraft and Hytale servers installed o
 # Optional: system Java (otherwise MCSM downloads the version it needs, see “Java” below)
 sudo pacman -S jdk21-openjdk jdk17-openjdk   # + jdk8-openjdk for old Forge, jdk-openjdk for 26.x / Hytale
 
-# Local package (binary, menu entry, icon, systemd user service)
+# Local package (binary, menu entry, icon, systemd user service), built then installed
 cd packaging && makepkg -si
 
 # or simply (-p mcsm: only the PC application, without the Android preview)
 cargo build --release -p mcsm && ./target/release/mcsm
 ```
+
+To build the package without installing it (to test it, or to copy it to another PC), then install it:
+
+```bash
+cd packaging && makepkg -f          # → packaging/mcsm-<version>-1-x86_64.pkg.tar.zst (the tests run during the build)
+sudo pacman -U packaging/mcsm-*.pkg.tar.zst
+```
+
+**Updating**: if MCSM is running in the system tray, the old version stays in memory after `pacman -U`. Quit it (right-click on the icon → “Quit”) and launch it again. When the version number has not changed, pacman shows a “reinstallation”: that is expected, the new binary is installed all the same.
 
 ## Java
 
@@ -274,8 +283,25 @@ mcsm headless        # host without interface (see systemctl --user enable --now
 | Socket | `$XDG_RUNTIME_DIR/mcsm.sock` |
 | Paired remote hosts | `~/.config/mcsm/remotes.toml` (mode 600) |
 | Host TLS certificate | `~/.config/mcsm/remote/` (mode 600) |
+| JDKs installed by MCSM | `~/.local/share/mcsm/java/<version>/` |
+| Interface language | `language = "en"` or `"fr"` in `~/.config/mcsm/config.toml` |
+| Android app (on the phone) | its private storage: paired hosts, language |
 
 The `MCSM_HOME=/path` variable puts everything under a single folder, which is handy for testing.
+
+## Development
+
+```bash
+cargo clippy --workspace --all-targets      # workspace Clippy profile (must stay at zero warnings)
+cargo test --workspace
+cargo run -p mcsm                            # PC application
+cargo run -p mcsm-android --example desktop  # Android app preview on PC
+```
+
+- Every displayed text is written in both languages where it is used: `tr!("Démarrer", "Start")` for a fixed text, `trf!("{n} joueurs", "{n} players")` for a formatted one (`mcsm_core::i18n`). A new text without its translation does not compile.
+- A new protocol `Request` must be classified in the exhaustive `match`es of `control.rs`, `remote/host.rs` and `remote/redact.rs` (the compiler points them out), and in `CONFIG_TOOLS`/`CONSOLE_TOOLS` of `mcp.rs` if it changes the configuration or touches a process.
+- Version: bump `version` in `Cargo.toml` (`[workspace.package]`) and `pkgver` in `packaging/PKGBUILD` together.
+- `makepkg` leaves `packaging/pkg/`, `packaging/src/` and the `.pkg.tar.zst` behind: they are ignored by Git.
 
 ## Architecture
 

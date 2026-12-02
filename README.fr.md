@@ -22,12 +22,21 @@ Application Rust (egui) pour gérer les serveurs Minecraft et Hytale installés 
 # Facultatif : Java du système (sinon MCSM télécharge la version nécessaire, voir « Java » plus bas)
 sudo pacman -S jdk21-openjdk jdk17-openjdk   # + jdk8-openjdk pour les vieux Forge, jdk-openjdk pour 26.x / Hytale
 
-# Paquet local (binaire, entrée de menu, icône, service systemd utilisateur)
+# Paquet local (binaire, entrée de menu, icône, service systemd utilisateur), construit puis installé
 cd packaging && makepkg -si
 
 # ou simplement (-p mcsm : seule l'application PC, sans l'aperçu Android)
 cargo build --release -p mcsm && ./target/release/mcsm
 ```
+
+Pour construire le paquet sans l'installer (pour le tester, ou le copier sur un autre PC), puis l'installer :
+
+```bash
+cd packaging && makepkg -f          # → packaging/mcsm-<version>-1-x86_64.pkg.tar.zst (les tests tournent pendant la construction)
+sudo pacman -U packaging/mcsm-*.pkg.tar.zst
+```
+
+**Mise à jour** : si MCSM tourne dans la zone de notification, l'ancienne version reste en mémoire après `pacman -U`. Quitte-la (clic droit sur l'icône → « Quitter ») puis relance-la. Quand le numéro de version n'a pas changé, pacman annonce une « réinstallation » : c'est normal, le nouveau binaire est bien installé.
 
 ## Java
 
@@ -268,8 +277,25 @@ mcsm headless        # hôte sans interface (cf. systemctl --user enable --now m
 | Socket | `$XDG_RUNTIME_DIR/mcsm.sock` |
 | Hôtes distants appairés | `~/.config/mcsm/remotes.toml` (droits 600) |
 | Certificat TLS de l'hôte | `~/.config/mcsm/remote/` (droits 600) |
+| JDK installés par MCSM | `~/.local/share/mcsm/java/<version>/` |
+| Langue de l'interface | `language = "fr"` ou `"en"` dans `~/.config/mcsm/config.toml` |
+| Appli Android (sur le téléphone) | son stockage privé : hôtes appairés, langue |
 
 La variable `MCSM_HOME=/chemin` place tout sous un même dossier, ce qui est pratique pour les tests.
+
+## Développement
+
+```bash
+cargo clippy --workspace --all-targets      # profil Clippy du workspace (doit rester à zéro avertissement)
+cargo test --workspace
+cargo run -p mcsm                            # application PC
+cargo run -p mcsm-android --example desktop  # aperçu de l'appli Android sur PC
+```
+
+- Chaque texte affiché est écrit dans les deux langues, là où il est utilisé : `tr!("Démarrer", "Start")` pour un texte fixe, `trf!("{n} joueurs", "{n} players")` pour un texte formaté (`mcsm_core::i18n`). Un nouveau texte sans sa traduction ne compile pas.
+- Une nouvelle `Request` du protocole doit être classée dans les `match` exhaustifs de `control.rs`, `remote/host.rs` et `remote/redact.rs` (le compilateur les signale), et dans `CONFIG_TOOLS`/`CONSOLE_TOOLS` de `mcp.rs` si elle change la configuration ou touche un processus.
+- Version : changer ensemble `version` dans `Cargo.toml` (`[workspace.package]`) et `pkgver` dans `packaging/PKGBUILD`.
+- `makepkg` laisse `packaging/pkg/`, `packaging/src/` et le `.pkg.tar.zst` : ils sont ignorés par Git.
 
 ## Architecture
 
