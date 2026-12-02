@@ -1,289 +1,297 @@
 # MCSM — Minecraft & Hytale Server Manager
 
-Application Rust (egui) pour gérer les serveurs Minecraft et Hytale installés sur ton PC, avec un thème inspiré de CachyOS : fond ardoise profond et accent sarcelle/cyan.
+🇬🇧 **English** · 🇫🇷 [Français](README.fr.md)
 
-- **Serveurs vanilla et moddés** : Vanilla, Paper, Fabric, Forge, NeoForge. Tu peux aussi importer un modpack Modrinth (recherche intégrée ou fichier `.mrpack`) ou un serveur déjà présent sur le disque.
-- **Serveurs dédiés Hytale** : installation et mise à jour via le `hytale-downloader` officiel, authentification du serveur en un clic, édition de `config.json`, mods `.zip`/`.jar` (voir plus bas).
-- **Console en direct** : couleurs par niveau de log, envoi de commandes, joueurs connectés, RAM utilisée, uptime.
-- **Configuration** : `server.properties` éditable (les booléens deviennent des cases à cocher), mémoire JVM, choix de Java (détection automatique dans `/usr/lib/jvm` selon le Java exigé par le manifeste Mojang), arguments JVM, redémarrage automatique après un crash.
-- **Mods / plugins** : recherche Modrinth filtrée sur le chargeur et la version du serveur. Les dépendances obligatoires sont installées aussi, avec vérification SHA-1. On peut activer ou désactiver un mod (`.jar.disabled`) ou le supprimer.
-- **Ressources par serveur**, rapportées à ce qui lui est **alloué** (voir plus bas) : CPU, RAM, disque, diagnostic du lag, et choix des cœurs CPU du serveur.
-- **Sauvegardes zip** : monde, configuration et mods. Si un serveur Minecraft tourne, `save-off` puis `save-all flush` sont envoyés avant la copie. Les fichiers retéléchargeables (bibliothèques, `Assets.zip` et binaires Hytale) sont exclus, et les archives déjà compressées sont copiées telles quelles.
-- **Claude** : un onglet de discussion intégré, plus un serveur MCP pour que `claude` dans ton terminal puisse piloter l'application.
-- **Accès à distance** : depuis un autre PC équipé de MCSM, on gère les serveurs de l'hôte (console, configuration, mods, sauvegardes, création). La connexion est chiffrée en TLS et protégée par un code de connexion qui n'est jamais stocké en clair.
-- **Application Android** : le même accès distant depuis un smartphone (console, démarrer/arrêter, ressources et diagnostic du lag, configuration, mods, sauvegardes, authentification et mise à jour Hytale). Voir [Application Android](#application-android).
+A Rust (egui) application to manage the Minecraft and Hytale servers installed on your PC, with a CachyOS-inspired theme: deep slate background and teal/cyan accent.
+
+> The application's interface is in French. Menu and button names are quoted below as they appear in the app, with an English translation the first time.
+
+- **Vanilla and modded servers**: Vanilla, Paper, Fabric, Forge, NeoForge. You can also import a Modrinth modpack (built-in search or `.mrpack` file) or a server already on disk.
+- **Hytale dedicated servers**: install and update through the official `hytale-downloader`, one-click server authentication, `config.json` editing, `.zip`/`.jar` mods (see below).
+- **Live console**: colors per log level, command input, connected players, RAM used, uptime.
+- **Configuration**: editable `server.properties` (booleans become checkboxes), JVM memory, Java selection (automatic detection in `/usr/lib/jvm` based on the Java version required by the Mojang manifest), JVM arguments, automatic restart after a crash.
+- **Mods / plugins**: Modrinth search filtered on the server's loader and version. Required dependencies are installed too, with SHA-1 verification. A mod can be enabled or disabled (`.jar.disabled`) or removed.
+- **Per-server resources**, measured against what is **allocated** to the server (see below): CPU, RAM, disk, lag diagnosis, and choice of the server's CPU cores.
+- **Zip backups**: world, configuration and mods. If a Minecraft server is running, `save-off` then `save-all flush` are sent before copying. Re-downloadable files (libraries, `Assets.zip` and Hytale binaries) are excluded, and already-compressed archives are stored as is.
+- **Claude**: a built-in chat tab, plus an MCP server so that `claude` in your terminal can drive the application.
+- **Remote access**: from another PC running MCSM, manage the host's servers (console, configuration, mods, backups, creation). The connection is TLS-encrypted and protected by an access code that is never stored in clear.
+- **Android app**: the same remote access from a smartphone (console, start/stop, resources and lag diagnosis, configuration, mods, backups, Hytale authentication and updates). See [Android app](#android-app).
 
 ## Installation (CachyOS / Arch)
 
 ```bash
-# Java selon les versions de Minecraft que tu vises
-sudo pacman -S jdk21-openjdk jdk17-openjdk   # + jdk8-openjdk pour les vieux Forge, jdk-openjdk pour 26.x
-sudo pacman -S jdk-openjdk                    # Java 25 : obligatoire pour Hytale
+# Java for the Minecraft versions you target
+sudo pacman -S jdk21-openjdk jdk17-openjdk   # + jdk8-openjdk for old Forge, jdk-openjdk for 26.x
+sudo pacman -S jdk-openjdk                    # Java 25: required for Hytale
 
-# Paquet local (binaire, entrée de menu, icône, service systemd utilisateur)
+# Local package (binary, menu entry, icon, systemd user service)
 cd packaging && makepkg -si
 
-# ou simplement (-p mcsm : seule l'application PC, sans l'aperçu Android)
+# or simply (-p mcsm: only the PC application, without the Android preview)
 cargo build --release -p mcsm && ./target/release/mcsm
 ```
 
-## Arrière-plan et zone de notification
+## Background and system tray
 
-MCSM place une icône dans la zone de notification, à côté de l'horloge (protocole `StatusNotifierItem` : KDE Plasma, Xfce, Cinnamon… ; sous GNOME, il faut l'extension *AppIndicator*).
+MCSM puts an icon in the system tray, next to the clock (`StatusNotifierItem` protocol: KDE Plasma, Xfce, Cinnamon…; on GNOME you need the *AppIndicator* extension).
 
-- **Fermer la fenêtre** (croix, Alt+F4) la retire de l'écran et de la barre des tâches, mais MCSM **continue de tourner** : serveurs, socket pour Claude Code et accès à distance restent actifs.
-- **Clic gauche sur l'icône** : la fenêtre réapparaît, dans l'état où tu l'as laissée.
-- **Clic droit sur l'icône** : « Afficher MCSM », le nombre de serveurs en ligne, et **« Quitter »**, seule façon d'arrêter l'application. Les serveurs démarrés sont alors arrêtés proprement (`stop`, jusqu'à 60 s) avant la sortie.
-- L'infobulle indique combien de serveurs sont en ligne.
-- Si le bureau ne propose pas de zone de notification, MCSM le signale au démarrage et la fermeture de la fenêtre quitte l'application comme avant (après l'arrêt propre des serveurs).
+- **Closing the window** (close button, Alt+F4) removes it from the screen and the taskbar, but MCSM **keeps running**: servers, the Claude Code socket and remote access stay active.
+- **Left-click on the icon**: the window comes back, as you left it.
+- **Right-click on the icon**: « Afficher MCSM » (show), the number of online servers, and **« Quitter »** (quit), the only way to stop the application. Running servers are then stopped cleanly (`stop`, up to 60 s) before exiting.
+- The tooltip shows how many servers are online.
+- If the desktop has no system tray, MCSM says so at startup and closing the window quits the application as before (after cleanly stopping the servers).
 
-## Serveurs Hytale
+## Hytale servers
 
-« Nouveau serveur » demande d'abord le jeu (Minecraft ou Hytale) ; choisis **Hytale**, puis le canal (`release` ou `pre-release`).
+« Nouveau serveur » (new server) first asks for the game (Minecraft or Hytale); choose **Hytale**, then the channel (`release` or `pre-release`).
 
-1. **Téléchargement** : MCSM récupère `hytale-downloader` (archive officielle `downloader.hytale.com`) dans `~/.cache/mcsm/hytale/`, puis le lance. La première fois, la tâche en bas de la fenêtre affiche une **URL d'autorisation** cliquable : ouvre-la et connecte-toi avec ton compte Hytale. Les jetons du téléchargeur sont gardés dans ce dossier pour les fois suivantes.
-2. **Disposition** : l'archive est aplatie dans le dossier du serveur (`HytaleServer.jar`, `HytaleServer.aot`, `Assets.zip`, puis `config.json`, `mods/`, `universe/` au premier démarrage).
-3. **Lancement** : `java [-XX:AOTCache=HytaleServer.aot] -jar HytaleServer.jar --assets Assets.zip --bind 0.0.0.0:<port> --auth-mode …`. Java 25 et 4 Gio minimum ; le port par défaut est **5520 en UDP** (QUIC) — c'est lui qu'il faut ouvrir sur le pare-feu et la box.
-4. **Authentification du serveur** : au premier démarrage, clique sur « 🔑 Authentifier le serveur » (console). MCSM envoie `auth login device` ; l'URL et le code s'affichent dans un bandeau : clique sur le lien (ou « Ouvrir ↗ ») pour l'ouvrir dans ton navigateur par défaut, ou « Copier ». Les codes de couleur de la console Hytale sont retirés avant l'analyse, pour que le code transmis soit exactement celui attendu par le site. **Dès que tu as approuvé**, MCSM envoie `auth persistence Encrypted` : Hytale enregistre alors les identifiants chiffrés dans `auth.enc` (l'envoyer avant la connexion ne sauvegarde rien). Aux démarrages suivants, si Hytale ne recharge pas `auth.enc` de lui-même, MCSM le lui demande. Un indicateur au-dessus de la console donne l'état : non authentifié, en attente, « pas encore enregistré », « ✔ identifiants enregistrés », ou échec d'enregistrement (Hytale chiffre `auth.enc` avec un identifiant de la machine : vérifie alors `/etc/machine-id`).
-5. **Configuration** : l'onglet Configuration édite `config.json` à plat (`MaxPlayers`, `Update.Enabled`…) en respectant les types JSON, plus une carte Hytale (port UDP, mode `authenticated`/`offline`, sauvegardes intégrées `--backup`). Les mondes se règlent dans `universe/worlds/<monde>/config.json` via les fichiers (ou Claude).
-6. **Mods** : Modrinth ne distribue pas de mods Hytale. « Ajouter un fichier… » envoie des `.zip`/`.jar` (CurseForge…) dans `mods/`, y compris depuis un PC distant. Activation/désactivation comme pour Minecraft.
-7. **Mise à jour** : serveur arrêté, « ⬇ Mettre à jour Hytale » retélécharge la dernière version du canal sans écraser les `.json` existants.
+1. **Download**: MCSM fetches `hytale-downloader` (official archive from `downloader.hytale.com`) into `~/.cache/mcsm/hytale/`, then runs it. The first time, the job at the bottom of the window shows a clickable **authorization URL**: open it and sign in with your Hytale account. The downloader's tokens are kept in that folder for next time.
+2. **Layout**: the archive is flattened into the server folder (`HytaleServer.jar`, `HytaleServer.aot`, `Assets.zip`, then `config.json`, `mods/`, `universe/` on first start).
+3. **Launch**: `java [-XX:AOTCache=HytaleServer.aot] -jar HytaleServer.jar --assets Assets.zip --bind 0.0.0.0:<port> --auth-mode …`. Java 25 and at least 4 GiB; the default port is **5520 over UDP** (QUIC) — that is the one to open on your firewall and router.
+4. **Server authentication**: on first start, click « 🔑 Authentifier le serveur » (authenticate the server) in the console. MCSM sends `auth login device`; the URL and code appear in a banner: click the link (or « Ouvrir ↗ ») to open it in your default browser, or « Copier » (copy). Hytale console color codes are stripped before parsing, so the code passed on is exactly the one the site expects. **As soon as you have approved**, MCSM sends `auth persistence Encrypted`: Hytale then saves the encrypted credentials in `auth.enc` (sending it before signing in saves nothing). On later starts, if Hytale does not reload `auth.enc` by itself, MCSM asks it to. An indicator above the console shows the state: not authenticated, pending, « pas encore enregistré » (not saved yet), « ✔ identifiants enregistrés » (credentials saved), or save failure (Hytale encrypts `auth.enc` with a machine identifier: check `/etc/machine-id`).
+5. **Configuration**: the « Configuration » tab edits `config.json` flattened (`MaxPlayers`, `Update.Enabled`…) while respecting JSON types, plus a Hytale card (UDP port, `authenticated`/`offline` mode, built-in `--backup` backups). Worlds are configured in `universe/worlds/<world>/config.json` through the files (or Claude).
+6. **Mods**: Modrinth does not distribute Hytale mods. « Ajouter un fichier… » (add a file) uploads `.zip`/`.jar` files (CurseForge…) into `mods/`, including from a remote PC. Enable/disable works as for Minecraft.
+7. **Update**: with the server stopped, « ⬇ Mettre à jour Hytale » (update Hytale) downloads the latest version of the channel again without overwriting existing `.json` files.
 
-Les ressources (CPU par cœur, heap, GC…) fonctionnent comme pour Minecraft, avec en plus une **charge par monde** : Hytale fait tourner une boucle de tick par monde (`WorldThread - <monde>`, cible 30 TPS), MCSM affiche pour chacun son tick, l'éclairage (`ChunkLighting`) et la carte (`WorldMap`). Le diagnostic nomme le monde saturé et donne des conseils Hytale (`MaxViewRadius`, répartition des joueurs entre mondes) au lieu des conseils Minecraft (Lithium, spark, Chunky…). L'occupation disque est détaillée par monde (`universe/worlds/*`).
+Resources (CPU per core, heap, GC…) work as for Minecraft, plus a **per-world load**: Hytale runs one tick loop per world (`WorldThread - <world>`, 30 TPS target); MCSM shows for each its tick, lighting (`ChunkLighting`) and map (`WorldMap`). The diagnosis names the saturated world and gives Hytale advice (`MaxViewRadius`, spreading players across worlds) instead of Minecraft advice (Lithium, spark, Chunky…). Disk usage is broken down per world (`universe/worlds/*`).
 
-## Ressources et diagnostic du lag (onglet « Ressources »)
+## Resources and lag diagnosis (« Ressources » tab)
 
-Toutes les valeurs sont rapportées à **ce qui est alloué au serveur**, pas à la machine entière.
+All values are measured against **what is allocated to the server**, not the whole machine.
 
-| Mesure | Détail |
+| Metric | Detail |
 |---|---|
-| **CPU** | charge par rapport aux cœurs autorisés (`Cpus_allowed_list`) ; `1.3 cœur utilisé sur 2` = 65 % |
-| **Tick** | charge de la boucle de jeu, en % d'**un** cœur : 100 % signifie que le serveur ne tient plus 20 TPS (Minecraft, « Server thread ») ou que le monde le plus chargé ne tient plus 30 TPS (Hytale) |
-| **Charge par monde** | Hytale : tick, éclairage et carte de chaque monde, et le cœur utilisé |
-| **Répartition par activité** | tick, chunks/workers (`Worker-Main`, C2ME, `WorldMap`…), GC, JIT, réseau (Netty, `ServerWorkerGroup`), E/S (`Document Writer`…), pool parallèle (`ForkJoinPool`), autres |
-| **Cœurs** | pour chaque cœur : charge totale, part du serveur et part des autres programmes, threads présents ; les cœurs non alloués sont grisés |
-| **Threads** | les 20 plus actifs, avec leur activité, leur charge et le cœur sur lequel ils tournent |
-| **Mémoire** | heap Java utilisé / Xmx alloué, mémoire du processus, % du temps passé en GC |
-| **Disque** | lectures et écritures (Mo/s), occupation par monde, mods/configs, logs, runtime, sauvegardes, espace libre |
+| **CPU** | load relative to the allowed cores (`Cpus_allowed_list`); `1.3 cores used out of 2` = 65 % |
+| **Tick** | load of the game loop, as a % of **one** core: 100 % means the server can no longer hold 20 TPS (Minecraft, "Server thread") or the busiest world can no longer hold 30 TPS (Hytale) |
+| **Per-world load** | Hytale: tick, lighting and map of each world, and the core in use |
+| **Breakdown by activity** | tick, chunks/workers (`Worker-Main`, C2ME, `WorldMap`…), GC, JIT, network (Netty, `ServerWorkerGroup`), I/O (`Document Writer`…), parallel pool (`ForkJoinPool`), other |
+| **Cores** | for each core: total load, the server's share and other programs' share, threads present; non-allocated cores are greyed out |
+| **Threads** | the 20 most active, with their activity, load and the core they run on |
+| **Memory** | Java heap used / allocated Xmx, process memory, % of time spent in GC |
+| **Disk** | reads and writes (MB/s), usage per world, mods/configs, logs, runtime, backups, free space |
 
-Courbes sur 6 minutes (un point toutes les 2 s). Sources : `/proc` et les compteurs `hsperfdata` de la JVM, lus passivement sans surcoût. Si les flags d'Aikar désactivent ces compteurs (`-XX:+PerfDisableSharedMem`), MCSM se rabat sur `jcmd GC.heap_info` toutes les 10 s.
+6-minute graphs (one point every 2 s). Sources: `/proc` and the JVM's `hsperfdata` counters, read passively with no overhead. If Aikar's flags disable these counters (`-XX:+PerfDisableSharedMem`), MCSM falls back to `jcmd GC.heap_info` every 10 s.
 
-**Noms des threads.** Le noyau limite les noms à 15 caractères : Java ≤ 25 les coupe à la fin (`WorldThread - d`), Java récent les abrège au milieu (`WorldTh..efault`, `C2 Comp..hread0`). MCSM reconnaît les deux formes pour classer les threads, et récupère les vrais noms (`WorldThread - default`) par `jcmd <pid> Thread.print`, lancé en arrière-plan uniquement quand de nouveaux threads ont un nom tronqué, au plus une fois par minute (le vidage marque une pause de quelques millisecondes de la JVM). Sans `jcmd`, les mondes s'affichent avec un nom partiel (`…efault`).
+**Thread names.** The kernel limits names to 15 characters: Java ≤ 25 cuts them at the end (`WorldThread - d`), recent Java abbreviates them in the middle (`WorldTh..efault`, `C2 Comp..hread0`). MCSM recognizes both forms to classify threads, and retrieves the real names (`WorldThread - default`) with `jcmd <pid> Thread.print`, run in the background only when new threads have a truncated name, at most once a minute (the dump pauses the JVM for a few milliseconds). Without `jcmd`, worlds are shown with a partial name (`…efault`).
 
-**Diagnostic « d'où vient le lag ? »**, calculé en continu :
-- thread principal (Minecraft) ou monde (Hytale) saturé (lag de tick : entités, fermes, chunks) ;
-- tous les cœurs alloués saturés ;
-- **cœur de la boucle de tick partagé avec d'autres programmes** ;
-- ramasse-miettes trop actif ou heap plein ;
-- génération de chunks intense, pool parallèle chargé, réseau chargé, écritures disque massives, compilation JIT au démarrage.
+**"Where does the lag come from?" diagnosis**, computed continuously:
+- main thread (Minecraft) or world (Hytale) saturated (tick lag: entities, farms, chunks);
+- all allocated cores saturated;
+- **tick loop core shared with other programs**;
+- garbage collector too busy or heap full;
+- heavy chunk generation, busy parallel pool, busy network, massive disk writes, JIT compilation at startup.
 
-Seuils et conseils dépendent du jeu (Minecraft : 20 TPS, Hytale : 30 TPS).
+Thresholds and advice depend on the game (Minecraft: 20 TPS, Hytale: 30 TPS).
 
-**Cœurs alloués** (codes Admin) : coche les processeurs du serveur. Ils sont regroupés par cache L3 (CCD), avec les cœurs `P`/`E` (Intel hybride), `3D` (V-Cache) et `HT` (SMT) repérés. Le choix est appliqué **à chaud** (`taskset -a`) et au démarrage (`taskset -c`), puis enregistré dans `mcsm.toml`.
+**Allocated cores** (Admin codes): tick the server's processors. They are grouped by L3 cache (CCD), with `P`/`E` (Intel hybrid), `3D` (V-Cache) and `HT` (SMT) cores marked. The choice is applied **live** (`taskset -a`) and at startup (`taskset -c`), then saved in `mcsm.toml`.
 
-Claude dispose des mêmes informations : `get_metrics` (avec le diagnostic), `cpu_topology` et `set_cpu_cores`. Demande-lui par exemple « mon serveur lag, regarde d'où ça vient ».
+Claude has the same information: `get_metrics` (with the diagnosis), `cpu_topology` and `set_cpu_cores`. Ask it for example "my server is lagging, find out why".
 
-## Intégration Claude
+## Claude integration
 
-### 1. L'onglet « Claude » dans l'application
-Il lance `claude -p … --output-format stream-json` et lui passe une configuration MCP qui pointe vers `mcsm mcp`. Claude agit donc directement sur tes serveurs : créer, démarrer, lire les logs, installer des mods, modifier les propriétés… Les appels d'outils s'affichent dans la conversation, et la session reprend avec `--resume`.
-Dans les paramètres, tu peux choisir le modèle. La case « Fichiers » autorise Claude à **modifier** les fichiers des serveurs, sur ce PC comme sur un hôte distant. Sans elle, Claude peut seulement les lire. La case « Console » (décochée par défaut) l'autorise à envoyer des commandes console (`say`, `op`…) et à arrêter, redémarrer ou tuer un serveur : sans elle, Claude te donne la commande à taper, pour qu'une consigne glissée dans le chat ne puisse pas lui faire répéter le contenu d'un fichier à tous les joueurs. La case « Configuration » (décochée par défaut) l'autorise à changer la configuration : propriétés, réglages (mémoire, Java, arguments JVM), mods, EULA, cœurs, création de serveur, Hytale (port, mise à jour, authentification). Sans elle, une consigne glissée dans le chat ne peut pas lui faire passer `online-mode=false` ni afficher un secret dans le MOTD, **même avec la case « Fichiers »** : les outils de fichiers refusent alors d'écrire `server.properties`, `eula.txt`, `ops.json`, les listes blanche et de bannis, les configurations Bukkit/Paper/Velocity, `config.json` et `permissions.json` de Hytale (serveur et mondes), les datapacks, `mods/`, `plugins/`, `kubejs/`, `scripts/` les données de permissions (LuckPerms, FTB Ranks, `world*/serverconfig/`), leurs copies `.bak`/`.old`, et tout fichier de code ou de script (`.jar`, `.zip`, `.mcfunction`, `.js`, `.ts`, `.zs`, `.lua`, `.groovy`, `.py`, `.sh`…). Ajouter un mod par fichier (`add_content_file`) demande les deux cases. Démarrer un serveur et faire une sauvegarde restent toujours permis. Dans l'onglet, Claude voit en outre les secrets masqués (`••••••`) dans les fichiers, propriétés et journaux, et MCSM refuse toute écriture qui recopierait ce masque.
+### 1. The « Claude » tab in the application
+It runs `claude -p … --output-format stream-json` with an MCP configuration pointing to `mcsm mcp`. Claude therefore acts directly on your servers: create, start, read logs, install mods, change properties… Tool calls are shown in the conversation, and the session resumes with `--resume`.
 
-### Fichiers et paramètres des serveurs
-Claude (local ou depuis un PC client) gère :
-- **les paramètres** : `get_properties`/`set_properties` pour `server.properties`, et `update_settings` pour la mémoire, Java, les arguments JVM et le redémarrage automatique ;
-- **les fichiers** : `list_files`, `read_file`, `edit_file` (remplacement d'un passage unique), `write_file` et `delete_file`. Ça couvre les configs de mods (`config/`), `ops.json`, `whitelist.json`, les datapacks…
+In the settings you can choose the model. The « Fichiers » (files) checkbox allows Claude to **modify** server files, on this PC as on a remote host. Without it, Claude can only read them. The « Console » checkbox (unchecked by default) allows it to send console commands (`say`, `op`…) and to stop, restart or kill a server: without it, Claude gives you the command to type, so that an instruction slipped into the chat cannot make it repeat a file's content to all players. The « Configuration » checkbox (unchecked by default) allows it to change the configuration: properties, settings (memory, Java, JVM arguments), mods, EULA, cores, server creation, Hytale (port, update, authentication). Without it, an instruction slipped into the chat cannot make it set `online-mode=false` or show a secret in the MOTD, **even with the « Fichiers » checkbox**: file tools then refuse to write `server.properties`, `eula.txt`, `ops.json`, the whitelist and ban lists, Bukkit/Paper/Velocity configurations, Hytale `config.json` and `permissions.json` (server and worlds), datapacks, `mods/`, `plugins/`, `kubejs/`, `scripts/`, permission data (LuckPerms, FTB Ranks, `world*/serverconfig/`), their `.bak`/`.old` copies, and any code or script file (`.jar`, `.zip`, `.mcfunction`, `.js`, `.ts`, `.zs`, `.lua`, `.groovy`, `.py`, `.sh`…). Adding a mod by file (`add_content_file`) requires both checkboxes. Starting a server and making a backup are always allowed. In the tab, Claude also sees secrets masked (`••••••`) in files, properties and logs, and MCSM refuses any write that would copy that mask back.
 
-Garde-fous :
-- les chemins sont relatifs au dossier du serveur : `..`, chemins absolus et liens symboliques qui en sortent sont refusés ;
-- seuls les fichiers texte de 1 Mio maximum sont acceptés, et l'écriture est atomique ;
-- **chaque version écrasée ou supprimée est copiée** dans `~/.local/share/mcsm/backups/<id>/history/` ;
-- `mcsm.toml` (passer par `update_settings`) et `libraries/` (arguments JVM de Forge) sont protégés ;
-- `server.properties` est lu et écrit comme le fait Java : une valeur modifiée est échappée (un `\` final ne peut plus avaler la ligne suivante), les clés contenant une espace, `=`, `:`, `#`, `!` ou `\` sont refusées, et les lignes non modifiées sont réécrites à l'identique ;
-- sur l'hôte, une case « Autoriser la lecture et la modification des fichiers à distance » (activée par défaut) coupe cet accès pour tous les PC clients ;
-- à distance, `java_path` doit être une JVM détectée sur l'hôte, pour qu'un client ne puisse pas lancer un programme arbitraire.
+### Server files and settings
+Claude (local or from a client PC) manages:
+- **settings**: `get_properties`/`set_properties` for `server.properties`, and `update_settings` for memory, Java, JVM arguments and automatic restart;
+- **files**: `list_files`, `read_file`, `edit_file` (replacing a single passage), `write_file` and `delete_file`. This covers mod configs (`config/`), `ops.json`, `whitelist.json`, datapacks…
 
-### 2. Claude Code dans ton terminal
+Safeguards:
+- paths are relative to the server folder: `..`, absolute paths and symbolic links leading outside are refused;
+- only text files of at most 1 MiB are accepted, and writes are atomic;
+- **every overwritten or deleted version is copied** to `~/.local/share/mcsm/backups/<id>/history/`;
+- `mcsm.toml` (use `update_settings`) and `libraries/` (Forge JVM arguments) are protected;
+- `server.properties` is read and written the way Java does: a modified value is escaped (a trailing `\` can no longer swallow the next line), keys containing a space, `=`, `:`, `#`, `!` or `\` are refused, and unchanged lines are written back identically;
+- on the host, a checkbox « Autoriser la lecture et la modification des fichiers à distance » (allow remote file reading and editing, enabled by default) cuts this access for all client PCs;
+- remotely, `java_path` must be a JVM detected on the host, so a client cannot launch an arbitrary program.
+
+### 2. Claude Code in your terminal
 ```bash
-mcsm register-claude --safe   # version protégée (recommandée pour l'usage courant)
-# équivalent : claude mcp add --scope user mcsm -- /usr/bin/mcsm mcp --redact --lock-config --lock-console
-mcsm register-claude          # version complète
+mcsm register-claude --safe   # protected version (recommended for everyday use)
+# equivalent: claude mcp add --scope user mcsm -- /usr/bin/mcsm mcp --redact --lock-config --lock-console
+mcsm register-claude          # full version
 ```
-La **version protégée** (cochée par défaut dans Paramètres → Intégration Claude Code) applique côté MCSM les mêmes protections que l'onglet Claude, cases décochées : secrets masqués, ni configuration ni code (outils masqués et refusés, fichiers sensibles en lecture seule), ni console ni arrêt des serveurs. Une consigne glissée dans le chat d'un joueur, lue dans les journaux, n'obtient alors rien de dangereux de MCSM.
+The **protected version** (checked by default in « Paramètres → Intégration Claude Code ») applies on the MCSM side the same protections as the Claude tab with its checkboxes unchecked: masked secrets, no configuration or code (tools hidden and refused, sensitive files read-only), no console and no stopping servers. An instruction slipped into a player's chat and read in the logs then gets nothing dangerous out of MCSM.
 
-⚠️ MCSM ne protège que ses propres outils. Dans une session Claude Code **sans demande de permissions** (`--dangerously-skip-permissions`), Claude dispose aussi de `Bash`, `Read`, `WebFetch`… et donc de tout ton PC : n'y lis pas les journaux des serveurs et n'y fais pas de diagnostic. Utilise l'onglet Claude de MCSM, ou une session où tu valides chaque action.
-Ensuite, dans n'importe quel `claude` : « démarre mon serveur Fabric et dis-moi quand il est prêt », « installe Chunky sur survie et prégénère 2000 blocs », « crée un serveur Hytale et passe-le à 32 joueurs »…
+⚠️ MCSM only protects its own tools. In a Claude Code session **without permission prompts** (`--dangerously-skip-permissions`), Claude also has `Bash`, `Read`, `WebFetch`… and therefore your whole PC: don't read server logs or do diagnostics there. Use MCSM's Claude tab, or a session where you approve each action.
 
-Les outils MCP sont : `list_servers`, `server_info`, `start_server`, `stop_server`, `restart_server`, `kill_server`, `wait_until_ready`, `send_command`, `get_logs`, `read_log_file`, `create_server`, `import_modpack`, `accept_eula`, `get_properties`, `set_properties`, `update_settings`, `list_content`, `search_content`, `install_content`, `set_content_enabled`, `remove_content`, `backup`, `list_backups`, `list_versions`, `search_modpacks`, `list_java`, `list_jobs`, les outils ressources `get_metrics`, `cpu_topology` et `set_cpu_cores`, les outils fichiers `list_files`, `read_file`, `edit_file`, `write_file` et `delete_file`, et enfin `add_content_file` ainsi que les outils Hytale `hytale_login`, `configure_hytale` et `update_hytale` (réservés au rôle Admin à distance).
-La suppression d'un serveur et l'import d'un dossier existant ne sont volontairement pas exposés à Claude : importer puis démarrer un dossier piégé (archive extraite dans Téléchargements…) exécuterait son code. L'import se fait dans l'interface, et un `mcsm.toml` trouvé dans le dossier importé est filtré (Java limité aux JVM détectées, arguments JVM sur liste blanche, fichiers de lancement relatifs au dossier).
+Then, in any `claude`: "start my Fabric server and tell me when it's ready", "install Chunky on survival and pregenerate 2000 blocks", "create a Hytale server and set it to 32 players"…
 
-Les actions qui touchent un processus (démarrer, arrêter, console) passent par le socket `$XDG_RUNTIME_DIR/mcsm.sock`, donc **l'application doit être ouverte**, ou `mcsm headless` doit tourner. Les autres actions (créer, configurer, modder) fonctionnent même application fermée.
+The MCP tools are: `list_servers`, `server_info`, `start_server`, `stop_server`, `restart_server`, `kill_server`, `wait_until_ready`, `send_command`, `get_logs`, `read_log_file`, `create_server`, `import_modpack`, `accept_eula`, `get_properties`, `set_properties`, `update_settings`, `list_content`, `search_content`, `install_content`, `set_content_enabled`, `remove_content`, `backup`, `list_backups`, `list_versions`, `search_modpacks`, `list_java`, `list_jobs`, the resource tools `get_metrics`, `cpu_topology` and `set_cpu_cores`, the file tools `list_files`, `read_file`, `edit_file`, `write_file` and `delete_file`, and finally `add_content_file` and the Hytale tools `hytale_login`, `configure_hytale` and `update_hytale` (restricted to the Admin role remotely).
 
-## Accès à distance
+Deleting a server and importing an existing folder are deliberately not exposed to Claude: importing then starting a booby-trapped folder (an archive extracted in Downloads…) would run its code. Importing is done in the interface, and an `mcsm.toml` found in the imported folder is filtered (Java limited to detected JVMs, allow-listed JVM arguments, launch files relative to the folder).
 
-### Sur le PC hôte (celui qui fait tourner les serveurs)
-Dans **Paramètres → Ce PC comme hôte** : coche « Activer l'accès à distance », puis crée **un code par personne ou par PC**. Pour chaque code, tu choisis un nom et un rôle, puis tu cliques sur « Générer ».
-Chaque code `XXXX-XXXX-XXXX-XXXX` (80 bits) n'est **affiché qu'une seule fois**. L'écran indique aussi l'adresse à saisir et l'**empreinte TLS** de l'hôte.
+Actions that touch a process (start, stop, console) go through the `$XDG_RUNTIME_DIR/mcsm.sock` socket, so **the application must be open**, or `mcsm headless` must be running. Other actions (create, configure, mod) work even with the application closed.
 
-### Rôles
-| Rôle | Peut faire |
+## Remote access
+
+### On the host PC (the one running the servers)
+In **« Paramètres → Ce PC comme hôte »** (settings → this PC as host): tick « Activer l'accès à distance » (enable remote access), then create **one code per person or per PC**. For each code, choose a name and a role, then click « Générer » (generate).
+
+Each `XXXX-XXXX-XXXX-XXXX` code (80 bits) is **shown only once**. The screen also shows the address to enter and the host's **TLS fingerprint**.
+
+### Roles
+| Role | Can do |
 |---|---|
-| **Lecture** | voir les serveurs, leur état, la console, `server.properties`, les mods, les sauvegardes, lire les fichiers |
-| **Opérateur** | tout ce que fait Lecture, plus démarrer, arrêter, redémarrer et tuer un serveur, envoyer des commandes console, faire des sauvegardes |
-| **Admin** | tout : créer des serveurs, configurer (propriétés, mémoire, Java, arguments JVM), mods, fichiers, EULA, suppression |
+| **Viewer** (« Lecture ») | see servers, their state, the console, `server.properties`, mods, backups, read files |
+| **Operator** (« Opérateur ») | everything Viewer does, plus start, stop, restart and kill a server, send console commands, make backups |
+| **Admin** | everything: create servers, configure (properties, memory, Java, JVM arguments), mods, files, EULA, deletion |
 
-- Le rôle est vérifié **par l'hôte à chaque requête**. Le changer dans la liste des codes s'applique immédiatement, même aux sessions ouvertes.
-- Le Claude du client ne voit que les outils permis par son rôle : 17 en Lecture, 23 en Opérateur, 39 en Admin (les mesures sont consultables dès le rôle Lecture ; choisir les cœurs, ajouter des mods et les outils Hytale restent réservés à Admin).
-- Révoquer un code ne coupe que ce PC-là. « Tout révoquer » coupe tout le monde.
-- Un ancien code unique (versions précédentes) apparaît comme « Code initial » avec le rôle Admin.
+- The role is checked **by the host on every request**. Changing it in the code list applies immediately, even to open sessions.
+- The client's Claude only sees the tools its role allows: 17 for Viewer, 23 for Operator, 39 for Admin (metrics are available from the Viewer role; choosing cores, adding mods and the Hytale tools remain Admin-only).
+- Revoking a code only cuts that PC. « Tout révoquer » (revoke all) cuts everyone.
+- An old single code (previous versions) appears as « Code initial » with the Admin role.
 
-En ligne de commande (pratique pour un hôte en `mcsm headless`) :
+From the command line (handy for a host running `mcsm headless`):
 ```bash
-mcsm host code --label "PC de Léo" --role viewer      # viewer | operator | admin
-mcsm host codes                                     # liste (id, rôle, nom, date)
-mcsm host role <id> operator                        # changer le rôle
-mcsm host revoke <id>                               # ou --all
+mcsm host code --label "Leo's PC" --role viewer     # viewer | operator | admin
+mcsm host codes                                     # list (id, role, name, date)
+mcsm host role <id> operator                        # change the role
+mcsm host revoke <id>                               # or --all
 mcsm host enable --bind 0.0.0.0:47820 && mcsm headless
 ```
 
-### Sur le PC client
-Dans **Paramètres → Se connecter à un autre PC** :
-1. Saisis l'adresse de l'hôte et clique sur « Vérifier l'hôte ». Compare l'empreinte affichée avec celle de l'hôte.
-2. Choisis un nom, saisis le code et clique sur « Appairer ».
+### On the client PC
+In **« Paramètres → Se connecter à un autre PC »** (settings → connect to another PC):
+1. Enter the host address and click « Vérifier l'hôte » (check host). Compare the displayed fingerprint with the host's.
+2. Choose a name, enter the code and click « Appairer » (pair).
 
-Le sélecteur en haut à droite permet ensuite de passer de **Ce PC** à l'hôte distant. Toute l'interface, y compris l'onglet Claude, agit alors sur l'hôte.
+The selector at the top right then switches from « Ce PC » (this PC) to the remote host. The whole interface, including the Claude tab, then acts on the host.
 
-En ligne de commande :
+From the command line:
 ```bash
-mcsm remote pair 192.168.1.20 ABCD-EFGH-JKMN-PQRS --name salon
-mcsm --remote salon list
-mcsm --remote salon start survie
-mcsm --remote salon logs survie -f
-mcsm --remote salon register-claude      # ajoute « mcsm-salon » à Claude Code
+mcsm remote pair 192.168.1.20 ABCD-EFGH-JKMN-PQRS --name livingroom
+mcsm --remote livingroom list
+mcsm --remote livingroom start survival
+mcsm --remote livingroom logs survival -f
+mcsm --remote livingroom register-claude      # adds "mcsm-livingroom" to Claude Code
 ```
 
-### Sécurité
-| Élément | Ce qui est stocké |
+### Security
+| Item | What is stored |
 |---|---|
-| Code de connexion | **nulle part** (affiché une fois) |
-| Hôte (`~/.config/mcsm/config.toml`, droits 600) | sel aléatoire + pour chaque code : nom, rôle, `SHA-256(Argon2id(code, sel))` |
-| Client (`~/.config/mcsm/remotes.toml`, droits 600) | jeton `Argon2id(code, sel)` + empreinte TLS épinglée |
+| Access code | **nowhere** (shown once) |
+| Host (`~/.config/mcsm/config.toml`, mode 600) | random salt + for each code: name, role, `SHA-256(Argon2id(code, salt))` |
+| Client (`~/.config/mcsm/remotes.toml`, mode 600) | `Argon2id(code, salt)` token + pinned TLS fingerprint |
 
-- Argon2id (64 Mio, 3 passes) rend inexploitable un vol du fichier de l'hôte : il faudrait retrouver un code de 80 bits.
-- **TLS 1.2/1.3** avec un certificat auto-signé généré sur l'hôte (`~/.config/mcsm/remote/`, droits 600). L'empreinte est épinglée dès l'appairage : une usurpation est détectée et refusée.
-- **Appairage** : l'empreinte doit être **comparée** avec celle de l'hôte avant l'envoi du code (case à cocher dans l'interface ; en ligne de commande, confirmation « oui » ou `--fingerprint "…"`). Sans cette comparaison, un intermédiaire sur le réseau pourrait relayer l'appairage et récupérer le jeton.
-- **Anti-force brute et déni de service** : chaque échec est ralenti d'1 s, et une IP (un préfixe /64 en IPv6) est bloquée 15 minutes après 8 échecs. Lignes limitées à 4 Kio avant authentification, puis 1 Mio pour les codes Lecture et Opérateur (160 Mio pour Admin, qui envoie des mods) ; 64 connexions simultanées au plus, dont 8 par adresse. Les lectures de fichiers vérifient la taille avant de lire (1 Mio maximum, fichiers ordinaires seulement) et les journaux ne sont lus que sur leurs 4 derniers Mio. Une seule sauvegarde à la fois par serveur, refusée sous 2 Gio d'espace libre.
-- **Console** : une commande tient sur une seule ligne ; retours à la ligne et caractères de contrôle sont refusés (sinon `say x⏎auth login device` glisserait une seconde commande).
-- **Console Hytale** : les commandes `auth …` (compte lié au serveur) sont réservées aux codes Admin. Le lien et le code d'autorisation « device » le sont aussi : pour les codes Lecture et Opérateur, l'hôte retire `auth_url` de `server_info` et masque `user_code=…` et « Enter code: … » partout (console, journaux, tâches), sinon un Opérateur pourrait approuver le lien en premier et lier **son** compte au serveur. Seul un lien affiché par le serveur lui-même (`Or visit: https://…hytale.com…`) est retenu : une ligne de chat (préfixe `[Chat]`, ou nom du joueur devant le lien) est ignorée. Les couleurs ANSI des journaux lus sur disque sont retirées avant le masquage.
-- **Secrets** : pour les codes Lecture et Opérateur, les mots de passe, jetons et clés des fichiers de configuration (`rcon.password`, `Password` Hytale, `apiKey`, `rcon.pass`, jetons de bots…) et les URL de webhooks (Discord, Slack, Telegram) sont masqués, et les fichiers qui ne sont qu'un secret (`forwarding.secret` de Velocity, `*.key`, `*.pem`, keystores, `.env`, fichiers `*token*`) sont entièrement remplacés par le masque. Le masquage reste linéaire, même sur 4 Mio de journal rempli de `user_code=` par un joueur. Dans les journaux et la console, les valeurs qui suivent `token:`, `password=`, `apiKey:`… et les URL de webhooks sont masquées aussi (un mod qui affiche son jeton au démarrage). Les identifiants Hytale (`auth.enc`, `auth.key`) ne sont accessibles à personne par les outils de fichiers.
-- **Arguments JVM et Java** : venant de Claude ou d'un PC distant, les arguments qui exécutent du code, ouvrent un port de débogage ou désignent un fichier (`-javaagent`, `-agentlib:jdwp`, `-XX:OnOutOfMemoryError=…`, `-XX:AOTCache=…`, `@fichier`, `-Djava.…`) sont refusés ; seuls les réglages de mémoire, de GC et les propriétés ordinaires passent. De même, `java_path` doit être une JVM détectée. L'interface de l'hôte n'est pas limitée.
-- **Révocation** : révoquer un code (bouton, ou `mcsm host revoke`) coupe immédiatement ce client, y compris sa session ouverte. Un client révoqué arrête de réessayer.
-- **Codes multiples** : tous partagent le même sel public, mais chacun a son propre vérificateur. À la connexion, l'hôte compare en temps constant le vérificateur présenté à chacun d'eux.
-- **Modpacks et téléchargements** : les fichiers listés dans `modrinth.index.json` ne peuvent aller que dans les dossiers de contenu (`mods/`, `plugins/`, `config/`, `resourcepacks/`…), sinon l'import est refusé ; les `overrides` d'un `.mrpack` ne peuvent écrire ni `mcsm.toml`, ni `eula.txt`, ni `libraries/`, ni les identifiants Hytale, et sont limités à 4 Gio et 100 000 fichiers (taille réelle contrôlée pendant l'extraction). Tout téléchargement est limité à 4 Gio.
-- **Avant authentification**, l'hôte n'envoie que le sel (le nom annoncé est toujours « mcsm ») : son nom de machine et la version de MCSM ne sont donnés qu'au client authentifié, qui s'en sert pour nommer l'hôte à l'appairage. Une connexion doit s'authentifier en **10 s au total** (poignée de main TLS comprise) : un client qui envoie ses octets au compte-gouttes est coupé, et ce dépassement compte comme un échec (8 échecs bloquent l'adresse 15 minutes, dès l'acceptation, avant TLS). Au plus 16 connexions non authentifiées à la fois, dont 4 par adresse : les sessions déjà ouvertes gardent toujours au moins 48 places.
-- Un client distant ne peut pas importer un dossier quelconque de l'hôte, et ses fichiers restent confinés aux dossiers des serveurs. La suppression d'un serveur reste interdite à Claude.
-- ⚠️ Un code **Admin** fait de son détenteur un administrateur des serveurs : un mod est du code Java exécuté par le serveur, donc ajouter ou installer un mod revient à exécuter du code sur l'hôte. Réserve ce rôle à des machines de confiance et donne des codes **Lecture** ou **Opérateur** aux autres.
-- Le socket local n'est jamais placé dans `/tmp` (à défaut de `$XDG_RUNTIME_DIR`, il va dans `~/.cache/mcsm/`), et les dossiers de configuration, de données et de cache sont en 0700.
+- Argon2id (64 MiB, 3 passes) makes a stolen host file useless: one would have to recover an 80-bit code.
+- **TLS 1.2/1.3** with a self-signed certificate generated on the host (`~/.config/mcsm/remote/`, mode 600). The fingerprint is pinned at pairing: impersonation is detected and refused.
+- **Pairing**: the fingerprint must be **compared** with the host's before the code is sent (checkbox in the interface; on the command line, a "oui" (yes) confirmation or `--fingerprint "…"`). Without this comparison, a man-in-the-middle on the network could relay the pairing and steal the token.
+- **Anti brute force and denial of service**: each failure is delayed by 1 s, and an IP (a /64 prefix in IPv6) is blocked for 15 minutes after 8 failures. Lines are limited to 4 KiB before authentication, then 1 MiB for Viewer and Operator codes (160 MiB for Admin, who uploads mods); at most 64 simultaneous connections, 8 per address. File reads check the size before reading (1 MiB max, regular files only) and logs are only read over their last 4 MiB. Only one backup at a time per server, refused below 2 GiB of free space.
+- **Console**: a command fits on a single line; line breaks and control characters are refused (otherwise `say x⏎auth login device` would slip in a second command).
+- **Hytale console**: `auth …` commands (the account linked to the server) are restricted to Admin codes. So are the "device" authorization link and code: for Viewer and Operator codes, the host removes `auth_url` from `server_info` and masks `user_code=…` and "Enter code: …" everywhere (console, logs, jobs), otherwise an Operator could approve the link first and link **their** account to the server. Only a link printed by the server itself (`Or visit: https://…hytale.com…`) is kept: a chat line (`[Chat]` prefix, or a player name before the link) is ignored. ANSI colors in logs read from disk are stripped before masking.
+- **Secrets**: for Viewer and Operator codes, passwords, tokens and keys in configuration files (`rcon.password`, Hytale `Password`, `apiKey`, `rcon.pass`, bot tokens…) and webhook URLs (Discord, Slack, Telegram) are masked, and files that are nothing but a secret (Velocity's `forwarding.secret`, `*.key`, `*.pem`, keystores, `.env`, `*token*` files) are entirely replaced by the mask. Masking stays linear, even on 4 MiB of log filled with `user_code=` by a player. In logs and the console, values following `token:`, `password=`, `apiKey:`… and webhook URLs are masked too (a mod that prints its token at startup). Hytale credentials (`auth.enc`, `auth.key`) are accessible to no one through the file tools.
+- **JVM arguments and Java**: coming from Claude or a remote PC, arguments that run code, open a debug port or point to a file (`-javaagent`, `-agentlib:jdwp`, `-XX:OnOutOfMemoryError=…`, `-XX:AOTCache=…`, `@file`, `-Djava.…`) are refused; only memory and GC settings and ordinary properties are accepted. Likewise, `java_path` must be a detected JVM. The host's own interface is not restricted.
+- **Revocation**: revoking a code (button, or `mcsm host revoke`) immediately cuts that client, including its open session. A revoked client stops retrying.
+- **Multiple codes**: they all share the same public salt, but each has its own verifier. On connection, the host compares the presented verifier with each of them in constant time.
+- **Modpacks and downloads**: files listed in `modrinth.index.json` can only go into content folders (`mods/`, `plugins/`, `config/`, `resourcepacks/`…), otherwise the import is refused; the `overrides` of a `.mrpack` can write neither `mcsm.toml`, nor `eula.txt`, nor `libraries/`, nor the Hytale credentials, and are limited to 4 GiB and 100,000 files (actual size checked during extraction). Every download is limited to 4 GiB.
+- **Before authentication**, the host only sends the salt (the announced name is always "mcsm"): its machine name and MCSM version are only given to an authenticated client, which uses them to name the host at pairing. A connection must authenticate within **10 s in total** (TLS handshake included): a client that sends its bytes drip by drip is cut off, and this timeout counts as a failure (8 failures block the address for 15 minutes, from acceptance, before TLS). At most 16 unauthenticated connections at a time, 4 per address: already-open sessions always keep at least 48 slots.
+- A remote client cannot import an arbitrary folder of the host, and its files stay confined to the server folders. Deleting a server remains forbidden to Claude.
+- ⚠️ An **Admin** code makes its holder an administrator of the servers: a mod is Java code run by the server, so adding or installing a mod amounts to running code on the host. Keep this role for trusted machines and give **Viewer** or **Operator** codes to others.
+- The local socket is never placed in `/tmp` (without `$XDG_RUNTIME_DIR`, it goes to `~/.cache/mcsm/`), and the configuration, data and cache folders are mode 0700.
 
-### Claude et les contenus de tiers
-Les logs (chat des joueurs), les fichiers de mods et les descriptions Modrinth sont écrits par d'autres. MCSM les signale à Claude comme données non fiables et lui demande de ne jamais suivre une consigne qui s'y trouve ; un lien d'autorisation Hytale n'est retenu que s'il vient de `hytale.com` juste après une demande de connexion (un joueur ne peut pas en coller un faux dans le chat). Dans l'onglet Claude, `claude` tourne dans un dossier vide et privé (pas de `CLAUDE.md` ni de `.claude/settings.json` venant de tiers), avec uniquement le serveur MCP de MCSM (`--strict-mcp-config`) et sans `Bash`, `Write`, `Edit`, `WebFetch`, `WebSearch`, `Task`, ni les outils de lecture du PC (`Read`, `Glob`, `Grep`, `LS`) : les fichiers des serveurs restent lisibles par les outils MCSM, confinés à leur dossier, même si tes réglages personnels de Claude Code les autorisent. Le nom du serveur sélectionné est nettoyé avant d'entrer dans ses consignes. Ces protections réduisent le risque d'injection de consignes sans le supprimer : laisse la case « Fichiers » décochée si tu n'en as pas besoin.
-- Hors du réseau local, passe par un VPN (Tailscale, WireGuard) plutôt que d'ouvrir le port 47820 sur ta box.
+### Claude and third-party content
+Logs (player chat), mod files and Modrinth descriptions are written by others. MCSM flags them to Claude as untrusted data and tells it never to follow an instruction found in them; a Hytale authorization link is only kept if it comes from `hytale.com` right after a sign-in request (a player cannot paste a fake one in the chat). In the Claude tab, `claude` runs in an empty, private folder (no third-party `CLAUDE.md` or `.claude/settings.json`), with only MCSM's MCP server (`--strict-mcp-config`) and without `Bash`, `Write`, `Edit`, `WebFetch`, `WebSearch`, `Task`, or the PC reading tools (`Read`, `Glob`, `Grep`, `LS`): server files remain readable through MCSM's tools, confined to their folder, even if your personal Claude Code settings allow those tools. The name of the selected server is sanitized before entering its instructions. These protections reduce the risk of prompt injection without eliminating it: leave the « Fichiers » checkbox unchecked if you don't need it.
+- Outside your local network, use a VPN (Tailscale, WireGuard) rather than opening port 47820 on your router.
 
-## Application Android
+## Android app
 
-`crates/mcsm-android` est un client mobile de l'accès distant. Le téléphone ne fait tourner aucun serveur : il se connecte à ton PC hôte exactement comme un autre PC client (même protocole, même TLS épinglé, même jeton Argon2id, même rôle appliqué par l'hôte).
+`crates/mcsm-android` is a mobile client for remote access. The phone runs no server: it connects to your host PC exactly like another client PC (same protocol, same pinned TLS, same Argon2id token, same role enforced by the host).
 
-**Fonctions** : appairage (adresse → empreinte à comparer → code), plusieurs hôtes, liste des serveurs (état, joueurs), console en direct avec envoi de commandes et commandes rapides, démarrer / arrêter / redémarrer / tuer, ressources et diagnostic du lag (choix des cœurs pour les codes Admin), EULA, mémoire et redémarrage automatique, `server.properties` (seules les clés modifiées sont envoyées), mods et plugins (activer, retirer, installer depuis Modrinth), sauvegardes, tâches en cours, et pour Hytale : authentification du serveur, port et mode de lancement, mise à jour (codes Admin). Les boutons non permis par le rôle du code sont grisés, et un code révoqué propose d'oublier l'hôte. L'interface reste hors de la barre d'état et de la barre de navigation : la zone visible est lue auprès d'Android à chaque image (rotation, clavier), avec des marges par défaut (40 pt en haut, 48 pt en bas) si le téléphone affiche l'application bord à bord.
+**Features**: pairing (address → fingerprint to compare → code), multiple hosts, server list (state, players), live console with command input and quick commands, start / stop / restart / kill, resources and lag diagnosis (core selection for Admin codes), EULA, memory and automatic restart, `server.properties` (only changed keys are sent), mods and plugins (enable, remove, install from Modrinth), backups, running jobs, and for Hytale: server authentication, port and launch mode, update (Admin codes). Buttons not allowed by the code's role are greyed out, and a revoked code offers to forget the host. The interface stays clear of the status bar and navigation bar: the visible area is read from Android on every frame (rotation, keyboard), with default margins (40 pt top, 48 pt bottom) if the phone displays the app edge to edge.
 
-### Construire l'APK sur CachyOS
+### Building the APK on CachyOS
 
 ```bash
-sudo pacman -S rustup jdk21-openjdk unzip    # si besoin
+sudo pacman -S rustup jdk21-openjdk unzip    # if needed
 crates/mcsm-android/build-apk.sh             # → target/release/apk/mcsm.apk
-crates/mcsm-android/build-apk.sh --install   # … et l'installe via adb (débogage USB activé)
+crates/mcsm-android/build-apk.sh --install   # … and installs it via adb (USB debugging enabled)
 ```
 
-Au premier lancement, le script télécharge le SDK et le NDK Android r26d dans `~/.local/share/mcsm/android-sdk` (environ 3 Go), ajoute la cible Rust `aarch64-linux-android`, installe `cargo-apk` et crée une clé de signature dans `~/.config/mcsm/android/`. **Garde cette clé** : sans elle, une nouvelle version de l'APK ne s'installera pas par-dessus l'ancienne.
+On first run, the script downloads the Android SDK and NDK r26d into `~/.local/share/mcsm/android-sdk` (about 3 GB), adds the Rust target `aarch64-linux-android`, installs `cargo-apk` and creates a signing key in `~/.config/mcsm/android/`. **Keep this key**: without it, a new version of the APK will not install over the previous one.
 
-Sans le script, une fois le SDK et le NDK présents : `cd crates/mcsm-android && cargo apk build --release --lib`.
+Without the script, once the SDK and NDK are present: `cd crates/mcsm-android && cargo apk build --release --lib`.
 
-Le workflow `.github/workflows/android.yml` construit aussi l'APK sur GitHub à chaque envoi qui touche `crates/` (le cœur est partagé avec le PC) : clippy, puis l'APK, à télécharger dans **Actions → Android → artefact `mcsm-apk`**. Ajoute dans les secrets du dépôt `MCSM_KEYSTORE_B64` (`base64 -w0 ~/.config/mcsm/android/release.jks`) et `MCSM_KEYSTORE_PASSWORD` (contenu de `release.pass`) pour qu'il signe avec ta clé ; sinon il utilise une clé jetable, et cet APK ne s'installera pas par-dessus celui construit sur ton PC.
+The `.github/workflows/android.yml` workflow also builds the APK on GitHub on every push that touches `crates/` (the core is shared with the PC): clippy, then the APK, to download from **Actions → Android → `mcsm-apk` artifact**. Add the repository secrets `MCSM_KEYSTORE_B64` (`base64 -w0 ~/.config/mcsm/android/release.jks`) and `MCSM_KEYSTORE_PASSWORD` (content of `release.pass`) so it signs with your key; otherwise it uses a throwaway key, and that APK will not install over the one built on your PC.
 
-### Utiliser l'application
+### Using the app
 
-1. Sur le PC hôte : **Paramètres → Ce PC comme hôte**, active l'accès à distance et génère un code pour le téléphone (Opérateur suffit pour démarrer, arrêter et envoyer des commandes).
-2. Sur le téléphone : **Appairer un hôte**, saisis l'adresse du PC (IP locale, ou adresse Tailscale hors de chez toi), compare l'empreinte affichée avec celle de l'hôte, puis saisis le code.
-3. Le jeton est rangé dans le stockage privé de l'application : le code n'est jamais enregistré.
+1. On the host PC: **« Paramètres → Ce PC comme hôte »**, enable remote access and generate a code for the phone (Operator is enough to start, stop and send commands).
+2. On the phone: **pair a host**, enter the PC's address (local IP, or Tailscale address when away from home), compare the displayed fingerprint with the host's, then enter the code.
+3. The token is kept in the app's private storage: the code is never saved.
 
-### Aperçu sur PC
+### Preview on PC
 
 ```bash
-cargo run -p mcsm-android --example desktop    # fenêtre au format téléphone
+cargo run -p mcsm-android --example desktop    # phone-sized window
 ```
 
-Avec `MCSM_PREVIEW_BARS=1`, l'aperçu simule les barres système du téléphone. L'aperçu range ses hôtes appairés dans `~/.local/share/mcsm/mobile-preview/`, séparément de ceux du MCSM de bureau.
+With `MCSM_PREVIEW_BARS=1`, the preview simulates the phone's system bars. The preview stores its paired hosts in `~/.local/share/mcsm/mobile-preview/`, separately from those of desktop MCSM.
 
-## Ligne de commande
+## Command line
 
 ```bash
-mcsm                 # interface graphique
+mcsm                 # graphical interface
 mcsm list
-mcsm start <serveur> | stop | restart
-mcsm cmd <serveur> say Bonjour
-mcsm logs <serveur> -f
+mcsm start <server> | stop | restart
+mcsm cmd <server> say Hello
+mcsm logs <server> -f
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
-mcsm headless        # hôte sans interface (cf. systemctl --user enable --now mcsm-headless)
+mcsm headless        # host without interface (see systemctl --user enable --now mcsm-headless)
 ```
 
-## Emplacements
+## Locations
 
-| Quoi | Où |
+| What | Where |
 |---|---|
-| Serveurs | `~/.local/share/mcsm/servers/<id>/` (chaque dossier contient un `mcsm.toml`) |
-| Sauvegardes | `~/.local/share/mcsm/backups/<id>/` |
+| Servers | `~/.local/share/mcsm/servers/<id>/` (each folder contains an `mcsm.toml`) |
+| Backups | `~/.local/share/mcsm/backups/<id>/` |
 | Configuration | `~/.config/mcsm/config.toml` |
 | Socket | `$XDG_RUNTIME_DIR/mcsm.sock` |
-| Hôtes distants appairés | `~/.config/mcsm/remotes.toml` (droits 600) |
-| Certificat TLS de l'hôte | `~/.config/mcsm/remote/` (droits 600) |
+| Paired remote hosts | `~/.config/mcsm/remotes.toml` (mode 600) |
+| Host TLS certificate | `~/.config/mcsm/remote/` (mode 600) |
 
-La variable `MCSM_HOME=/chemin` place tout sous un même dossier, ce qui est pratique pour les tests.
+The `MCSM_HOME=/path` variable puts everything under a single folder, which is handy for testing.
 
 ## Architecture
 
 ```
 crates/
-  mcsm-core/        bibliothèque
-    manager.rs      gestionnaire, découpé par domaine dans manager/ : runtime (console, auth Hytale), process
-                    (démarrage/arrêt), sampler (ressources), catalog (création/import), config,
-                    content (mods), storage (fichiers, sauvegardes), hytale_ops, jobs
-    install.rs      installeurs (install/) : mojang, paper (Fill v3), fabric, forge/neoforge
-    hytale.rs       hytale-downloader, config.json, authentification
-    remote.rs       accès distant : codes, rôles, identité TLS ; remote/ : host (écoute), client, redact
-    control.rs      protocole JSON (socket Unix) — une requête = un outil MCP
-    metrics.rs      ressources (metrics/) : threads (rôles, noms abrégés, mondes Hytale), procfs, jvm (hsperfdata,
-                    jcmd), storage, diagnose
-    topology.rs, files.rs, backup.rs, fsutil.rs (écritures atomiques, chemins confinés), sync.rs,
+  mcsm-core/        library
+    manager.rs      manager, split by domain in manager/: runtime (console, Hytale auth), process
+                    (start/stop), sampler (resources), catalog (creation/import), config,
+                    content (mods), storage (files, backups), hytale_ops, jobs
+    install.rs      installers (install/): mojang, paper (Fill v3), fabric, forge/neoforge
+    hytale.rs       hytale-downloader, config.json, authentication
+    remote.rs       remote access: codes, roles, TLS identity; remote/: host (listener), client, redact
+    control.rs      JSON protocol (Unix socket) — one request = one MCP tool
+    metrics.rs      resources (metrics/): threads (roles, abbreviated names, Hytale worlds), procfs,
+                    jvm (hsperfdata, jcmd), storage, diagnose
+    topology.rs, files.rs, backup.rs, fsutil.rs (atomic writes, confined paths), sync.rs,
     ansi.rs, modrinth, mrpack…
-  mcsm/             binaire : GUI egui (thème CachyOS, onglets serveur dans ui/servers/),
-                    icône de notification (ksni), serveur MCP stdio, CLI, pilotage de `claude`
-  mcsm-android/     client Android (egui + android-activity) de l'accès distant, construit avec cargo-apk ;
-                    même mcsm-core que le PC, donc même protocole et mêmes rôles (Role::allows_op)
+  mcsm/             binary: egui GUI (CachyOS theme, server tabs in ui/servers/),
+                    tray icon (ksni), stdio MCP server, CLI, `claude` driver
+  mcsm-android/     Android client (egui + android-activity) for remote access, built with cargo-apk;
+                    same mcsm-core as the PC, hence same protocol and same roles (Role::allows_op)
 ```
 
-- Le code respecte le profil Clippy du workspace (`pedantic` + `nursery` en deny, `unwrap`/`expect`/`indexing_slicing`/`arithmetic_side_effects`/`as_conversions` interdits, pas de `mod.rs` : modules en `module.rs` + `module/`). Les erreurs passent par `thiserror` dans le cœur et par `anyhow` dans `main`.
-- Les classements de requêtes qui servent à la sécurité (accès distant, masquage, verrous du MCP) sont des `match` exhaustifs, sans `_` : une nouvelle requête ne compile pas tant qu'elle n'y est pas classée.
-- Chaîne d'approvisionnement : `.cargo/config.toml` fait ignorer au résolveur les versions de crates publiées depuis moins de 3 jours (Cargo ≥ 1.100).
-- La CLI utilise l'API *builder* de clap : les dérivations clap génèrent un `allow(clippy::restriction)` incompatible avec `forbid(undocumented_unsafe_blocks)`.
-- Robustesse : les fichiers de configuration sont écrits de façon atomique (`config.toml` en 0600), l'accès distant limite la taille des lignes (4 Kio avant authentification, puis 1 Mio pour Lecture et Opérateur, 160 Mio pour Admin) et le nombre de connexions simultanées (64), et l'interface interroge un hôte distant dans un thread : un réseau lent ou un hôte éteint ne fige pas la fenêtre.
-- Les états invalides sont non représentables : `Flavor` ne porte que les versions utiles à chaque chargeur, `Memory` garantit `min ≤ max`, `Remote<T>` modélise les chargements asynchrones de l'interface, et chaque `Request` du protocole correspond exactement à un outil MCP.
+- The code follows the workspace Clippy profile (`pedantic` + `nursery` as deny, `unwrap`/`expect`/`indexing_slicing`/`arithmetic_side_effects`/`as_conversions` forbidden, no `mod.rs`: modules as `module.rs` + `module/`). Errors go through `thiserror` in the core and `anyhow` in `main`.
+- Request classifications used for security (remote access, masking, MCP locks) are exhaustive `match`es, without `_`: a new request does not compile until it is classified there.
+- Supply chain: `.cargo/config.toml` makes the resolver ignore crate versions published less than 3 days ago (Cargo ≥ 1.100).
+- The CLI uses clap's *builder* API: clap derives generate an `allow(clippy::restriction)` incompatible with `forbid(undocumented_unsafe_blocks)`.
+- Robustness: configuration files are written atomically (`config.toml` as 0600), remote access limits line size (4 KiB before authentication, then 1 MiB for Viewer and Operator, 160 MiB for Admin) and the number of simultaneous connections (64), and the interface queries a remote host in a thread: a slow network or a powered-off host does not freeze the window.
+- Invalid states are unrepresentable: `Flavor` only carries the versions each loader needs, `Memory` guarantees `min ≤ max`, `Remote<T>` models the interface's asynchronous loads, and each protocol `Request` maps exactly to one MCP tool.
 
-## Limites connues
+## Known limitations
 
-- Avec l'icône de notification, la fenêtre est recréée à chaque réouverture : sur Wayland, le gestionnaire de fenêtres peut la placer ailleurs qu'avant.
-- Quand `mcsm headless` tourne, la GUI ne peut pas héberger le socket local : utilise l'un ou l'autre sur un même PC. L'interface peut en revanche se connecter au headless d'un autre PC via l'accès à distance.
-- À distance, l'onglet Claude ne peut pas lire ni modifier directement les fichiers de l'hôte. Il passe uniquement par les outils MCSM.
-- Les mesures reposent sur `/proc` : Linux uniquement. La part du serveur affichée par cœur est une approximation (dernier cœur utilisé par chaque thread). Le TPS exact n'est pas lu : utilise `spark` pour un profilage fin. Les threads virtuels Java ne sont pas des threads système : ils s'exécutent sur les workers `ForkJoinPool-N-worker`, et leur charge est comptée dans « Pool parallèle », sans détail par tâche.
-- Les modpacks Quilt ne sont pas supportés. Il n'y a pas encore de restauration de sauvegarde en un clic (le zip est à extraire à la main).
-- Hytale : la liste des joueurs connectés n'est pas encore détectée (format de log non documenté), et l'URL du téléchargeur est repérée par heuristique (`user_code=`). Le téléchargeur officiel n'existe qu'en x86_64 et arm64.
-- Les vieux Forge (< 1.17) se lancent via leur jar universel ; selon la version, il peut être nécessaire de choisir Java 8 dans la configuration.
-- L'application Android ne crée pas de serveur, n'importe pas de modpack, n'édite pas les fichiers des serveurs et n'a pas d'onglet Claude : ces fonctions restent sur le PC. L'APK cible les téléphones ARM 64 bits (Android 8 et plus).
+- With the tray icon, the window is recreated each time it is reopened: on Wayland, the window manager may place it somewhere else than before.
+- While `mcsm headless` is running, the GUI cannot host the local socket: use one or the other on a given PC. The interface can, however, connect to another PC's headless through remote access.
+- Remotely, the Claude tab cannot read or modify the host's files directly. It only goes through MCSM's tools.
+- Metrics rely on `/proc`: Linux only. The server's share shown per core is an approximation (last core used by each thread). The exact TPS is not read: use `spark` for fine profiling. Java virtual threads are not system threads: they run on the `ForkJoinPool-N-worker` workers, and their load is counted under "parallel pool", without per-task detail.
+- Quilt modpacks are not supported. There is no one-click backup restore yet (the zip has to be extracted by hand).
+- Hytale: the list of connected players is not detected yet (undocumented log format), and the downloader URL is found heuristically (`user_code=`). The official downloader only exists for x86_64 and arm64.
+- Old Forge versions (< 1.17) are launched through their universal jar; depending on the version, you may need to select Java 8 in the configuration.
+- The Android app does not create servers, import modpacks, edit server files or have a Claude tab: these features stay on the PC. The APK targets 64-bit ARM phones (Android 8 and later).
