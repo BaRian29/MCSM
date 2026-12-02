@@ -39,8 +39,9 @@ pub struct GlobalConfig {
     /// Accès distant (côté hôte).
     #[serde(default)]
     pub remote: crate::remote::HostSettings,
-    /// Langue de l'interface ; `None` tant qu'elle n'a pas été choisie (premier lancement).
-    #[serde(default)]
+    /// Langue de l'interface ; `None` tant qu'elle n'a pas été choisie (premier lancement), ou
+    /// si la valeur est inconnue : la langue est alors redemandée.
+    #[serde(default, deserialize_with = "crate::i18n::deserialize_lenient")]
     pub language: Option<crate::i18n::Lang>,
 }
 

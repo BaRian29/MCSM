@@ -23,6 +23,10 @@ const DOWNLOAD_PREFIX: &str = "https://github.com/adoptium/";
 /// Versions de Java proposées (celles dont ont besoin Minecraft et Hytale).
 pub const OFFERED: [u32; 4] = [8, 17, 21, 25];
 
+/// Espace libre exigé avant d'installer : archive (~200 Mo), JDK extrait (~350 Mo) et
+/// ancienne version gardée le temps du remplacement.
+const MIN_FREE: u64 = 1024 * 1024 * 1024;
+
 /// Bornes acceptées pour une demande d'installation.
 const MIN_MAJOR: u32 = 8;
 const MAX_MAJOR: u32 = 99;
@@ -92,6 +96,16 @@ pub fn install(
     step: &dyn Fn(&str),
 ) -> Result<JavaInstall> {
     check_major(major)?;
+    std::fs::create_dir_all(managed).at(managed)?;
+    if crate::metrics::disk_free(managed).is_some_and(|free| free < MIN_FREE) {
+        return Err(Error::Invalid(
+            tr!(
+                "moins de 1 Gio libre : installation de Java refusée",
+                "less than 1 GiB free: Java installation refused"
+            )
+            .into(),
+        ));
+    }
     step(&trf!(
         "Recherche de Java {major} chez Adoptium",
         "Looking up Java {major} on Adoptium"
@@ -118,7 +132,9 @@ pub fn install(
             package.link
         )));
     }
-    let archive = cache.join("java").join(&package.name);
+    let archive = cache
+        .join("java")
+        .join(format!("{}-{}", std::process::id(), package.name));
     let label = asset.release_name;
     let progress = |got: u64, total: Option<u64>| {
         let done = http::human_bytes(got);
@@ -155,7 +171,9 @@ pub fn install(
 /// Extrait l'archive dans un dossier temporaire, vérifie le JDK, puis le met en place.
 fn unpack(managed: &Path, archive: &Path, major: u32) -> Result<JavaInstall> {
     std::fs::create_dir_all(managed).at(managed)?;
-    let staging = managed.join(format!(".{major}.tmp"));
+    // Propres au processus : l'interface et `mcsm call` peuvent installer en même temps.
+    let pid = std::process::id();
+    let staging = managed.join(format!(".{major}.{pid}.tmp"));
     crate::fsutil::remove_leftover_dir(&staging);
     std::fs::create_dir_all(&staging).at(&staging)?;
     let checked = extract(archive, &staging).and_then(|()| jdk_home(&staging, major));
@@ -168,7 +186,7 @@ fn unpack(managed: &Path, archive: &Path, major: u32) -> Result<JavaInstall> {
     };
     // Remplacement : l'ancienne version n'est retirée qu'une fois la nouvelle en place.
     let target = managed.join(major.to_string());
-    let previous = managed.join(format!(".{major}.old"));
+    let previous = managed.join(format!(".{major}.{pid}.old"));
     crate::fsutil::remove_leftover_dir(&previous);
     if target.exists() {
         std::fs::rename(&target, &previous).at(&target)?;

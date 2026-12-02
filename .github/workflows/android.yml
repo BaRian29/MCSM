@@ -13,6 +13,10 @@ on:
     paths: ["crates/**", "Cargo.toml", "Cargo.lock", ".github/workflows/android.yml"]
   workflow_dispatch:
 
+# Lecture du dépôt seulement : les artefacts n'ont pas besoin d'autre droit.
+permissions:
+  contents: read
+
 jobs:
   apk:
     runs-on: ubuntu-latest

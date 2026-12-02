@@ -23,13 +23,17 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// Calcule les chemins à partir des variables XDG (ou de `MCSM_HOME` si défini).
+    /// Calcule les chemins à partir des variables XDG (ou de `MCSM_HOME`, chemin absolu).
     ///
     /// # Errors
     /// Échoue si aucun répertoire personnel n'est détectable.
     pub fn discover() -> Result<Self> {
-        if let Some(home) = std::env::var_os("MCSM_HOME") {
-            return Ok(Self::rooted(Path::new(&home)));
+        // Vide ou relatif : ignoré (sinon MCSM écrirait dans le dossier courant).
+        if let Some(home) = std::env::var_os("MCSM_HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            return Ok(Self::rooted(&home));
         }
         let missing = || {
             Error::Invalid(

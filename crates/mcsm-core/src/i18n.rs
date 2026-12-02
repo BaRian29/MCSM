@@ -58,6 +58,27 @@ impl Lang {
     }
 }
 
+/// Lecture tolérante du réglage `language` : une valeur inconnue (`"de"`, nombre…) vaut « pas
+/// encore choisie » au lieu de rendre tout `config.toml` illisible et d'empêcher le démarrage.
+///
+/// # Errors
+/// Jamais pour une valeur TOML/JSON bien formée.
+pub fn deserialize_lenient<'de, D>(deserializer: D) -> Result<Option<Lang>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Known(Lang),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Option::<Raw>::deserialize(deserializer)? {
+        Some(Raw::Known(lang)) => Some(lang),
+        Some(Raw::Other(_)) | None => None,
+    })
+}
+
 /// `true` : anglais. Lecture et écriture indépendantes de toute autre donnée (`Relaxed`).
 static ENGLISH: AtomicBool = AtomicBool::new(false);
 
@@ -139,6 +160,20 @@ mod tests {
     #[test]
     fn all_codes() {
         assert_eq!(Lang::ALL.map(Lang::code), ["en", "fr"]);
+    }
+
+    #[test]
+    fn unknown_language_is_ignored() {
+        #[derive(Deserialize)]
+        struct W {
+            #[serde(default, deserialize_with = "deserialize_lenient")]
+            l: Option<Lang>,
+        }
+        let read = |text: &str| toml::from_str::<W>(text).unwrap().l;
+        assert_eq!(read("l = \"en\""), Some(Lang::En));
+        assert_eq!(read("l = \"de\""), None);
+        assert_eq!(read("l = 3"), None);
+        assert_eq!(read(""), None);
     }
 
     #[test]

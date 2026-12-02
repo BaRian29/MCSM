@@ -1,5 +1,6 @@
 //! Le gestionnaire : registre + processus en cours + tâches de fond.
 
+use crate::tr;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -116,6 +117,8 @@ pub struct Manager {
     storage: Mutex<HashMap<ServerId, metrics::Storage>>,
     /// Serveurs dont une sauvegarde est en cours.
     backups_running: Mutex<std::collections::HashSet<ServerId>>,
+    /// Une seule installation de Java à la fois (dossier temporaire partagé, gros téléchargement).
+    java_install: Mutex<()>,
     /// Anti-abus de l'accès distant, conservé d'une écoute à la suivante.
     remote_limits: Arc<crate::remote::Limits>,
     me: Weak<Self>,
@@ -167,6 +170,7 @@ impl Manager {
             live: Mutex::new(HashMap::new()),
             storage: Mutex::new(HashMap::new()),
             backups_running: Mutex::new(std::collections::HashSet::new()),
+            java_install: Mutex::new(()),
             remote_limits: Arc::default(),
             me: Weak::clone(me),
         }))
@@ -239,6 +243,26 @@ impl Manager {
     /// # Errors
     /// Voir [`adoptium::install`].
     pub fn install_java(&self, major: u32, step: &dyn Fn(&str)) -> Result<JavaInstall> {
+        let _turn = self.java_turn(step);
+        self.install_java_locked(major, step)
+    }
+
+    /// Attend la fin d'une autre installation de Java en cours.
+    fn java_turn(&self, step: &dyn Fn(&str)) -> std::sync::MutexGuard<'_, ()> {
+        match self.java_install.try_lock() {
+            Ok(turn) => turn,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                step(tr!(
+                    "En attente d'une autre installation de Java",
+                    "Waiting for another Java installation"
+                ));
+                lock(&self.java_install)
+            }
+        }
+    }
+
+    fn install_java_locked(&self, major: u32, step: &dyn Fn(&str)) -> Result<JavaInstall> {
         let installed = adoptium::install(
             &adoptium::managed_dir(&self.paths.data_dir),
             &self.paths.cache_dir,
@@ -254,8 +278,10 @@ impl Manager {
     /// # Errors
     /// Voir [`adoptium::install`].
     pub fn ensure_java(&self, major: u32, step: &dyn Fn(&str)) -> Result<()> {
+        // Vérifié après l'attente : une création parallèle l'a peut-être déjà installé.
+        let _turn = self.java_turn(step);
         if java::pick_exact(&self.javas(), major).is_none() {
-            self.install_java(major, step)?;
+            self.install_java_locked(major, step)?;
         }
         Ok(())
     }
