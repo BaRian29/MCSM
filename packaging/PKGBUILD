@@ -22,13 +22,13 @@ options=('!lto')
 build() {
   cd "$startdir/.."
   export CARGO_TARGET_DIR="$srcdir/target"
-  cargo build --release --locked
+  cargo build --release --locked -p mcsm
 }
 
 check() {
   cd "$startdir/.."
   export CARGO_TARGET_DIR="$srcdir/target"
-  cargo test --release --locked
+  cargo test --release --locked --workspace --exclude mcsm-android
 }
 
 package() {
