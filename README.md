@@ -98,6 +98,7 @@ MCSM puts an icon in the system tray, next to the clock (`StatusNotifierItem` pr
 - **Left-click on the icon**: the window comes back, as you left it.
 - **Right-click on the icon**: “Show MCSM”, the number of online servers, and **“Quit”**, the only way to stop the application. Running servers are then stopped cleanly (`stop`, up to 60 s) before exiting.
 - The tooltip shows how many servers are online.
+- **Only one instance**: launching MCSM again (menu, search, `mcsm`) while it is running shows the existing window, even when it is hidden in the tray, instead of opening a second copy.
 - If the desktop has no system tray, MCSM says so at startup and closing the window quits the application as before (after cleanly stopping the servers).
 
 ## Hytale servers

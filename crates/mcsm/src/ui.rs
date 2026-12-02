@@ -8,6 +8,7 @@ mod remote_ui;
 mod resources;
 mod servers;
 mod settings;
+mod single;
 pub mod theme;
 mod tray;
 
@@ -704,17 +705,49 @@ fn native_options() -> eframe::NativeOptions {
 /// # Errors
 /// Échec d'initialisation de la fenêtre ou des chemins.
 pub fn run(paths: Paths) -> anyhow::Result<()> {
+    // Une seule fenêtre : un deuxième lancement réaffiche la première et s'arrête.
+    let presence = match single::claim(&single::presence_path(&paths.socket)) {
+        single::Claim::AlreadyRunning => {
+            eprintln!(
+                "{}",
+                tr!(
+                    "MCSM est déjà ouvert : sa fenêtre est réaffichée.",
+                    "MCSM is already open: its window is shown again."
+                )
+            );
+            return Ok(());
+        }
+        single::Claim::First(listener) => Some(listener),
+        single::Claim::Unavailable => None,
+    };
     let manager = Manager::open(paths)?;
     let shell = tray::Shell::start(&manager);
+    // Fenêtre courante, pour la mettre au premier plan sans icône de notification.
+    let window: Arc<Mutex<Option<egui::Context>>> = Arc::default();
+    if let Some(listener) = presence {
+        let (sh, win) = (shell.clone(), Arc::clone(&window));
+        single::listen(listener, move || match &sh {
+            Some(shell) => shell.request_show(),
+            None => {
+                if let Some(ctx) = lock(&win).as_ref() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    ctx.request_repaint();
+                }
+            }
+        });
+    }
     let app: Rc<RefCell<Option<App>>> = Rc::default();
     loop {
         let slot = Rc::clone(&app);
         let m = Arc::clone(&manager);
         let sh = shell.clone();
+        let win = Arc::clone(&window);
         eframe::run_native(
             "mcsm",
             native_options(),
             Box::new(move |cc| {
+                *lock(&win) = Some(cc.egui_ctx.clone());
                 let mut guard = slot.borrow_mut();
                 match guard.as_mut() {
                     Some(existing) => existing.attach(cc),

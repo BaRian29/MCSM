@@ -28,6 +28,8 @@ pub enum TrayEvent {
 /// État partagé entre l'icône, la fenêtre et la boucle principale.
 pub struct Shell {
     events: Mutex<Receiver<TrayEvent>>,
+    /// Pour demander l'affichage depuis un autre fil (deuxième lancement de MCSM).
+    sender: Mutex<Sender<TrayEvent>>,
     /// Contexte de la fenêtre ouverte, pour la réveiller quand l'icône est cliquée.
     window: Arc<Mutex<Option<egui::Context>>>,
     /// Quitter pour de bon à la prochaine fermeture de fenêtre.
@@ -43,7 +45,7 @@ impl Shell {
         let running = Arc::new(AtomicUsize::new(manager.running_count()));
         let window = Arc::new(Mutex::new(None::<egui::Context>));
         let tray = McsmTray {
-            tx,
+            tx: tx.clone(),
             running: Arc::clone(&running),
             window: Arc::clone(&window),
         };
@@ -62,12 +64,22 @@ impl Shell {
         };
         let shell = Arc::new(Self {
             events: Mutex::new(rx),
+            sender: Mutex::new(tx),
             window,
             exit: AtomicBool::new(false),
             handle: handle.clone(),
         });
         spawn_status_updater(Arc::downgrade(manager), handle, running);
         Some(shell)
+    }
+
+    /// Réaffiche la fenêtre (rouverte si elle était rangée dans la zone de notification).
+    pub fn request_show(&self) {
+        // Récepteur fermé : MCSM est en train de quitter, rien à afficher.
+        let _ = lock(&self.sender).send(TrayEvent::Show);
+        if let Some(ctx) = lock(&self.window).as_ref() {
+            ctx.request_repaint();
+        }
     }
 
     /// Redessine le menu et l'infobulle (après un changement de langue).

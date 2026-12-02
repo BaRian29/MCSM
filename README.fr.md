@@ -96,6 +96,7 @@ MCSM place une icône dans la zone de notification, à côté de l'horloge (prot
 - **Clic gauche sur l'icône** : la fenêtre réapparaît, dans l'état où tu l'as laissée.
 - **Clic droit sur l'icône** : « Afficher MCSM », le nombre de serveurs en ligne, et **« Quitter »**, seule façon d'arrêter l'application. Les serveurs démarrés sont alors arrêtés proprement (`stop`, jusqu'à 60 s) avant la sortie.
 - L'infobulle indique combien de serveurs sont en ligne.
+- **Une seule instance** : relancer MCSM (menu, recherche, `mcsm`) pendant qu'il tourne réaffiche la fenêtre existante, même rangée dans la zone de notification, au lieu d'en ouvrir une seconde.
 - Si le bureau ne propose pas de zone de notification, MCSM le signale au démarrage et la fermeture de la fenêtre quitte l'application comme avant (après l'arrêt propre des serveurs).
 
 ## Serveurs Hytale
