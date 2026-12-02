@@ -1,0 +1,359 @@
+//! Hôtes appairés et appairage d'un nouvel hôte (empreinte TLS puis code de connexion).
+
+use egui::{RichText, Stroke};
+use mcsm_core::remote::{Client, Profile, Profiles};
+
+use crate::app::Nav;
+use crate::task::Task;
+use crate::theme;
+
+/// Étapes de l'appairage. Chaque étape ne porte que ce qu'elle connaît déjà.
+enum Pairing {
+    /// Saisie de l'adresse.
+    Address {
+        address: String,
+        error: Option<String>,
+    },
+    /// Contact de l'hôte pour lire son empreinte.
+    Probing {
+        address: String,
+        task: Task<(String, String)>,
+    },
+    /// Empreinte affichée : l'utilisateur la compare, choisit un nom et saisit le code.
+    Code(Verified),
+    /// Dérivation Argon2id du jeton et authentification.
+    Authenticating {
+        verified: Verified,
+        task: Task<Profile>,
+    },
+}
+
+/// Hôte joint et empreinte lue.
+struct Verified {
+    address: String,
+    host: String,
+    fingerprint: String,
+    name: String,
+    code: String,
+    /// L'utilisateur a comparé l'empreinte avec celle affichée sur l'hôte. Sans cette
+    /// vérification, un intermédiaire sur le réseau pourrait relayer l'appairage et
+    /// récupérer le jeton : le code n'est envoyé qu'une fois la case cochée.
+    compared: bool,
+    error: Option<String>,
+}
+
+/// Écran des hôtes.
+#[derive(Default)]
+pub struct Hosts {
+    pairing: Option<Pairing>,
+    forget: Option<String>,
+}
+
+/// Ce que l'utilisateur a demandé pendant l'image.
+enum Step {
+    Probe,
+    Pair,
+    Cancel,
+    Retry,
+}
+
+pub fn show(screen: &mut Hosts, ui: &mut egui::Ui, profiles: &Profiles, back: bool) -> Nav {
+    let ctx = ui.ctx().clone();
+    if back {
+        screen.pairing = None;
+        screen.forget = None;
+    }
+    let mut nav = Nav::Stay;
+    egui::Panel::top("hosts_top")
+        .frame(top_frame())
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("MCSM")
+                        .heading()
+                        .strong()
+                        .color(theme::ACCENT),
+                );
+                ui.label(theme::muted("serveurs Minecraft et Hytale à distance"));
+            });
+        });
+    egui::CentralPanel::default()
+        .frame(
+            egui::Frame::new()
+                .fill(theme::BG)
+                .inner_margin(egui::Margin::same(14)),
+        )
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if let Some(pairing) = screen.pairing.as_mut() {
+                        let step = pairing_ui(ui, pairing);
+                        let (next, paired) = advance(&ctx, screen.pairing.take(), step);
+                        screen.pairing = next;
+                        if let Some(profile) = paired {
+                            nav = Nav::Paired(profile);
+                        }
+                        return;
+                    }
+                    nav = host_list(ui, screen, profiles);
+                });
+        });
+    nav
+}
+
+fn top_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(theme::PANEL)
+        .inner_margin(egui::Margin::symmetric(14, 10))
+}
+
+fn host_list(ui: &mut egui::Ui, screen: &mut Hosts, profiles: &Profiles) -> Nav {
+    let mut nav = Nav::Stay;
+    if profiles.hosts.is_empty() {
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Aucun hôte appairé").strong());
+            ui.label(
+                "Sur le PC qui fait tourner tes serveurs : Paramètres › Ce PC comme hôte : \
+                 active l'accès à distance et génère un code pour ce téléphone.",
+            );
+        });
+        ui.add_space(6.0);
+    }
+    for p in &profiles.hosts {
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&p.name).strong().size(18.0));
+                if let Some(role) = p.role {
+                    theme::badge(ui, role.label(), theme::role_color(role));
+                }
+            });
+            ui.label(theme::muted(&p.address));
+            ui.horizontal(|ui| {
+                if ui.add(theme::primary("Ouvrir")).clicked() {
+                    nav = Nav::Open(p.clone());
+                }
+                if screen.forget.as_deref() == Some(p.name.as_str()) {
+                    if ui.add(theme::danger("Confirmer l'oubli")).clicked() {
+                        nav = Nav::Forget(p.name.clone());
+                        screen.forget = None;
+                    }
+                    if ui.add(theme::button("Annuler")).clicked() {
+                        screen.forget = None;
+                    }
+                } else if ui.add(theme::button("Oublier")).clicked() {
+                    screen.forget = Some(p.name.clone());
+                }
+            });
+        });
+    }
+    ui.add_space(8.0);
+    let add = theme::primary("+  Appairer un hôte")
+        .min_size(egui::vec2(ui.available_width(), theme::TOUCH));
+    if ui.add(add).clicked() {
+        screen.pairing = Some(Pairing::Address {
+            address: String::new(),
+            error: None,
+        });
+    }
+    nav
+}
+
+fn pairing_ui(ui: &mut egui::Ui, pairing: &mut Pairing) -> Option<Step> {
+    let mut step = None;
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(
+            RichText::new("Appairer un hôte")
+                .strong()
+                .color(theme::ACCENT),
+        );
+        match pairing {
+            Pairing::Address { address, error } => {
+                ui.label("Adresse du PC hôte (IP locale, nom Tailscale…) :");
+                let edit = ui.add(
+                    egui::TextEdit::singleline(address)
+                        .hint_text("192.168.1.20 ou 192.168.1.20:47820")
+                        .desired_width(f32::INFINITY),
+                );
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if let Some(e) = error {
+                    ui.label(RichText::new(e.as_str()).color(theme::ERR).small());
+                }
+                ui.horizontal(|ui| {
+                    let ready = !address.trim().is_empty();
+                    if ui
+                        .add_enabled(ready, theme::primary("Vérifier l'hôte"))
+                        .clicked()
+                        || (enter && ready)
+                    {
+                        step = Some(Step::Probe);
+                    }
+                    if ui.add(theme::button("Annuler")).clicked() {
+                        step = Some(Step::Cancel);
+                    }
+                });
+            }
+            Pairing::Probing { address, .. } => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(format!("Contact de {address}…"));
+                });
+            }
+            Pairing::Code(v) => step = code_ui(ui, v),
+            Pairing::Authenticating { verified, .. } => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(format!("Appairage avec {}…", verified.address));
+                });
+                ui.label(theme::muted(
+                    "Le code est transformé en jeton (Argon2id) : quelques secondes. L'hôte \
+                     coupe une authentification qui dure plus de 10 s.",
+                ));
+            }
+        }
+    });
+    step
+}
+
+fn code_ui(ui: &mut egui::Ui, v: &mut Verified) -> Option<Step> {
+    let mut step = None;
+    // Les hôtes récents ne donnent leur nom qu'après authentification : le probe renvoie
+    // alors l'adresse, inutile de l'afficher deux fois.
+    if v.host == v.address {
+        ui.label(format!("Hôte joint ({}).", v.address));
+    } else {
+        ui.label(format!("Hôte « {} » joint ({}).", v.host, v.address));
+    }
+    ui.label("Vérifie que cette empreinte est identique à celle affichée sur l'hôte :");
+    egui::Frame::new()
+        .fill(theme::BG_DEEP)
+        .stroke(Stroke::new(1.0, theme::ACCENT_2))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(&v.fingerprint)
+                    .monospace()
+                    .color(theme::ACCENT_2),
+            );
+        });
+    ui.label("Nom de cet hôte sur le téléphone :");
+    ui.add(
+        egui::TextEdit::singleline(&mut v.name)
+            .hint_text("vide : nom donné par l'hôte")
+            .desired_width(f32::INFINITY),
+    );
+    ui.label("Code de connexion :");
+    let edit = ui.add(
+        egui::TextEdit::singleline(&mut v.code)
+            .hint_text("XXXX-XXXX-XXXX-XXXX")
+            .font(egui::TextStyle::Monospace)
+            .desired_width(f32::INFINITY),
+    );
+    ui.checkbox(
+        &mut v.compared,
+        "J'ai comparé l'empreinte : elle est identique à celle de l'hôte",
+    );
+    let complete = mcsm_core::remote::normalize_code(&v.code).len() == 16 && v.compared;
+    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if let Some(e) = &v.error {
+        ui.label(RichText::new(e.as_str()).color(theme::ERR).small());
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(complete, theme::primary("Appairer"))
+            .clicked()
+            || (enter && complete)
+        {
+            step = Some(Step::Pair);
+        }
+        if ui.add(theme::button("Changer d'adresse")).clicked() {
+            step = Some(Step::Retry);
+        }
+        if ui.add(theme::danger("Annuler")).clicked() {
+            step = Some(Step::Cancel);
+        }
+    });
+    step
+}
+
+/// Passe à l'étape suivante. Renvoie le nouvel état et le profil s'il vient d'être appairé.
+fn advance(
+    ctx: &egui::Context,
+    pairing: Option<Pairing>,
+    step: Option<Step>,
+) -> (Option<Pairing>, Option<Profile>) {
+    let Some(pairing) = pairing else {
+        return (None, None);
+    };
+    match (pairing, step) {
+        (_, Some(Step::Cancel)) => (None, None),
+        (Pairing::Address { address, .. }, Some(Step::Probe)) => {
+            let target = address.trim().to_owned();
+            let task = Task::spawn(ctx, move || {
+                Client::probe(&target).map_err(|e| e.to_string())
+            });
+            (Some(Pairing::Probing { address, task }), None)
+        }
+        (Pairing::Probing { address, mut task }, _) => match task.take() {
+            Some(Ok((host, fingerprint))) => (
+                Some(Pairing::Code(Verified {
+                    address: address.trim().to_owned(),
+                    host,
+                    fingerprint,
+                    name: String::new(),
+                    code: String::new(),
+                    compared: false,
+                    error: None,
+                })),
+                None,
+            ),
+            Some(Err(error)) => (
+                Some(Pairing::Address {
+                    address,
+                    error: Some(error),
+                }),
+                None,
+            ),
+            None => (Some(Pairing::Probing { address, task }), None),
+        },
+        (Pairing::Code(v), Some(Step::Retry)) => (
+            Some(Pairing::Address {
+                address: v.address,
+                error: None,
+            }),
+            None,
+        ),
+        (Pairing::Code(v), Some(Step::Pair)) => {
+            let (name, address, code, fp) = (
+                v.name.clone(),
+                v.address.clone(),
+                v.code.clone(),
+                v.fingerprint.clone(),
+            );
+            let task = Task::spawn(ctx, move || {
+                Client::pair(&name, &address, &code, Some(&fp)).map_err(|e| e.to_string())
+            });
+            (Some(Pairing::Authenticating { verified: v, task }), None)
+        }
+        (
+            Pairing::Authenticating {
+                mut verified,
+                mut task,
+            },
+            _,
+        ) => match task.take() {
+            Some(Ok(profile)) => (None, Some(profile)),
+            Some(Err(error)) => {
+                verified.error = Some(error);
+                (Some(Pairing::Code(verified)), None)
+            }
+            None => (Some(Pairing::Authenticating { verified, task }), None),
+        },
+        (other, _) => (Some(other), None),
+    }
+}

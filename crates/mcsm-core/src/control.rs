@@ -944,7 +944,7 @@ mod tests {
         assert_eq!(props.modified_file(), None);
         let list = Request::ListServers;
         assert!(!list.is_file_op() && !list.needs_host());
-        assert!(list.written_texts().is_empty());
+        assert_eq!(list.written_texts(), Vec::<&str>::new());
         assert!(Request::StartServer { server: "s".into() }.needs_host());
     }
 

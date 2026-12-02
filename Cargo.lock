@@ -2022,6 +2022,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcsm-android"
+version = "0.9.9"
+dependencies = [
+ "eframe",
+ "egui",
+ "mcsm-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "winit",
+]
+
+[[package]]
 name = "mcsm-core"
 version = "0.9.9"
 dependencies = [
