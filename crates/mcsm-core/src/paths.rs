@@ -22,6 +22,25 @@ pub struct Paths {
     pub socket: PathBuf,
 }
 
+/// Longueur maximale d'un chemin de socket Unix sous Linux (`sun_path`, octet nul compris).
+const SOCKET_PATH_MAX: usize = 108;
+
+/// Socket d'une installation à racine unique : `<racine>/mcsm.sock`, ou, si ce chemin est trop
+/// long pour un socket Unix, `$XDG_RUNTIME_DIR/mcsm-<empreinte de la racine>.sock` (une
+/// empreinte par racine : deux installations ne partagent jamais le même socket).
+fn rooted_socket(root: &Path) -> PathBuf {
+    let socket = root.join("mcsm.sock");
+    if socket.as_os_str().len() < SOCKET_PATH_MAX {
+        return socket;
+    }
+    dirs::runtime_dir().map_or(socket, |run| {
+        use sha2::{Digest as _, Sha256};
+        let digest = Sha256::digest(root.as_os_str().as_encoded_bytes());
+        let short = crate::http::to_hex(digest.get(..8).unwrap_or_default());
+        run.join(format!("mcsm-{short}.sock"))
+    })
+}
+
 impl Paths {
     /// Calcule les chemins à partir des variables XDG (ou de `MCSM_HOME`, chemin absolu).
     ///
@@ -71,7 +90,7 @@ impl Paths {
             servers_dir: root.join("data/servers"),
             backups_dir: root.join("data/backups"),
             cache_dir: root.join("cache"),
-            socket: root.join("mcsm.sock"),
+            socket: rooted_socket(root),
         }
     }
 

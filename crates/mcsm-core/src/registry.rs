@@ -59,6 +59,26 @@ impl GlobalConfig {
         toml::from_str(&text).map_err(|source| Error::TomlDe { path: file, source })
     }
 
+    /// Charge la configuration ; si `config.toml` est illisible (TOML invalide, mauvais types),
+    /// il est mis de côté et MCSM repart des valeurs par défaut (accès distant désactivé).
+    /// Renvoie aussi un avertissement à afficher.
+    #[must_use]
+    pub fn load_or_recover(paths: &Paths) -> (Self, Option<String>) {
+        match Self::load(paths) {
+            Ok(config) => (config, None),
+            Err(e) => {
+                let file = paths.config_file();
+                let kept = crate::fsutil::quarantine(&file)
+                    .map_or_else(|| file.display().to_string(), |p| p.display().to_string());
+                let warning = trf!(
+                    "configuration illisible, remise à zéro (accès distant désactivé) — l'ancienne est gardée dans {kept} : {e}",
+                    "unreadable configuration, reset to defaults (remote access disabled) — the old one is kept in {kept}: {e}"
+                );
+                (Self::default(), Some(warning))
+            }
+        }
+    }
+
     /// Sauvegarde la configuration.
     ///
     /// # Errors
@@ -249,4 +269,33 @@ pub fn guess_existing(dir: &Path, name: &str) -> Result<ServerConfig> {
     };
     save_config(dir, &config)?;
     Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_config_is_set_aside() {
+        let root = std::env::temp_dir().join(format!("mcsm-cfg-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&root));
+        let paths = Paths::rooted(&root);
+        paths.ensure().unwrap();
+        std::fs::write(paths.config_file(), "claude_model = 12\n").unwrap();
+        let (config, warning) = GlobalConfig::load_or_recover(&paths);
+        assert_eq!(config, GlobalConfig::default());
+        assert!(warning.is_some());
+        // L'ancien fichier est gardé à côté, le chemin est libre pour une nouvelle configuration.
+        assert!(!paths.config_file().exists());
+        let kept = std::fs::read_dir(&paths.config_dir)
+            .unwrap()
+            .flatten()
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("config.toml.broken-")
+            });
+        assert!(kept);
+        drop(std::fs::remove_dir_all(root));
+    }
 }

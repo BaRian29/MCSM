@@ -312,6 +312,8 @@ mcsm headless        # hôte sans interface (cf. systemctl --user enable --now m
 
 La variable `MCSM_HOME=/chemin` place tout sous un même dossier, ce qui est pratique pour les tests.
 
+Un `config.toml` illisible (TOML invalide, mauvais types de valeurs) n'empêche pas MCSM de démarrer : il est mis de côté sous le nom `config.toml.broken-<date>` et MCSM repart des valeurs par défaut (accès distant désactivé). Un serveur dont le `mcsm.toml` contient des valeurs de mémoire hors limites reste listé, avec des valeurs ramenées dans les bornes (64 Mio à 1 Tio).
+
 ## Développement
 
 ```bash

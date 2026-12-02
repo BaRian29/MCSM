@@ -33,6 +33,16 @@ pub fn remove_leftover(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
+/// Met de côté un fichier illisible (`config.toml` → `config.toml.broken-20261202-181500`) pour
+/// repartir des valeurs par défaut sans perdre son contenu. Renvoie le nouveau chemin.
+#[must_use]
+pub fn quarantine(path: &Path) -> Option<std::path::PathBuf> {
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let target = path.with_file_name(format!("{name}.broken-{stamp}"));
+    std::fs::rename(path, &target).ok().map(|()| target)
+}
+
 /// Supprime un dossier créé par une installation qui a échoué (voir [`remove_leftover`]).
 pub fn remove_leftover_dir(path: &Path) {
     // Ignoré volontairement : l'erreur d'installation, elle, est remontée à l'appelant.

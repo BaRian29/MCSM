@@ -16,11 +16,15 @@ use crate::topology;
 impl Manager {
     // ---------------------------------------------------------------- processus
 
-    /// Démarre un serveur.
+    /// Démarre un serveur (à la demande : le compteur de redémarrages automatiques repart de 0).
     ///
     /// # Errors
     /// Déjà démarré, EULA non acceptée, Java absent, échec du lancement.
     pub fn start(&self, key: &str) -> Result<()> {
+        self.launch(key, true)
+    }
+
+    fn launch(&self, key: &str, manual: bool) -> Result<()> {
         let (id, entry) = self.entry(key)?;
         if !is_hytale(&entry) && !eula_accepted(&entry.dir) {
             return Err(Error::Invalid(trf!(
@@ -35,6 +39,9 @@ impl Manager {
         let mut guard = lock(&rt);
         if guard.state.is_alive() {
             return Err(Error::AlreadyRunning(entry.config.name));
+        }
+        if manual {
+            guard.restarts = 0;
         }
         // Épinglage CPU : `taskset` exécute ensuite Java dans le même processus (même PID).
         let mut cmd = entry.config.cpu.cores().map_or_else(
@@ -155,7 +162,7 @@ impl Manager {
                     Stream::Mcsm,
                     tr!("↻ Redémarrage automatique", "↻ Automatic restart").into(),
                 );
-                if let Err(e) = manager.start(&id.0) {
+                if let Err(e) = manager.launch(&id.0, false) {
                     lock(&rt).push(
                         Stream::Mcsm,
                         trf!("✖ Redémarrage impossible : {e}", "✖ Restart failed: {e}"),

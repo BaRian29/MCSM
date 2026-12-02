@@ -66,6 +66,12 @@ impl Profiles {
     /// # Errors
     /// Erreur d'écriture.
     pub fn save(&self, paths: &Paths) -> Result<()> {
+        // Un fichier illisible (chargé comme vide par l'interface) est gardé avant d'être remplacé.
+        let file = Self::file(paths);
+        if std::fs::read_to_string(&file).is_ok_and(|text| toml::from_str::<Self>(&text).is_err()) {
+            // Au mieux : si le renommage échoue, l'écriture qui suit le signale.
+            let _kept = crate::fsutil::quarantine(&file);
+        }
         std::fs::create_dir_all(&paths.config_dir).at(&paths.config_dir)?;
         write_private(&Self::file(paths), toml::to_string_pretty(self)?.as_bytes())
     }

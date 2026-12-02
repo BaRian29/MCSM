@@ -327,15 +327,32 @@ struct RawMemory {
 }
 
 impl Memory {
+    /// Mémoire maximale la plus faible acceptée.
+    pub const MIN_MAX_MB: u32 = 512;
+    /// Mémoire initiale la plus faible acceptée (en dessous, Java refuse de démarrer).
+    pub const MIN_MIN_MB: u32 = 64;
+    /// Plafond : 1 Tio, bien au-delà de toute machine, mais pas une valeur absurde.
+    pub const MAX_MB: u32 = 1024 * 1024;
+
     /// Construit une allocation valide.
     ///
     /// # Errors
-    /// Refuse `min > max` et les valeurs < 512 Mio.
+    /// Refuse `min > max`, une mémoire max < 512 Mio ou > 1 Tio, une mémoire min < 64 Mio.
     pub fn new(min_mb: u32, max_mb: u32) -> Result<Self, String> {
-        if max_mb < 512 {
+        if max_mb < Self::MIN_MAX_MB {
             Err(trf!(
                 "mémoire max trop faible ({max_mb} Mio, minimum 512)",
                 "max memory too low ({max_mb} MiB, minimum 512)"
+            ))
+        } else if max_mb > Self::MAX_MB {
+            Err(trf!(
+                "mémoire max trop élevée ({max_mb} Mio, maximum 1048576)",
+                "max memory too high ({max_mb} MiB, maximum 1048576)"
+            ))
+        } else if min_mb < Self::MIN_MIN_MB {
+            Err(trf!(
+                "mémoire min trop faible ({min_mb} Mio, minimum 64)",
+                "min memory too low ({min_mb} MiB, minimum 64)"
             ))
         } else if min_mb > max_mb {
             Err(trf!(
@@ -371,8 +388,12 @@ impl Default for Memory {
 
 impl TryFrom<RawMemory> for Memory {
     type Error = String;
+    /// Au chargement d'un `mcsm.toml` (modifié à la main, ancienne version…), les valeurs sont
+    /// ramenées dans les bornes plutôt que de faire disparaître le serveur de la liste.
     fn try_from(raw: RawMemory) -> Result<Self, Self::Error> {
-        Self::new(raw.min_mb, raw.max_mb)
+        let max_mb = raw.max_mb.clamp(Self::MIN_MAX_MB, Self::MAX_MB);
+        let min_mb = raw.min_mb.clamp(Self::MIN_MIN_MB, max_mb);
+        Self::new(min_mb, max_mb)
     }
 }
 
@@ -515,4 +536,40 @@ pub struct ContentItem {
     pub file: String,
     pub enabled: bool,
     pub size_bytes: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_bounds() {
+        assert!(Memory::new(1024, 4096).is_ok());
+        assert!(Memory::new(1024, 511).is_err());
+        assert!(Memory::new(63, 1024).is_err());
+        assert!(Memory::new(2048, 1024).is_err());
+        assert!(Memory::new(1024, Memory::MAX_MB.saturating_add(1)).is_err());
+        assert!(Memory::new(64, Memory::MAX_MB).is_ok());
+    }
+
+    #[test]
+    fn memory_is_repaired_when_loaded() {
+        #[derive(Deserialize)]
+        struct W {
+            memory: Memory,
+        }
+        let read = |min: u32, max: u32| {
+            toml::from_str::<W>(&format!("[memory]\nmin_mb = {min}\nmax_mb = {max}\n"))
+                .unwrap()
+                .memory
+        };
+        // Valeurs absurdes écrites à la main : ramenées dans les bornes, le serveur reste listé.
+        let m = read(0, 4_000_000_000);
+        assert_eq!(
+            (m.min_mb(), m.max_mb()),
+            (Memory::MIN_MIN_MB, Memory::MAX_MB)
+        );
+        let m = read(4096, 128);
+        assert_eq!((m.min_mb(), m.max_mb()), (512, 512));
+    }
 }

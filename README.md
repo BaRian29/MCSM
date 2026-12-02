@@ -318,6 +318,8 @@ mcsm headless        # host without interface (see systemctl --user enable --now
 
 The `MCSM_HOME=/path` variable puts everything under a single folder, which is handy for testing.
 
+An unreadable `config.toml` (invalid TOML, wrong value types) does not prevent MCSM from starting: it is set aside as `config.toml.broken-<date>` and MCSM starts again from the defaults (remote access disabled). A server whose `mcsm.toml` has out-of-range memory values stays listed, with the values brought back within bounds (64 MiB to 1 TiB).
+
 ## Development
 
 ```bash

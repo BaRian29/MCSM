@@ -154,9 +154,10 @@ impl Manager {
     /// Répertoires impossibles à créer ou configuration invalide.
     pub fn open(paths: Paths) -> Result<Arc<Self>> {
         paths.ensure()?;
-        let global = GlobalConfig::load(&paths)?;
+        let (global, recovered) = GlobalConfig::load_or_recover(&paths);
         let stamp = config_mtime(&paths);
-        let (registry, warnings) = Registry::scan(&paths, &global);
+        let (registry, mut warnings) = Registry::scan(&paths, &global);
+        warnings.extend(recovered);
         let javas = java::detect(&adoptium::managed_dir(&paths.data_dir));
         Ok(Arc::new_cyclic(|me| Self {
             paths,
