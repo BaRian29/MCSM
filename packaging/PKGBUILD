@@ -17,7 +17,7 @@ optdepends=(
   'xdg-desktop-portal: boîtes de dialogue « Parcourir… »'
   'claude-code: onglet Claude et pilotage depuis le terminal'
 )
-options=('!lto')
+options=('!lto' '!debug')
 
 build() {
   cd "$startdir/.."
