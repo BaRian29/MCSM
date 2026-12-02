@@ -38,6 +38,25 @@ sudo pacman -U packaging/mcsm-*.pkg.tar.zst
 
 **Mise à jour** : si MCSM tourne dans la zone de notification, l'ancienne version reste en mémoire après `pacman -U`. Quitte-la (clic droit sur l'icône → « Quitter ») puis relance-la. Quand le numéro de version n'a pas changé, pacman annonce une « réinstallation » : c'est normal, le nouveau binaire est bien installé.
 
+## Autres distributions Linux
+
+MCSM fonctionne sur toute distribution Linux **glibc** (Debian, Ubuntu, Fedora, openSUSE, Mint, Pop!_OS, Arch…) avec un bureau Wayland ou X11. L'**archive portable** est compilée par GitHub Actions sur Ubuntu 22.04 pour un processeur x86-64 générique : elle démarre donc sur toute distribution de 2022 ou plus récente.
+
+1. **Actions → Linux → artefact `mcsm-linux-x86_64`** (ou compile-le toi-même : `cargo build --release -p mcsm`) ;
+2. décompresse-la et lance `./install.sh` : binaire dans `~/.local/bin`, entrée de menu, icône et service systemd utilisateur, sans droits administrateur (`./install.sh --uninstall` pour les retirer).
+
+Un paquet construit avec `makepkg` sur ton propre PC n'est **pas** portable : il exige une glibc aussi récente que la tienne et, si `makepkg.conf` règle `target-cpu=native` (comme sur certaines distributions basées sur Arch), un processeur comme le tien.
+
+Ce qui dépend du système :
+
+| Besoin | Fourni par | S'il manque |
+|---|---|---|
+| Java | les paquets OpenJDK de la distribution, SDKMAN, IntelliJ… (détectés dans `/usr/lib/jvm`, `/usr/lib64/jvm`, `/opt`, `~/.sdkman`, `~/.jdks`, `$JAVA_HOME`) | MCSM le télécharge chez Adoptium |
+| `tar`, `taskset`, `xdg-open` | les paquets `tar`, `util-linux` et `xdg-utils`, présents presque partout | pas de téléchargement de Java / pas d'épinglage des cœurs / dossiers et liens ne s'ouvrent pas |
+| Boîtes « Parcourir… » | `xdg-desktop-portal` (tous les grands bureaux) | saisir le chemin à la main (i3, sway nus…) |
+| Icône de notification | StatusNotifierItem : KDE, Xfce, Cinnamon, Budgie ; GNOME avec *AppIndicator* | fermer la fenêtre quitte MCSM |
+| Service `mcsm-headless` | systemd | lancer `mcsm headless` soi-même (OpenRC, runit…) |
+
 ## Java
 
 Chaque version de Minecraft exige un Java précis (manifeste Mojang : 1.20.5+ → 21, 1.18–1.20.4 → 17, ≤ 1.16 → 8), et Hytale demande Java 25. MCSM utilise les JVM du système (`/usr/lib/jvm`, `$JAVA_HOME`) et celles qu'il a installées lui-même.

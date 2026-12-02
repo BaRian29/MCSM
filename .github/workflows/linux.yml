@@ -1,0 +1,70 @@
+# Archive Linux portable de MCSM (onglet Actions → « Linux » → artefact mcsm-linux-x86_64).
+#
+# Compilée sur Ubuntu 22.04 (glibc 2.35) pour un processeur x86-64 générique : elle démarre
+# sur toutes les distributions glibc de 2022 ou plus récentes (Debian 12, Ubuntu 22.04+,
+# Fedora 36+, openSUSE Leap 15.5+, Arch…), quel que soit le processeur x86-64.
+name: Linux
+
+on:
+  push:
+    paths:
+      - "crates/mcsm/**"
+      - "crates/mcsm-core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "packaging/**"
+      - ".github/workflows/linux.yml"
+  workflow_dispatch:
+
+jobs:
+  portable:
+    runs-on: ubuntu-22.04
+    env:
+      # Aucun réglage local du type target-cpu=native : x86-64 générique.
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: linux-${{ hashFiles('Cargo.lock') }}
+
+      - name: Clippy et tests (application PC et cœur)
+        run: |
+          cargo clippy -p mcsm -p mcsm-core --all-targets -- -D warnings
+          cargo test -p mcsm -p mcsm-core --locked
+
+      - name: Compilation
+        run: cargo build --release --locked -p mcsm
+
+      - name: Vérification de la portabilité
+        run: |
+          bin=target/release/mcsm
+          glibc=$(objdump -T "$bin" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          echo "glibc minimale requise : $glibc"
+          echo "Bibliothèques liées :"
+          readelf -d "$bin" | grep NEEDED
+          "$bin" --version
+
+      - name: Archive
+        run: |
+          dir=mcsm-linux-x86_64
+          mkdir "$dir"
+          cp target/release/mcsm "$dir/"
+          cp packaging/install.sh packaging/mcsm.desktop packaging/mcsm.svg \
+             packaging/mcsm-headless.service LICENSE README.md README.fr.md "$dir/"
+          tar -czf "$dir.tar.gz" "$dir"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcsm-linux-x86_64
+          path: mcsm-linux-x86_64.tar.gz

@@ -175,8 +175,8 @@ se reconnecter au prochain démarrage.", "The server encrypts auth.enc with a ma
 to sign in again on next start."),
                     );
                     ui.label(muted(
-                        tr!("Vérifie que /etc/machine-id existe et n'est pas vide (sinon : sudo systemd-machine-id-setup), \
-puis redémarre le serveur et reconnecte-le une dernière fois.", "Check that /etc/machine-id exists and is not empty (otherwise: sudo systemd-machine-id-setup), \
+                        tr!("Vérifie que /etc/machine-id existe et n'est pas vide (sinon : sudo systemd-machine-id-setup, ou sans systemd : sudo dbus-uuidgen --ensure=/etc/machine-id), \
+puis redémarre le serveur et reconnecte-le une dernière fois.", "Check that /etc/machine-id exists and is not empty (otherwise: sudo systemd-machine-id-setup, or without systemd: sudo dbus-uuidgen --ensure=/etc/machine-id), \
 then restart the server and sign it in one last time."),
                     ));
                 });

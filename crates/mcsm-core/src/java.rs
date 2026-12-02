@@ -54,12 +54,45 @@ fn subdirs(dir: &Path) -> impl Iterator<Item = PathBuf> {
         .map(|entry| entry.path())
 }
 
-/// Liste les JVM du système (`/usr/lib/jvm`, `$JAVA_HOME`) et celles installées par MCSM dans
-/// `managed` (un dossier par version, ex. `21/`), triées par version.
+/// Dossiers qui contiennent un JDK par sous-dossier, selon les distributions et les outils.
+fn jdk_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = [
+        "/usr/lib/jvm",   // Arch, Debian, Ubuntu, Fedora
+        "/usr/lib64/jvm", // openSUSE
+        "/opt",           // Gentoo (openjdk-bin), JDK installés à la main
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect();
+    if let Some(home) = dirs::home_dir() {
+        roots.push(home.join(".sdkman/candidates/java")); // SDKMAN
+        roots.push(home.join(".jdks")); // IntelliJ IDEA
+    }
+    roots
+}
+
+/// JDK rangés directement dans `/usr/lib64` ou `/usr/lib` (Gentoo : `openjdk-21`).
+fn lib_openjdks() -> impl Iterator<Item = PathBuf> {
+    ["/usr/lib64", "/usr/lib"]
+        .into_iter()
+        .flat_map(|dir| subdirs(Path::new(dir)))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("openjdk"))
+        })
+}
+
+/// Liste les JVM du système (`/usr/lib/jvm`, `/usr/lib64/jvm`, `/opt`, SDKMAN, `$JAVA_HOME`…)
+/// et celles installées par MCSM dans `managed` (un dossier par version, ex. `21/`), triées
+/// par version.
 #[must_use]
 pub fn detect(managed: &Path) -> Vec<JavaInstall> {
     let java_home = std::env::var_os("JAVA_HOME").map(PathBuf::from);
-    let system = subdirs(Path::new("/usr/lib/jvm"))
+    let system = jdk_roots()
+        .into_iter()
+        .flat_map(|root| subdirs(&root).collect::<Vec<_>>())
+        .chain(lib_openjdks())
         .chain(java_home)
         .filter(|home| !home.is_symlink())
         .filter_map(|home| {
@@ -91,9 +124,13 @@ pub fn detect(managed: &Path) -> Vec<JavaInstall> {
                 path: bin,
             })
         });
-    let mut found: Vec<JavaInstall> = system.chain(mcsm).collect();
+    // Un même JDK vu par deux chemins (`/usr/lib64` lien vers `/usr/lib` sur Arch) : gardé une fois.
+    let mut seen = std::collections::HashSet::new();
+    let mut found: Vec<JavaInstall> = system
+        .chain(mcsm)
+        .filter(|j| seen.insert(j.path.canonicalize().unwrap_or_else(|_| j.path.clone())))
+        .collect();
     found.sort_by(|a, b| a.major.cmp(&b.major).then_with(|| a.path.cmp(&b.path)));
-    found.dedup_by(|a, b| a.path == b.path);
     found
 }
 

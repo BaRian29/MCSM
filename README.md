@@ -40,6 +40,25 @@ sudo pacman -U packaging/mcsm-*.pkg.tar.zst
 
 **Updating**: if MCSM is running in the system tray, the old version stays in memory after `pacman -U`. Quit it (right-click on the icon → “Quit”) and launch it again. When the version number has not changed, pacman shows a “reinstallation”: that is expected, the new binary is installed all the same.
 
+## Other Linux distributions
+
+MCSM works on any **glibc** Linux distribution (Debian, Ubuntu, Fedora, openSUSE, Mint, Pop!_OS, Arch…) with a Wayland or X11 desktop. The **portable archive** is built by GitHub Actions on Ubuntu 22.04 for a generic x86-64 processor, so it starts on any distribution from 2022 or later:
+
+1. **Actions → Linux → `mcsm-linux-x86_64`** artifact (or build it yourself: `cargo build --release -p mcsm`);
+2. extract it and run `./install.sh`: binary in `~/.local/bin`, menu entry, icon and systemd user service, without administrator rights (`./install.sh --uninstall` to remove them).
+
+A package built with `makepkg` on your own PC is **not** portable: it needs a glibc as recent as yours, and if `makepkg.conf` sets `target-cpu=native` (as on some Arch-based distributions), a processor like yours.
+
+What depends on the system:
+
+| Need | Provided by | If missing |
+|---|---|---|
+| Java | the distribution's OpenJDK packages, SDKMAN, IntelliJ… (detected in `/usr/lib/jvm`, `/usr/lib64/jvm`, `/opt`, `~/.sdkman`, `~/.jdks`, `$JAVA_HOME`) | MCSM downloads it from Adoptium |
+| `tar`, `taskset`, `xdg-open` | the `tar`, `util-linux` and `xdg-utils` packages, present almost everywhere | no Java download / no core pinning / folders and links don't open |
+| “Browse…” dialogs | `xdg-desktop-portal` (all major desktops) | type the path by hand (bare i3, sway…) |
+| Tray icon | StatusNotifierItem: KDE, Xfce, Cinnamon, Budgie; GNOME with *AppIndicator* | closing the window quits MCSM |
+| `mcsm-headless` service | systemd | run `mcsm headless` yourself (OpenRC, runit…) |
+
 ## Java
 
 Each Minecraft version requires a given Java (manifest from Mojang: 1.20.5+ → 21, 1.18–1.20.4 → 17, ≤ 1.16 → 8), and Hytale requires Java 25. MCSM uses the JVMs of the system (`/usr/lib/jvm`, `$JAVA_HOME`) and those it installed itself.

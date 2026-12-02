@@ -88,8 +88,8 @@ impl fmt::Display for Error {
             Self::Invalid(s) => s.clone(),
             Self::NoVersion(s) => trf!("aucune version compatible : {s}", "no compatible version: {s}"),
             Self::JavaMissing(v) => trf!(
-                "Java {v} introuvable — installe-le (ex. `sudo pacman -S jdk{v}-openjdk`, ou `jdk-openjdk` pour la plus récente)",
-                "Java {v} not found — install it (e.g. `sudo pacman -S jdk{v}-openjdk`, or `jdk-openjdk` for the latest)"
+                "Java {v} introuvable — télécharge-le depuis Paramètres → Java ou l'onglet Configuration du serveur (Adoptium), ou installe le paquet OpenJDK {v} de ta distribution",
+                "Java {v} not found — download it from Settings → Java or the server's Configuration tab (Adoptium), or install your distribution's OpenJDK {v} package"
             ),
             Self::Checksum(s) => trf!("somme de contrôle invalide pour {s}", "invalid checksum for {s}"),
             Self::UnsafePath(s) => trf!("chemin dangereux refusé : {s}", "unsafe path refused: {s}"),

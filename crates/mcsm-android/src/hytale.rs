@@ -215,10 +215,10 @@ fn status_row(ui: &mut egui::Ui, ops: &mut Ops<'_>, server: &str, admin: bool, s
                 ),
                 tr!(
                     "auth.enc est chiffré avec l'identifiant de la machine, introuvable. Sur l'hôte : \
-                 vérifie /etc/machine-id (sinon sudo systemd-machine-id-setup), redémarre le \
+                 vérifie /etc/machine-id (sinon sudo systemd-machine-id-setup, ou sans systemd sudo dbus-uuidgen --ensure=/etc/machine-id), redémarre le \
                  serveur puis reconnecte-le une dernière fois.",
                     "auth.enc is encrypted with the machine identifier, which cannot be found. On the host: \
-                 check /etc/machine-id (otherwise sudo systemd-machine-id-setup), restart the \
+                 check /etc/machine-id (otherwise sudo systemd-machine-id-setup, or without systemd sudo dbus-uuidgen --ensure=/etc/machine-id), restart the \
                  server then sign it in one last time."
                 ),
             );

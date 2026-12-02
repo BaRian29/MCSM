@@ -2,7 +2,8 @@
 Type=Application
 Name=MCSM
 GenericName=Minecraft & Hytale Server Manager
-Comment=Gérer les serveurs Minecraft (vanilla, Paper, Fabric, Forge, NeoForge) avec Claude
+Comment=Manage Minecraft (vanilla, Paper, Fabric, Forge, NeoForge) and Hytale servers with Claude
+Comment[fr]=Gérer les serveurs Minecraft (vanilla, Paper, Fabric, Forge, NeoForge) et Hytale avec Claude
 Exec=mcsm
 Icon=mcsm
 Terminal=false
