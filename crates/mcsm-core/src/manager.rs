@@ -29,6 +29,7 @@ mod config;
 mod content;
 mod hytale_ops;
 mod jobs;
+mod ports;
 mod process;
 mod runtime;
 mod sampler;
@@ -43,6 +44,7 @@ const STOP_GRACE: Duration = Duration::from_secs(60);
 const MAX_AUTO_RESTARTS: u32 = 3;
 
 pub(crate) use crate::sync::lock;
+pub use ports::MINECRAFT_DEFAULT_PORT;
 
 /// Statut d'une tâche de fond.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

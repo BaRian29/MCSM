@@ -46,7 +46,7 @@ impl Manager {
     /// # Errors
     /// Serveur inconnu, clé invalide ou erreur d'écriture.
     pub fn set_properties(&self, key: &str, changes: &[(String, String)]) -> Result<()> {
-        let (_, entry) = self.entry(key)?;
+        let (id, entry) = self.entry(key)?;
         if let Some((bad, _)) = changes
             .iter()
             // `\r` termine aussi une ligne pour Java : il permettrait d'injecter une autre clé.
@@ -76,6 +76,16 @@ impl Manager {
                 "propriété invalide : {bad:?} (clé sans espace ni = : # ! \\, valeur sur une seule ligne)",
                 "invalid property: {bad:?} (key without space nor = : # ! \\, value on a single line)"
             )));
+        }
+        // Deux serveurs ne partagent jamais un port.
+        if let Some((_, value)) = changes.iter().find(|(k, _)| k == "server-port") {
+            let port = value.trim().parse::<u16>().map_err(|_| {
+                Error::Invalid(trf!(
+                    "server-port : « {value} » n'est pas un port (1 à 65535)",
+                    "server-port: “{value}” is not a port (1 to 65535)"
+                ))
+            })?;
+            self.ensure_port_free(port, Some(&id))?;
         }
         let file = entry.dir.join("server.properties");
         let mut props = Properties::parse(&std::fs::read_to_string(&file).unwrap_or_default());

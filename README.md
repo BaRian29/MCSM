@@ -10,6 +10,7 @@ A Rust (egui) application to manage the Minecraft and Hytale servers installed o
 - **Hytale dedicated servers**: install and update through the official `hytale-downloader`, one-click server authentication, `config.json` editing, `.zip`/`.jar` mods (see below).
 - **Live console**: colors per log level, command input, connected players, RAM used, uptime.
 - **Configuration**: editable `server.properties` (booleans become checkboxes), JVM memory, Java selection (automatic detection in `/usr/lib/jvm` based on the Java version required by the Mojang manifest), JVM arguments, automatic restart after a crash.
+- **One port per server**: two servers never share a port. A new server gets the first free port (from 25565 for Minecraft, 5520 for Hytale) unless you choose one; a port already used by another server is refused (creation, `server-port`, Hytale options), and a server will not start while a running server holds its port.
 - **Automatic Java**: when creating a server, MCSM downloads the exact Java version it needs (Eclipse Temurin from Adoptium) if it is missing, without a password. See [Java](#java).
 - **Mods / plugins**: Modrinth search filtered on the server's loader and version. Required dependencies are installed too, with SHA-1 verification. A mod can be enabled or disabled (`.jar.disabled`) or removed.
 - **Per-server resources**, measured against what is **allocated** to the server (see below): CPU, RAM, disk, lag diagnosis, and choice of the server's CPU cores.

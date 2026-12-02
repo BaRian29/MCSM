@@ -74,11 +74,7 @@ impl Manager {
         } = &mut entry.config.launch
         {
             if let Some(p) = new_port {
-                if p == 0 {
-                    return Err(Error::Invalid(
-                        tr!("port 0 invalide", "port 0 is invalid").into(),
-                    ));
-                }
+                self.ensure_port_free(p, Some(&id))?;
                 *port = p;
             }
             if let Some(a) = new_auth {

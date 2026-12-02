@@ -42,11 +42,24 @@ impl Manager {
             };
             self.ensure_java(major, step)?;
         }
+        // Port choisi : refusé s'il est pris ; sinon le premier port libre du jeu.
+        let hytale = matches!(spec.flavor, FlavorRequest::Hytale { .. });
+        let port = match spec.port {
+            Some(p) => {
+                self.ensure_port_free(p, None)?;
+                p
+            }
+            None => self.free_port(hytale),
+        };
+        let spec = CreateSpec {
+            port: Some(port),
+            ..spec.clone()
+        };
         let (dir, config) = install::create(
             &self.paths.servers_dir,
             &self.paths.cache_dir,
             &self.javas(),
-            spec,
+            &spec,
             step,
         )?;
         Ok(self.register(dir, config))
@@ -82,7 +95,13 @@ impl Manager {
             opts.accept_eula,
             step,
         )?;
-        Ok(self.register(dir, config))
+        let summary = self.register(dir, config);
+        // Un modpack garde le `server-port` de son auteur : déplacé s'il est déjà pris.
+        let (id, entry) = self.entry(&summary.id.0)?;
+        self.reassign_port_if_taken(&id, &entry)?;
+        Ok(self
+            .entry(&id.0)
+            .map_or(summary, |(id, e)| self.summarize(&id, &e)))
     }
 
     /// Télécharge un modpack depuis Modrinth et l'importe.

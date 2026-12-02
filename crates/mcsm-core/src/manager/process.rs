@@ -29,6 +29,7 @@ impl Manager {
                 entry.config.name
             )));
         }
+        self.ensure_port_available_to_start(&id, &entry)?;
         let java = self.java_for(&entry.config)?;
         let rt = self.runtime(&id);
         let mut guard = lock(&rt);

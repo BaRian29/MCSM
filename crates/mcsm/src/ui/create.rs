@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use eframe::egui::{self, RichText};
 use mcsm_core::control::Request;
 use mcsm_core::install::{self, CreateSpec, FlavorRequest};
-use mcsm_core::model::{FlavorKind, Game, HYTALE_DEFAULT_PORT, Patchline};
+use mcsm_core::model::{FlavorKind, Game, Patchline};
 use mcsm_core::modrinth::{self, Hit};
 use mcsm_core::mrpack::{self, PackInfo};
 
@@ -427,8 +427,8 @@ fn new_form(d: &mut CreateDialog, ui: &mut egui::Ui) -> Option<Submit> {
             ui.label(tr!("Port TCP", "TCP port"));
             ui.add(
                 egui::TextEdit::singleline(&mut d.port)
-                    .hint_text("25565")
-                    .desired_width(100.0),
+                    .hint_text(tr!("auto : premier port libre", "auto: first free port"))
+                    .desired_width(180.0),
             );
             ui.end_row();
         });
@@ -486,8 +486,8 @@ fn hytale_form(d: &mut CreateDialog, ui: &mut egui::Ui) -> Option<Submit> {
             ui.label(tr!("Port UDP", "UDP port"));
             ui.add(
                 egui::TextEdit::singleline(&mut d.port)
-                    .hint_text(HYTALE_DEFAULT_PORT.to_string())
-                    .desired_width(100.0),
+                    .hint_text(tr!("auto : premier port libre", "auto: first free port"))
+                    .desired_width(180.0),
             );
             ui.end_row();
         });
