@@ -4,6 +4,7 @@ description = "MCSM mobile — client Android pour piloter un hôte MCSM via l'a
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
 rust-version.workspace = true
 
 [lib]

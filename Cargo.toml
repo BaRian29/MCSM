@@ -6,6 +6,7 @@ members = ["crates/mcsm-core", "crates/mcsm", "crates/mcsm-android"]
 version = "1.0.0"
 edition = "2024"
 license = "MIT"
+authors = ["BaRian29"]
 rust-version = "1.88"
 
 [workspace.dependencies]

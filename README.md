@@ -373,3 +373,7 @@ crates/
 - Hytale: the list of connected players is not detected yet (undocumented log format), and the downloader URL is found heuristically (`user_code=`). The official downloader only exists for x86_64 and arm64.
 - Old Forge versions (< 1.17) are launched through their universal jar; they need Java 8 exactly (downloaded automatically on creation, or from the Configuration tab).
 - The Android app does not create servers, import modpacks, edit server files or have a Claude tab: these features stay on the PC. The APK targets 64-bit ARM phones (Android 8 and later).
+
+## License
+
+© 2026 **BaRian29**. MCSM is distributed under the [MIT License](LICENSE): you may use, modify and share it freely, including commercially, as long as the copyright notice and the license are kept with any copy.

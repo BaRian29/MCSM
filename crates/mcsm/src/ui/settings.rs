@@ -60,6 +60,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     java_card(app, ui);
                     ui.add_space(10.0);
                     paths_card(app, ui);
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(trf!(
+                            "MCSM {} — © 2026 BaRian29 — licence MIT",
+                            "MCSM {} — © 2026 BaRian29 — MIT License",
+                            env!("CARGO_PKG_VERSION")
+                        ))
+                        .small()
+                        .color(theme::MUTED),
+                    );
                 });
         });
 }
