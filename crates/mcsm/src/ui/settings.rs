@@ -4,15 +4,32 @@ use eframe::egui::{self, RichText};
 
 use super::{App, Remote, theme};
 use crate::claude;
-use mcsm_core::{Lang, i18n, tr};
+use std::sync::Arc;
+
+use mcsm_core::control::Request;
+use mcsm_core::{Lang, i18n, tr, trf};
+
+use crate::target::Target;
 
 /// État de la page.
-#[derive(Default)]
 pub struct SettingsPage {
     register: Remote<String>,
     /// Enregistrer la version complète (sans protections) plutôt que la version protégée.
     register_full: bool,
+    /// Version de Java à télécharger depuis Adoptium.
+    java_major: u32,
     pub remote: super::remote_ui::RemoteForms,
+}
+
+impl Default for SettingsPage {
+    fn default() -> Self {
+        Self {
+            register: Remote::Idle,
+            register_full: false,
+            java_major: 21,
+            remote: super::remote_ui::RemoteForms::default(),
+        }
+    }
 }
 
 fn exe() -> String {
@@ -248,31 +265,91 @@ fn claude_card(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
-fn java_card(app: &App, ui: &mut egui::Ui) {
+fn java_card(app: &mut App, ui: &mut egui::Ui) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(RichText::new(tr!("☕ Java détecté sur ce PC", "☕ Java detected on this PC")).strong().color(theme::ACCENT));
+            ui.label(
+                RichText::new(tr!("☕ Java sur ce PC", "☕ Java on this PC"))
+                    .strong()
+                    .color(theme::ACCENT),
+            );
             if ui.small_button("⟳").clicked() {
                 app.manager.rescan();
             }
         });
         let javas = app.manager.javas();
         if javas.is_empty() {
-            ui.label(RichText::new(tr!("Aucune JVM trouvée dans /usr/lib/jvm.", "No JVM found in /usr/lib/jvm.")).color(theme::WARN));
+            ui.label(
+                RichText::new(tr!(
+                    "Aucune JVM trouvée : télécharges-en une ci-dessous.",
+                    "No JVM found: download one below."
+                ))
+                .color(theme::WARN),
+            );
         }
+        let managed = mcsm_core::adoptium::managed_dir(&app.manager.paths().data_dir);
+        let mut update = None;
         for j in &javas {
             ui.horizontal(|ui| {
                 theme::badge(ui, &format!("Java {}", j.major), theme::ACCENT_2);
                 ui.label(RichText::new(j.path.display().to_string()).monospace());
+                if j.path.starts_with(&managed) {
+                    theme::badge(ui, "Temurin · MCSM", theme::ACCENT);
+                    if ui
+                        .small_button(tr!("Mettre à jour", "Update"))
+                        .on_hover_text(tr!(
+                            "Retélécharge la dernière version publiée par Adoptium",
+                            "Downloads the latest version published by Adoptium again"
+                        ))
+                        .clicked()
+                    {
+                        update = Some(j.major);
+                    }
+                }
             });
         }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(tr!("Télécharger", "Download"));
+            egui::ComboBox::from_id_salt("java_download")
+                .width(110.0)
+                .selected_text(format!("Java {}", app.settings.java_major))
+                .show_ui(ui, |ui| {
+                    for major in mcsm_core::adoptium::OFFERED {
+                        ui.selectable_value(
+                            &mut app.settings.java_major,
+                            major,
+                            format!("Java {major}"),
+                        );
+                    }
+                });
+            if ui
+                .button(tr!("⬇ Depuis Adoptium", "⬇ From Adoptium"))
+                .on_hover_text(tr!(
+                    "JDK Eclipse Temurin, vérifié (SHA-256) et installé dans le dossier de MCSM, sans mot de passe.",
+                    "Eclipse Temurin JDK, verified (SHA-256) and installed in MCSM's folder, without a password."
+                ))
+                .clicked()
+            {
+                update = Some(app.settings.java_major);
+            }
+        });
+        if let Some(major) = update {
+            Target::Local(Arc::clone(&app.manager)).spawn(Request::InstallJava { major });
+            app.toast(trf!(
+                "Téléchargement de Java {major} lancé — progression en bas de la fenêtre",
+                "Java {major} download started — progress at the bottom of the window"
+            ));
+        }
         ui.label(
-            RichText::new(tr!("Minecraft 1.20.5+ → Java 21 (26.x : voir le manifeste Mojang), 1.18–1.20.4 → Java 17, ≤ 1.16 → Java 8. MCSM choisit automatiquement.", "Minecraft 1.20.5+ → Java 21 (26.x: see the Mojang manifest), 1.18–1.20.4 → Java 17, ≤ 1.16 → Java 8. MCSM picks automatically."))
-                .small()
-                .color(theme::MUTED),
+            RichText::new(tr!(
+                "Minecraft 1.20.5+ → Java 21 (26.x : voir le manifeste Mojang), 1.18–1.20.4 → Java 17, ≤ 1.16 → Java 8, Hytale → Java 25. MCSM choisit automatiquement, et peut télécharger la version manquante à la création d'un serveur.",
+                "Minecraft 1.20.5+ → Java 21 (26.x: see the Mojang manifest), 1.18–1.20.4 → Java 17, ≤ 1.16 → Java 8, Hytale → Java 25. MCSM picks automatically, and can download the missing version when creating a server."
+            ))
+            .small()
+            .color(theme::MUTED),
         );
-        ui.label(RichText::new("sudo pacman -S jdk21-openjdk jdk17-openjdk jdk8-openjdk").monospace().small());
     });
 }
 

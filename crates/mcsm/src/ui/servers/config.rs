@@ -127,6 +127,38 @@ pub(super) fn config(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
     delete_dialog(app, ui.ctx(), s);
 }
 
+/// Version requise absente : proposer de la télécharger (Adoptium).
+fn missing_java_row(
+    ui: &mut egui::Ui,
+    javas: &[mcsm_core::java::JavaInstall],
+    java_major: Option<u32>,
+    actions: &mut Vec<ConfigAction>,
+) {
+    let Some(major) = java_major.filter(|m| mcsm_core::java::pick(javas, *m).is_none()) else {
+        return;
+    };
+    ui.label("");
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(trf!(
+                "⚠ Java {major} n'est pas installé",
+                "⚠ Java {major} is not installed"
+            ))
+            .color(theme::WARN),
+        );
+        if ui
+            .button(trf!(
+                "⬇ Télécharger Java {major} (Adoptium)",
+                "⬇ Download Java {major} (Adoptium)"
+            ))
+            .clicked()
+        {
+            actions.push(ConfigAction::InstallJava(major));
+        }
+    });
+    ui.end_row();
+}
+
 fn launch_card(
     ui: &mut egui::Ui,
     form: &mut ConfigForm,
@@ -184,6 +216,7 @@ fn launch_card(
                         }
                     });
                 ui.end_row();
+                missing_java_row(ui, javas, java_major, actions);
                 ui.label(tr!("Arguments JVM", "JVM arguments"));
                 ui.add(
                     egui::TextEdit::singleline(&mut form.jvm_args)
@@ -293,6 +326,7 @@ enum ConfigAction {
     SaveProperties,
     Reload,
     AskDelete,
+    InstallJava(u32),
 }
 
 fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
@@ -339,5 +373,13 @@ fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
         }
         ConfigAction::Reload => app.server_view.config = None,
         ConfigAction::AskDelete => app.server_view.confirm_delete = Some(false),
+        ConfigAction::InstallJava(major) => {
+            app.target
+                .spawn(mcsm_core::control::Request::InstallJava { major });
+            app.toast(trf!(
+                "Téléchargement de Java {major} lancé — suis la tâche en bas, puis « Recharger »",
+                "Java {major} download started — follow the job at the bottom, then “Reload”"
+            ));
+        }
     }
 }

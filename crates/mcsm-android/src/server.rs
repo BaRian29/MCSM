@@ -698,6 +698,9 @@ fn config(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>) {
                 )));
             }
             ui.add_enabled_ui(admin, |ui| {
+                if let Some(detail) = view.detail.value() {
+                    missing_java_card(ui, ops, detail);
+                }
                 if let Some(h) = form.hytale.as_mut() {
                     hytale::config_card(ui, h, ops, &server, alive);
                 }
@@ -705,6 +708,46 @@ fn config(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>) {
                 properties_card(ui, form, ops, &server);
             });
         });
+}
+
+/// Java requis absent de l'hôte : proposer de le télécharger (Adoptium, côté hôte).
+fn missing_java_card(ui: &mut egui::Ui, ops: &mut Ops<'_>, detail: &ServerDetail) {
+    let Some(major) = detail.config.java_major.filter(|_| detail.java.is_none()) else {
+        return;
+    };
+    theme::card()
+        .stroke(Stroke::new(1.0, theme::WARN))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(trf!(
+                    "⚠ Java {major} n'est pas installé sur l'hôte",
+                    "⚠ Java {major} is not installed on the host"
+                ))
+                .strong()
+                .color(theme::WARN),
+            );
+            ui.label(theme::muted(tr!(
+                "Le serveur ne peut pas démarrer. L'hôte peut télécharger un JDK Temurin \
+                 (Adoptium, ~200 Mo) dans le dossier de MCSM.",
+                "The server cannot start. The host can download a Temurin JDK \
+                 (Adoptium, ~200 MB) into MCSM's folder."
+            )));
+            if ui
+                .add(theme::primary(&trf!(
+                    "⬇ Télécharger Java {major}",
+                    "⬇ Download Java {major}"
+                )))
+                .clicked()
+            {
+                ops.send(
+                    Request::InstallJava { major },
+                    &trf!("Java {major} installé", "Java {major} installed"),
+                    Refresh::State,
+                );
+            }
+        });
+    ui.add_space(6.0);
 }
 
 fn launch_card(ui: &mut egui::Ui, form: &mut ConfigForm, ops: &mut Ops<'_>, server: &str) {

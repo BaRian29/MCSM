@@ -38,6 +38,15 @@ struct Env {
     server: String,
 }
 
+/// Options d'import d'un modpack.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PackOptions {
+    /// Acceptation de l'EULA Minecraft (<https://aka.ms/MinecraftEULA>).
+    pub accept_eula: bool,
+    /// Télécharger depuis Adoptium la version de Java requise si elle manque.
+    pub install_java: bool,
+}
+
 /// Résumé d'un modpack.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackInfo {
@@ -163,6 +172,7 @@ pub fn import(
         memory_mb,
         port: None,
         accept_eula,
+        install_java: false,
     };
     let (dir, config) = install::create(&paths.servers_dir, &paths.cache_dir, javas, &spec, step)?;
     let files: Vec<&PackFile> = index.files.iter().filter(|f| wanted_on_server(f)).collect();

@@ -179,6 +179,7 @@ fn refused_remotely(
         | Request::UpdateHytale { .. }
         | Request::ClearJobs
         | Request::Rescan
+        | Request::InstallJava { .. }
         | Request::WhoAmI => None,
     }
 }

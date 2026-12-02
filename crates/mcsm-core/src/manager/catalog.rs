@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 
 use super::{Manager, lock};
 use crate::error::{Error, IoContext, Result};
-use crate::install::{self, CreateSpec};
-use crate::model::{ServerConfig, ServerSummary};
-use crate::mrpack;
+use crate::install::{self, CreateSpec, FlavorRequest};
+use crate::model::{HYTALE_JAVA, ServerConfig, ServerSummary};
+use crate::mrpack::{self, PackOptions};
 use crate::registry::{self, Entry};
 
 impl Manager {
@@ -24,6 +24,24 @@ impl Manager {
     /// # Errors
     /// Voir [`install::create`].
     pub fn create(&self, spec: &CreateSpec, step: &dyn Fn(&str)) -> Result<ServerSummary> {
+        if spec.install_java {
+            let major = match spec.flavor {
+                FlavorRequest::Hytale { .. } => HYTALE_JAVA,
+                FlavorRequest::Vanilla
+                | FlavorRequest::Paper
+                | FlavorRequest::Fabric { .. }
+                | FlavorRequest::Forge { .. }
+                | FlavorRequest::NeoForge { .. } => {
+                    install::check_version(&spec.mc_version)?;
+                    step(tr!(
+                        "Lecture du manifeste Mojang",
+                        "Reading the Mojang manifest"
+                    ));
+                    install::mojang::version(&spec.mc_version)?.java_major
+                }
+            };
+            self.ensure_java(major, step)?;
+        }
         let (dir, config) = install::create(
             &self.paths.servers_dir,
             &self.paths.cache_dir,
@@ -43,16 +61,25 @@ impl Manager {
         pack: &Path,
         name: Option<&str>,
         memory_mb: Option<u32>,
-        accept_eula: bool,
+        opts: PackOptions,
         step: &dyn Fn(&str),
     ) -> Result<ServerSummary> {
+        if opts.install_java {
+            let info = mrpack::inspect(pack)?;
+            step(tr!(
+                "Lecture du manifeste Mojang",
+                "Reading the Mojang manifest"
+            ));
+            let major = install::mojang::version(&info.mc_version)?.java_major;
+            self.ensure_java(major, step)?;
+        }
         let (dir, config) = mrpack::import(
             &self.paths,
             &self.javas(),
             pack,
             name,
             memory_mb,
-            accept_eula,
+            opts.accept_eula,
             step,
         )?;
         Ok(self.register(dir, config))
@@ -68,11 +95,11 @@ impl Manager {
         mc: Option<&str>,
         name: Option<&str>,
         memory_mb: Option<u32>,
-        accept_eula: bool,
+        opts: PackOptions,
         step: &dyn Fn(&str),
     ) -> Result<ServerSummary> {
         let pack = mrpack::download_from_modrinth(project, mc, &self.paths.cache_dir, step)?;
-        let result = self.import_mrpack(&pack, name, memory_mb, accept_eula, step);
+        let result = self.import_mrpack(&pack, name, memory_mb, opts, step);
         crate::fsutil::remove_leftover(&pack);
         result
     }

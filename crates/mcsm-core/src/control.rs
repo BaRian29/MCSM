@@ -1,5 +1,6 @@
 //! Protocole de contrôle (JSON par ligne sur socket Unix) partagé par la GUI, la CLI et le serveur MCP.
 
+use crate::mrpack::PackOptions;
 use crate::{tr, trf};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -73,6 +74,9 @@ pub enum Request {
         memory_mb: Option<u32>,
         #[serde(default)]
         accept_eula: bool,
+        /// Télécharger depuis Adoptium la version de Java requise si elle manque.
+        #[serde(default)]
+        install_java: bool,
     },
     ImportExisting {
         path: PathBuf,
@@ -196,6 +200,9 @@ pub enum Request {
         memory_mb: Option<u32>,
         #[serde(default)]
         accept_eula: bool,
+        /// Télécharger depuis Adoptium la version de Java requise si elle manque.
+        #[serde(default)]
+        install_java: bool,
     },
     /// Dépose un fichier de mod/plugin (`.jar`, `.zip`) encodé en base64.
     AddContentFile {
@@ -224,6 +231,10 @@ pub enum Request {
     },
     ClearJobs,
     Rescan,
+    /// Télécharge (ou met à jour) un JDK Temurin depuis Adoptium dans le dossier de MCSM.
+    InstallJava {
+        major: u32,
+    },
     /// Droits de la session courante.
     WhoAmI,
 }
@@ -281,6 +292,7 @@ impl Request {
             | Self::UpdateHytale { .. }
             | Self::ClearJobs
             | Self::Rescan
+            | Self::InstallJava { .. }
             | Self::WhoAmI => false,
         }
     }
@@ -333,6 +345,7 @@ impl Request {
             | Self::UpdateHytale { .. }
             | Self::ClearJobs
             | Self::Rescan
+            | Self::InstallJava { .. }
             | Self::WhoAmI => false,
         }
     }
@@ -387,6 +400,7 @@ impl Request {
             | Self::UpdateHytale { .. }
             | Self::ClearJobs
             | Self::Rescan
+            | Self::InstallJava { .. }
             | Self::WhoAmI => Vec::new(),
         }
     }
@@ -439,6 +453,7 @@ impl Request {
             | Self::UpdateHytale { .. }
             | Self::ClearJobs
             | Self::Rescan
+            | Self::InstallJava { .. }
             | Self::WhoAmI => None,
         }
     }
@@ -546,7 +561,12 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             name,
             memory_mb,
             accept_eula,
+            install_java,
         } => {
+            let opts = PackOptions {
+                accept_eula,
+                install_java,
+            };
             let summary = m.tracked(
                 trf!("Import du modpack {project}", "Importing modpack {project}"),
                 |step| {
@@ -555,7 +575,7 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
                         mc_version.as_deref(),
                         name.as_deref(),
                         memory_mb,
-                        accept_eula,
+                        opts,
                         step,
                     )
                 },
@@ -659,6 +679,14 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             Ok(json!({"backup": file}))
         }
         Request::ListBackups { server } => to_value(&m.backups(&server)?),
+        Request::InstallJava { major } => {
+            crate::adoptium::check_major(major)?;
+            let installed = m.tracked(
+                trf!("Installation de Java {major}", "Installing Java {major}"),
+                |step| m.install_java(major, step),
+            )?;
+            to_value(&installed)
+        }
         Request::ListVersions {
             flavor,
             mc_version,
@@ -736,7 +764,12 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             name,
             memory_mb,
             accept_eula,
+            install_java,
         } => {
+            let opts = PackOptions {
+                accept_eula,
+                install_java,
+            };
             let bytes = decode_b64(&data_b64, "modpack")?;
             let safe: String = file_name
                 .chars()
@@ -750,7 +783,7 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             std::fs::write(&path, bytes).at(&path)?;
             let result = m.tracked(
                 trf!("Import de {file_name}", "Importing {file_name}"),
-                |step| m.import_mrpack(&path, name.as_deref(), memory_mb, accept_eula, step),
+                |step| m.import_mrpack(&path, name.as_deref(), memory_mb, opts, step),
             );
             crate::fsutil::remove_leftover(&path);
             to_value(&result?)

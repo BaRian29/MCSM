@@ -378,6 +378,7 @@ pub fn for_limited_role(req: &Request, response: &mut Value) {
             | Request::UpdateHytale { .. }
             | Request::ClearJobs
             | Request::Rescan
+            | Request::InstallJava { .. }
             | Request::WhoAmI => {}
         }
     }

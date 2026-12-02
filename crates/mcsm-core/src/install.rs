@@ -123,6 +123,9 @@ pub struct CreateSpec {
     /// Acceptation de l'EULA Minecraft (<https://aka.ms/MinecraftEULA>).
     #[serde(default)]
     pub accept_eula: bool,
+    /// Télécharger depuis Adoptium la version de Java requise si elle n'est pas installée.
+    #[serde(default)]
+    pub install_java: bool,
 }
 
 /// Compare deux versions « naturellement » (`1.21.10` > `1.21.9`, `26.1` > `1.21.11`).
@@ -205,7 +208,7 @@ pub fn loader_versions(kind: FlavorKind, mc: &str) -> Result<Vec<String>> {
 }
 
 /// Affiche la progression d'un téléchargement via `step`.
-fn download_progress(step: &dyn Fn(&str)) -> impl Fn(u64, Option<u64>) + '_ {
+pub(crate) fn download_progress(step: &dyn Fn(&str)) -> impl Fn(u64, Option<u64>) + '_ {
     move |got, total| {
         let text = total.map_or_else(
             || trf!("Téléchargement… {}", "Downloading… {}", human_bytes(got)),

@@ -137,7 +137,8 @@ Pour Hytale, mc_version est ignoré (mets \"latest\") et l'utilisateur doit auto
                     },
                     "memory_mb": {"type": "integer", "minimum": 512},
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
-                    "accept_eula": {"type": "boolean"}
+                    "accept_eula": {"type": "boolean"},
+                    "install_java": {"type": "boolean", "description": "Télécharge depuis Adoptium la version de Java requise si elle manque (~200 Mo, avec l'accord de l'utilisateur)"}
                 }),
                 &["name", "mc_version", "flavor"],
             ),
@@ -148,7 +149,8 @@ Pour Hytale, mc_version est ignoré (mets \"latest\") et l'utilisateur doit auto
             schema(
                 &json!({
                     "project": {"type": "string"}, "mc_version": {"type": "string"}, "name": {"type": "string"},
-                    "memory_mb": {"type": "integer", "minimum": 512}, "accept_eula": {"type": "boolean"}
+                    "memory_mb": {"type": "integer", "minimum": 512}, "accept_eula": {"type": "boolean"},
+                    "install_java": {"type": "boolean", "description": "Télécharge depuis Adoptium la version de Java requise si elle manque"}
                 }),
                 &["project"],
             ),
@@ -256,8 +258,18 @@ Pour Hytale, mc_version est ignoré (mets \"latest\") et l'utilisateur doit auto
         ),
         (
             "list_java",
-            "JVM détectées sur la machine.",
+            "JVM détectées sur la machine (système et Temurin installés par MCSM).",
             schema(&json!({}), &[]),
+        ),
+        (
+            "install_java",
+            "Télécharge (ou met à jour) un JDK Eclipse Temurin depuis Adoptium dans le dossier de MCSM, \
+sans droits administrateur (~200 Mo, somme SHA-256 vérifiée). À utiliser quand server_info ou une erreur \
+indique « Java N introuvable », avec l'accord de l'utilisateur.",
+            schema(
+                &json!({"major": {"type": "integer", "minimum": 8, "description": "ex. 8, 17, 21, 25"}}),
+                &["major"],
+            ),
         ),
         (
             "list_jobs",
@@ -555,8 +567,9 @@ fn writes_mask(req: &Request) -> bool {
 
 /// Outils qui changent la configuration ou ajoutent du code (verrou `--lock-config`, case
 /// « Configuration » de l'onglet).
-pub const CONFIG_TOOLS: [&str; 13] = [
+pub const CONFIG_TOOLS: [&str; 14] = [
     "add_content_file",
+    "install_java",
     "set_properties",
     "update_settings",
     "install_content",
@@ -711,6 +724,7 @@ mod tests {
                     let key = k.as_str().expect("clé");
                     let value = match props[key]["type"].as_str() {
                         Some("boolean") => json!(true),
+                        Some("integer") => json!(21),
                         Some("object") if key == "flavor" => json!({"type": "fabric"}),
                         Some("object") => json!({}),
                         Some("array") => json!([]),

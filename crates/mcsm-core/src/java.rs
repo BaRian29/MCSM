@@ -1,4 +1,5 @@
-//! Détection des JVM installées (Arch : `/usr/lib/jvm/*`).
+//! Détection des JVM installées : celles du système (`/usr/lib/jvm/*`, `$JAVA_HOME`) et celles
+//! que MCSM a téléchargées chez Adoptium ([`crate::adoptium`]).
 
 use std::path::{Path, PathBuf};
 
@@ -39,21 +40,31 @@ fn major_from_dir_name(home: &Path) -> Option<u32> {
         .find_map(|part| part.parse().ok())
 }
 
-/// Liste les JVM de `/usr/lib/jvm` (et `$JAVA_HOME`), triées par version.
+/// Version majeure du JDK installé dans `home` (fichier `release`, sinon nom du dossier).
 #[must_use]
-pub fn detect() -> Vec<JavaInstall> {
-    let roots = std::fs::read_dir("/usr/lib/jvm")
+pub fn home_major(home: &Path) -> Option<u32> {
+    major_from_release(home).or_else(|| major_from_dir_name(home))
+}
+
+fn subdirs(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
-        .map(|entry| entry.path());
+        .map(|entry| entry.path())
+}
+
+/// Liste les JVM du système (`/usr/lib/jvm`, `$JAVA_HOME`) et celles installées par MCSM dans
+/// `managed` (un dossier par version, ex. `21/`), triées par version.
+#[must_use]
+pub fn detect(managed: &Path) -> Vec<JavaInstall> {
     let java_home = std::env::var_os("JAVA_HOME").map(PathBuf::from);
-    let mut found: Vec<JavaInstall> = roots
+    let system = subdirs(Path::new("/usr/lib/jvm"))
         .chain(java_home)
         .filter(|home| !home.is_symlink())
         .filter_map(|home| {
             let bin = home.join("bin/java");
-            let major = major_from_release(&home).or_else(|| major_from_dir_name(&home))?;
+            let major = home_major(&home)?;
             bin.is_file().then(|| JavaInstall {
                 major,
                 label: home.file_name().map_or_else(
@@ -62,11 +73,34 @@ pub fn detect() -> Vec<JavaInstall> {
                 ),
                 path: bin,
             })
+        });
+    // Dossiers temporaires d'une installation en cours (`.21.tmp`) ignorés.
+    let mcsm = subdirs(managed)
+        .filter(|home| !home.is_symlink())
+        .filter(|home| {
+            home.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| !n.starts_with('.'))
         })
-        .collect();
+        .filter_map(|home| {
+            let bin = home.join("bin/java");
+            let major = major_from_release(&home)?;
+            bin.is_file().then(|| JavaInstall {
+                major,
+                label: crate::adoptium::label_for(major),
+                path: bin,
+            })
+        });
+    let mut found: Vec<JavaInstall> = system.chain(mcsm).collect();
     found.sort_by(|a, b| a.major.cmp(&b.major).then_with(|| a.path.cmp(&b.path)));
     found.dedup_by(|a, b| a.path == b.path);
     found
+}
+
+/// La JVM de la version exacte, s'il y en a une.
+#[must_use]
+pub fn pick_exact(installs: &[JavaInstall], required: u32) -> Option<&JavaInstall> {
+    installs.iter().find(|j| j.major == required)
 }
 
 /// Choisit la meilleure JVM : la version exacte, sinon la plus petite version supérieure.

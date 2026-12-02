@@ -10,6 +10,7 @@ A Rust (egui) application to manage the Minecraft and Hytale servers installed o
 - **Hytale dedicated servers**: install and update through the official `hytale-downloader`, one-click server authentication, `config.json` editing, `.zip`/`.jar` mods (see below).
 - **Live console**: colors per log level, command input, connected players, RAM used, uptime.
 - **Configuration**: editable `server.properties` (booleans become checkboxes), JVM memory, Java selection (automatic detection in `/usr/lib/jvm` based on the Java version required by the Mojang manifest), JVM arguments, automatic restart after a crash.
+- **Automatic Java**: when creating a server, MCSM downloads the exact Java version it needs (Eclipse Temurin from Adoptium) if it is missing, without a password. See [Java](#java).
 - **Mods / plugins**: Modrinth search filtered on the server's loader and version. Required dependencies are installed too, with SHA-1 verification. A mod can be enabled or disabled (`.jar.disabled`) or removed.
 - **Per-server resources**, measured against what is **allocated** to the server (see below): CPU, RAM, disk, lag diagnosis, and choice of the server's CPU cores.
 - **Zip backups**: world, configuration and mods. If a Minecraft server is running, `save-off` then `save-all flush` are sent before copying. Re-downloadable files (libraries, `Assets.zip` and Hytale binaries) are excluded, and already-compressed archives are stored as is.
@@ -20,9 +21,8 @@ A Rust (egui) application to manage the Minecraft and Hytale servers installed o
 ## Installation (CachyOS / Arch)
 
 ```bash
-# Java for the Minecraft versions you target
-sudo pacman -S jdk21-openjdk jdk17-openjdk   # + jdk8-openjdk for old Forge, jdk-openjdk for 26.x
-sudo pacman -S jdk-openjdk                    # Java 25: required for Hytale
+# Optional: system Java (otherwise MCSM downloads the version it needs, see “Java” below)
+sudo pacman -S jdk21-openjdk jdk17-openjdk   # + jdk8-openjdk for old Forge, jdk-openjdk for 26.x / Hytale
 
 # Local package (binary, menu entry, icon, systemd user service)
 cd packaging && makepkg -si
@@ -30,6 +30,17 @@ cd packaging && makepkg -si
 # or simply (-p mcsm: only the PC application, without the Android preview)
 cargo build --release -p mcsm && ./target/release/mcsm
 ```
+
+## Java
+
+Each Minecraft version requires a given Java (manifest from Mojang: 1.20.5+ → 21, 1.18–1.20.4 → 17, ≤ 1.16 → 8), and Hytale requires Java 25. MCSM uses the JVMs of the system (`/usr/lib/jvm`, `$JAVA_HOME`) and those it installed itself.
+
+- **On creation** (new server, Modrinth modpack, `.mrpack`, Hytale), the box “Download Java automatically if missing” (ticked by default) installs the **exact** required version if it is not there yet. It goes through the job bar like any download.
+- **Settings → ☕ Java on this PC** lists the JVMs, downloads a version (8, 17, 21, 25) and updates the ones installed by MCSM (“Update”).
+- **Configuration tab of a server**: if its Java is missing, a “⬇ Download Java N” button appears (also on Android and from a remote PC with an Admin code).
+- Command line: `mcsm call '{"op":"install_java","major":21}'`; for Claude, the `install_java` tool.
+
+The JDK (Eclipse Temurin, ~200 MB) comes from the Adoptium API: the archive is downloaded over HTTPS from `github.com/adoptium`, checked against the SHA-256 published by Adoptium, extracted with `tar` into a temporary folder, checked again (`bin/java`, version), then put in place in `~/.local/share/mcsm/java/<version>/`. No administrator rights are needed, and these JDKs are not updated by `pacman`: use the “Update” button.
 
 ## Language
 
@@ -130,7 +141,7 @@ The **protected version** (checked by default in “Settings → Claude Code int
 
 Then, in any `claude`: "start my Fabric server and tell me when it's ready", "install Chunky on survival and pregenerate 2000 blocks", "create a Hytale server and set it to 32 players"…
 
-The MCP tools are: `list_servers`, `server_info`, `start_server`, `stop_server`, `restart_server`, `kill_server`, `wait_until_ready`, `send_command`, `get_logs`, `read_log_file`, `create_server`, `import_modpack`, `accept_eula`, `get_properties`, `set_properties`, `update_settings`, `list_content`, `search_content`, `install_content`, `set_content_enabled`, `remove_content`, `backup`, `list_backups`, `list_versions`, `search_modpacks`, `list_java`, `list_jobs`, the resource tools `get_metrics`, `cpu_topology` and `set_cpu_cores`, the file tools `list_files`, `read_file`, `edit_file`, `write_file` and `delete_file`, and finally `add_content_file` and the Hytale tools `hytale_login`, `configure_hytale` and `update_hytale` (restricted to the Admin role remotely).
+The MCP tools are: `list_servers`, `server_info`, `start_server`, `stop_server`, `restart_server`, `kill_server`, `wait_until_ready`, `send_command`, `get_logs`, `read_log_file`, `create_server`, `import_modpack`, `accept_eula`, `get_properties`, `set_properties`, `update_settings`, `list_content`, `search_content`, `install_content`, `set_content_enabled`, `remove_content`, `backup`, `list_backups`, `list_versions`, `search_modpacks`, `list_java`, `install_java`, `list_jobs`, the resource tools `get_metrics`, `cpu_topology` and `set_cpu_cores`, the file tools `list_files`, `read_file`, `edit_file`, `write_file` and `delete_file`, and finally `add_content_file` and the Hytale tools `hytale_login`, `configure_hytale` and `update_hytale` (restricted to the Admin role remotely).
 
 Deleting a server and importing an existing folder are deliberately not exposed to Claude: importing then starting a booby-trapped folder (an archive extracted in Downloads…) would run its code. Importing is done in the interface, and an `mcsm.toml` found in the imported folder is filtered (Java limited to detected JVMs, allow-listed JVM arguments, launch files relative to the folder).
 
@@ -151,7 +162,7 @@ Each `XXXX-XXXX-XXXX-XXXX` code (80 bits) is **shown only once**. The screen als
 | **Admin** | everything: create servers, configure (properties, memory, Java, JVM arguments), mods, files, EULA, deletion |
 
 - The role is checked **by the host on every request**. Changing it in the code list applies immediately, even to open sessions.
-- The client's Claude only sees the tools its role allows: 17 for Viewer, 23 for Operator, 39 for Admin (metrics are available from the Viewer role; choosing cores, adding mods and the Hytale tools remain Admin-only).
+- The client's Claude only sees the tools its role allows: 17 for Viewer, 23 for Operator, 40 for Admin (metrics are available from the Viewer role; choosing cores, adding mods, installing Java and the Hytale tools remain Admin-only).
 - Revoking a code only cuts that PC. “Revoke all” cuts everyone.
 - An old single code (previous versions) appears as “Initial code” with the Admin role.
 
@@ -276,6 +287,7 @@ crates/
                     content (mods), storage (files, backups), hytale_ops, jobs
     install.rs      installers (install/): mojang, paper (Fill v3), fabric, forge/neoforge
     hytale.rs       hytale-downloader, config.json, authentication
+    java.rs, adoptium.rs  JVM detection; Temurin JDK download from Adoptium (SHA-256, no root)
     remote.rs       remote access: codes, roles, TLS identity; remote/: host (listener), client, redact
     control.rs      JSON protocol (Unix socket) — one request = one MCP tool
     i18n.rs         interface language (French / English): tr!/trf! macros, every text written in both languages side by side
@@ -304,5 +316,5 @@ crates/
 - Metrics rely on `/proc`: Linux only. The server's share shown per core is an approximation (last core used by each thread). The exact TPS is not read: use `spark` for fine profiling. Java virtual threads are not system threads: they run on the `ForkJoinPool-N-worker` workers, and their load is counted under "parallel pool", without per-task detail.
 - Quilt modpacks are not supported. There is no one-click backup restore yet (the zip has to be extracted by hand).
 - Hytale: the list of connected players is not detected yet (undocumented log format), and the downloader URL is found heuristically (`user_code=`). The official downloader only exists for x86_64 and arm64.
-- Old Forge versions (< 1.17) are launched through their universal jar; depending on the version, you may need to select Java 8 in the configuration.
+- Old Forge versions (< 1.17) are launched through their universal jar; they need Java 8 exactly (downloaded automatically on creation, or from the Configuration tab).
 - The Android app does not create servers, import modpacks, edit server files or have a Claude tab: these features stay on the PC. The APK targets 64-bit ARM phones (Android 8 and later).

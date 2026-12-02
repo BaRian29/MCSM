@@ -4,6 +4,7 @@
 //! - [`install`] / [`mrpack`] / [`modrinth`] : vanilla, Paper, Fabric, Forge, `NeoForge`, modpacks ;
 //! - [`control`] : protocole JSON sur socket Unix, utilisé par la CLI et le serveur MCP de Claude.
 
+pub mod adoptium;
 pub mod ansi;
 pub mod backup;
 pub mod control;

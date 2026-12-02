@@ -37,6 +37,8 @@ pub struct CreateDialog {
     memory_mb: u32,
     port: String,
     eula: bool,
+    /// Télécharger Java depuis Adoptium si la version requise manque.
+    install_java: bool,
     pack_query: String,
     packs: Remote<Vec<Hit>>,
     pack: Option<Hit>,
@@ -64,6 +66,7 @@ impl CreateDialog {
             memory_mb: 4096,
             port: String::new(),
             eula: false,
+            install_java: true,
             pack_query: String::new(),
             packs: Remote::Idle,
             pack: None,
@@ -308,13 +311,31 @@ fn common_fields(d: &mut CreateDialog, ui: &mut egui::Ui, name_hint: &str) {
 }
 
 fn eula_box(d: &mut CreateDialog, ui: &mut egui::Ui) {
+    java_box(d, ui);
     ui.horizontal(|ui| {
         ui.checkbox(
             &mut d.eula,
             tr!("J'accepte l'EULA Minecraft", "I accept the Minecraft EULA"),
         );
-        ui.hyperlink_to("(lire)", "https://aka.ms/MinecraftEULA");
+        ui.hyperlink_to(tr!("(lire)", "(read)"), "https://aka.ms/MinecraftEULA");
     });
+}
+
+/// Téléchargement automatique de Java (coché par défaut, mais visible : c'est ~200 Mo).
+fn java_box(d: &mut CreateDialog, ui: &mut egui::Ui) {
+    ui.checkbox(
+        &mut d.install_java,
+        tr!(
+            "Télécharger Java automatiquement s'il manque (Adoptium Temurin, ~200 Mo)",
+            "Download Java automatically if missing (Adoptium Temurin, ~200 MB)"
+        ),
+    )
+    .on_hover_text(tr!(
+        "La version exacte exigée par le serveur est installée dans le dossier de MCSM, sans mot de \
+         passe ni droits administrateur. Les JVM du système restent utilisées quand elles conviennent.",
+        "The exact version the server requires is installed in MCSM's folder, without a password \
+         or administrator rights. System JVMs are still used when they fit."
+    ));
 }
 
 fn combo(ui: &mut egui::Ui, id: &str, value: &mut String, list: &Remote<Vec<String>>) {
@@ -444,6 +465,7 @@ fn new_form(d: &mut CreateDialog, ui: &mut egui::Ui) -> Option<Submit> {
         memory_mb: Some(d.memory_mb),
         port,
         accept_eula: d.eula,
+        install_java: d.install_java,
     };
     Some(Submit::Job(Request::CreateServer(spec)))
 }
@@ -494,11 +516,12 @@ an authorization URL appears in the job at the bottom of the window: open it and
 (only once, the credentials are then kept encrypted)."),
         );
         ui.label(
-            RichText::new(tr!("Prérequis : Java 25 (sudo pacman -S jdk-openjdk), port UDP ouvert sur le pare-feu / la box.", "Requirements: Java 25 (sudo pacman -S jdk-openjdk), UDP port open on the firewall / router."))
+            RichText::new(tr!("Prérequis : Java 25 (téléchargé automatiquement si la case ci-dessous est cochée), port UDP ouvert sur le pare-feu / la box.", "Requirements: Java 25 (downloaded automatically if the box below is ticked), UDP port open on the firewall / router."))
                 .small()
                 .color(theme::MUTED),
         );
     });
+    java_box(d, ui);
     let port = d.port.trim().parse::<u16>().ok();
     let ready = !d.name.trim().is_empty() && (d.port.trim().is_empty() || port.is_some());
     if !ui
@@ -519,6 +542,7 @@ an authorization URL appears in the job at the bottom of the window: open it and
         memory_mb: Some(d.memory_mb),
         port,
         accept_eula: false,
+        install_java: d.install_java,
     };
     Some(Submit::Job(Request::CreateServer(spec)))
 }
@@ -607,6 +631,7 @@ fn modpack_form(d: &mut CreateDialog, ui: &mut egui::Ui) -> Option<Submit> {
         name,
         memory_mb: Some(mem),
         accept_eula: eula,
+        install_java: d.install_java,
     }))
 }
 
@@ -685,6 +710,7 @@ fn file_form(d: &mut CreateDialog, ui: &mut egui::Ui) -> Option<Submit> {
                 name: opt_name(&d.name),
                 memory_mb: Some(d.memory_mb),
                 accept_eula: d.eula,
+                install_java: d.install_java,
             })
         }
         Err(e) => Submit::Error(format!("{} : {e}", path.display())),

@@ -6,11 +6,11 @@ pkgrel=1
 pkgdesc="Gestionnaire de serveurs Minecraft (moddés) et Hytale — GUI thème CachyOS, intégration Claude Code"
 arch=('x86_64' 'x86_64_v3' 'x86_64_v4')
 license=('MIT')
-depends=('gcc-libs' 'glibc' 'libxkbcommon' 'libgl' 'xdg-utils')
+depends=('gcc-libs' 'glibc' 'libxkbcommon' 'libgl' 'tar' 'xdg-utils')
 makedepends=('cargo')
 optdepends=(
   'gnome-shell-extension-appindicator: icône de notification sous GNOME'
-  'jdk21-openjdk: Minecraft 1.20.5 à 1.21.x'
+  'jdk21-openjdk: Minecraft 1.20.5 à 1.21.x (sinon téléchargé par MCSM depuis Adoptium)'
   'jdk17-openjdk: Minecraft 1.18 à 1.20.4'
   'jdk8-openjdk: Minecraft ≤ 1.16 et vieux Forge'
   'jdk-openjdk: dernières versions de Minecraft (26.x) et serveurs Hytale (Java 25)'

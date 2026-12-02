@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::adoptium;
 use crate::error::{Error, Result};
 use crate::hytale;
 use crate::java::{self, JavaInstall};
@@ -151,6 +152,7 @@ impl Manager {
         let global = GlobalConfig::load(&paths)?;
         let stamp = config_mtime(&paths);
         let (registry, warnings) = Registry::scan(&paths, &global);
+        let javas = java::detect(&adoptium::managed_dir(&paths.data_dir));
         Ok(Arc::new_cyclic(|me| Self {
             paths,
             global: Mutex::new((global, stamp)),
@@ -158,7 +160,7 @@ impl Manager {
             runtimes: Mutex::new(HashMap::new()),
             jobs: Mutex::new(Vec::new()),
             next_job: AtomicU64::new(1),
-            javas: Mutex::new(java::detect()),
+            javas: Mutex::new(javas),
             warnings: Mutex::new(warnings),
             notify: Mutex::new(None),
             trackers: Mutex::new(HashMap::new()),
@@ -232,15 +234,46 @@ impl Manager {
         Ok(())
     }
 
+    /// Télécharge (ou met à jour) le JDK `major` depuis Adoptium, puis relit les JVM.
+    ///
+    /// # Errors
+    /// Voir [`adoptium::install`].
+    pub fn install_java(&self, major: u32, step: &dyn Fn(&str)) -> Result<JavaInstall> {
+        let installed = adoptium::install(
+            &adoptium::managed_dir(&self.paths.data_dir),
+            &self.paths.cache_dir,
+            major,
+            step,
+        )?;
+        self.rescan_javas();
+        Ok(installed)
+    }
+
+    /// Installe Java `major` s'il n'y a pas exactement cette version (création de serveur).
+    ///
+    /// # Errors
+    /// Voir [`adoptium::install`].
+    pub fn ensure_java(&self, major: u32, step: &dyn Fn(&str)) -> Result<()> {
+        if java::pick_exact(&self.javas(), major).is_none() {
+            self.install_java(major, step)?;
+        }
+        Ok(())
+    }
+
     /// JVM détectées.
     #[must_use]
     pub fn javas(&self) -> Vec<JavaInstall> {
         lock(&self.javas).clone()
     }
 
+    /// Relance la détection Java.
+    fn rescan_javas(&self) {
+        *lock(&self.javas) = java::detect(&adoptium::managed_dir(&self.paths.data_dir));
+    }
+
     /// Relance la détection Java et le scan des serveurs.
     pub fn rescan(&self) {
-        *lock(&self.javas) = java::detect();
+        self.rescan_javas();
         let global = self.global();
         let (fresh, warnings) = Registry::scan(&self.paths, &global);
         let gone: Vec<ServerId> = lock(&self.registry)
