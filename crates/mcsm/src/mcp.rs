@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 const PROTOCOL: &str = "2025-06-18";
 
-const INSTRUCTIONS: &str = "MCSM gère les serveurs Minecraft et Hytale installés sur ce PC (CachyOS/Arch). \
+const INSTRUCTIONS: &str = "MCSM gère les serveurs Minecraft et Hytale installés sur ce PC (Linux). \
 Commence par list_servers. Le paramètre `server` accepte l'id ou le nom. \
 Après start_server, appelle wait_until_ready. Les mods/plugins viennent de Modrinth \
 (search_content puis install_content). Ne crée un serveur avec accept_eula=true que si l'utilisateur \

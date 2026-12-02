@@ -2,7 +2,7 @@
 
 🇬🇧 [English](README.md) · 🇫🇷 **Français**
 
-Application Rust (egui) pour gérer les serveurs Minecraft et Hytale installés sur ton PC, avec un thème inspiré de CachyOS : fond ardoise profond et accent sarcelle/cyan.
+Application Rust (egui) pour gérer les serveurs Minecraft et Hytale installés sur ton PC, avec un thème sombre : fond ardoise profond et accent sarcelle/cyan.
 
 - **Serveurs vanilla et moddés** : Vanilla, Paper, Fabric, Forge, NeoForge. Tu peux aussi importer un modpack Modrinth (recherche intégrée ou fichier `.mrpack`) ou un serveur déjà présent sur le disque.
 - **Serveurs dédiés Hytale** : installation et mise à jour via le `hytale-downloader` officiel, authentification du serveur en un clic, édition de `config.json`, mods `.zip`/`.jar` (voir plus bas).
@@ -16,7 +16,7 @@ Application Rust (egui) pour gérer les serveurs Minecraft et Hytale installés 
 - **Accès à distance** : depuis un autre PC équipé de MCSM, on gère les serveurs de l'hôte (console, configuration, mods, sauvegardes, création). La connexion est chiffrée en TLS et protégée par un code de connexion qui n'est jamais stocké en clair.
 - **Application Android** : le même accès distant depuis un smartphone (console, démarrer/arrêter, ressources et diagnostic du lag, configuration, mods, sauvegardes, authentification et mise à jour Hytale). Voir [Application Android](#application-android).
 
-## Installation (CachyOS / Arch)
+## Installation (Arch Linux)
 
 ```bash
 # Facultatif : Java du système (sinon MCSM télécharge la version nécessaire, voir « Java » plus bas)
@@ -227,7 +227,7 @@ Les logs (chat des joueurs), les fichiers de mods et les descriptions Modrinth s
 
 **Fonctions** : appairage (adresse → empreinte à comparer → code), plusieurs hôtes, liste des serveurs (état, joueurs), console en direct avec envoi de commandes et commandes rapides, démarrer / arrêter / redémarrer / tuer, ressources et diagnostic du lag (choix des cœurs pour les codes Admin), EULA, mémoire et redémarrage automatique, `server.properties` (seules les clés modifiées sont envoyées), mods et plugins (activer, retirer, installer depuis Modrinth), sauvegardes, tâches en cours, et pour Hytale : authentification du serveur, port et mode de lancement, mise à jour (codes Admin). Les boutons non permis par le rôle du code sont grisés, et un code révoqué propose d'oublier l'hôte. L'interface reste hors de la barre d'état et de la barre de navigation : la zone visible est lue auprès d'Android à chaque image (rotation, clavier), avec des marges par défaut (40 pt en haut, 48 pt en bas) si le téléphone affiche l'application bord à bord.
 
-### Construire l'APK sur CachyOS
+### Construire l'APK sur Arch Linux
 
 ```bash
 sudo pacman -S rustup jdk21-openjdk unzip    # si besoin
@@ -315,7 +315,7 @@ crates/
                     jcmd), storage, diagnose
     topology.rs, files.rs, backup.rs, fsutil.rs (écritures atomiques, chemins confinés), sync.rs,
     ansi.rs, modrinth, mrpack…
-  mcsm/             binaire : GUI egui (thème CachyOS, onglets serveur dans ui/servers/),
+  mcsm/             binaire : GUI egui (thème ardoise et sarcelle, onglets serveur dans ui/servers/),
                     icône de notification (ksni), serveur MCP stdio, CLI, pilotage de `claude`
   mcsm-android/     client Android (egui + android-activity) de l'accès distant, construit avec cargo-apk ;
                     même mcsm-core que le PC, donc même protocole et mêmes rôles (Role::allows_op)

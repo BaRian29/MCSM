@@ -3,7 +3,7 @@
 pkgname=mcsm
 pkgver=0.9.9
 pkgrel=1
-pkgdesc="Gestionnaire de serveurs Minecraft (moddés) et Hytale — GUI thème CachyOS, intégration Claude Code"
+pkgdesc="Gestionnaire de serveurs Minecraft (moddés) et Hytale — interface graphique, intégration Claude Code"
 arch=('x86_64' 'x86_64_v3' 'x86_64_v4')
 license=('MIT')
 depends=('gcc-libs' 'glibc' 'libxkbcommon' 'libgl' 'tar' 'xdg-utils')

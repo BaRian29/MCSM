@@ -1,4 +1,4 @@
-//! MCSM — Minecraft Server Manager pour `CachyOS` / Arch Linux.
+//! MCSM — Minecraft & Hytale Server Manager pour Linux.
 
 mod claude;
 mod cli;

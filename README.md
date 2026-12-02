@@ -2,7 +2,7 @@
 
 🇬🇧 **English** · 🇫🇷 [Français](README.fr.md)
 
-A Rust (egui) application to manage the Minecraft and Hytale servers installed on your PC, with a CachyOS-inspired theme: deep slate background and teal/cyan accent.
+A Rust (egui) application to manage the Minecraft and Hytale servers installed on your PC, with a dark theme: deep slate background and teal/cyan accent.
 
 > MCSM is available in English and French: the language is asked on first launch (PC and Android) and can be changed at any time in Settings (🌐 button on Android).
 
@@ -18,7 +18,7 @@ A Rust (egui) application to manage the Minecraft and Hytale servers installed o
 - **Remote access**: from another PC running MCSM, manage the host's servers (console, configuration, mods, backups, creation). The connection is TLS-encrypted and protected by an access code that is never stored in clear.
 - **Android app**: the same remote access from a smartphone (console, start/stop, resources and lag diagnosis, configuration, mods, backups, Hytale authentication and updates). See [Android app](#android-app).
 
-## Installation (CachyOS / Arch)
+## Installation (Arch Linux)
 
 ```bash
 # Optional: system Java (otherwise MCSM downloads the version it needs, see “Java” below)
@@ -233,7 +233,7 @@ Logs (player chat), mod files and Modrinth descriptions are written by others. M
 
 **Features**: pairing (address → fingerprint to compare → code), multiple hosts, server list (state, players), live console with command input and quick commands, start / stop / restart / kill, resources and lag diagnosis (core selection for Admin codes), EULA, memory and automatic restart, `server.properties` (only changed keys are sent), mods and plugins (enable, remove, install from Modrinth), backups, running jobs, and for Hytale: server authentication, port and launch mode, update (Admin codes). Buttons not allowed by the code's role are greyed out, and a revoked code offers to forget the host. The interface stays clear of the status bar and navigation bar: the visible area is read from Android on every frame (rotation, keyboard), with default margins (40 pt top, 48 pt bottom) if the phone displays the app edge to edge.
 
-### Building the APK on CachyOS
+### Building the APK on Arch Linux
 
 ```bash
 sudo pacman -S rustup jdk21-openjdk unzip    # if needed
@@ -321,7 +321,7 @@ crates/
                     jvm (hsperfdata, jcmd), storage, diagnose
     topology.rs, files.rs, backup.rs, fsutil.rs (atomic writes, confined paths), sync.rs,
     ansi.rs, modrinth, mrpack…
-  mcsm/             binary: egui GUI (CachyOS theme, server tabs in ui/servers/),
+  mcsm/             binary: egui GUI (slate and teal theme, server tabs in ui/servers/),
                     tray icon (ksni), stdio MCP server, CLI, `claude` driver
   mcsm-android/     Android client (egui + android-activity) for remote access, built with cargo-apk;
                     same mcsm-core as the PC, hence same protocol and same roles (Role::allows_op)

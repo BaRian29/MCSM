@@ -1,4 +1,4 @@
-//! Thème `CachyOS` de MCSM (ardoise profonde, accent sarcelle), dimensionné pour le tactile.
+//! Thème de MCSM (ardoise profonde, accent sarcelle), dimensionné pour le tactile.
 
 use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, RichText, Stroke, TextStyle};
 use mcsm_core::model::{FlavorKind, RunState};

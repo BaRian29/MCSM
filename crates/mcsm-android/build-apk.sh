@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Construit l'APK de MCSM mobile (CachyOS / Arch, ou toute distribution Linux x86_64).
+# Construit l'APK de MCSM mobile (Arch Linux, ou toute distribution Linux x86_64).
 #
 #   crates/mcsm-android/build-apk.sh             # construit target/release/apk/mcsm.apk
 #   crates/mcsm-android/build-apk.sh --install   # … puis l'installe sur le téléphone branché (adb)

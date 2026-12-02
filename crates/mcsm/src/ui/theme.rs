@@ -1,4 +1,4 @@
-//! Thème inspiré de `CachyOS` : fond ardoise profond, accent sarcelle/cyan.
+//! Thème de MCSM : fond ardoise profond, accent sarcelle/cyan.
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, Visuals,
@@ -12,7 +12,7 @@ pub const SURFACE_HI: Color32 = Color32::from_rgb(0x23, 0x2e, 0x36);
 pub const BORDER: Color32 = Color32::from_rgb(0x29, 0x35, 0x3e);
 pub const TEXT: Color32 = Color32::from_rgb(0xdc, 0xe5, 0xea);
 pub const MUTED: Color32 = Color32::from_rgb(0x84, 0x95, 0xa0);
-/// Sarcelle `CachyOS`.
+/// Sarcelle (accent principal).
 pub const ACCENT: Color32 = Color32::from_rgb(0x00, 0xc4, 0xa3);
 /// Cyan secondaire.
 pub const ACCENT_2: Color32 = Color32::from_rgb(0x12, 0xa8, 0xd8);

@@ -411,7 +411,7 @@ impl App {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("MCSM").strong().size(18.0).color(theme::TEXT));
                         ui.label(
-                            RichText::new("Minecraft & Hytale · CachyOS")
+                            RichText::new("Minecraft & Hytale")
                                 .small()
                                 .color(theme::MUTED),
                         );
