@@ -11,7 +11,7 @@ Application Rust (egui) pour gérer les serveurs Minecraft et Hytale installés 
 - **Sauvegardes zip** : monde, configuration et mods. Si un serveur Minecraft tourne, `save-off` puis `save-all flush` sont envoyés avant la copie. Les fichiers retéléchargeables (bibliothèques, `Assets.zip` et binaires Hytale) sont exclus, et les archives déjà compressées sont copiées telles quelles.
 - **Claude** : un onglet de discussion intégré, plus un serveur MCP pour que `claude` dans ton terminal puisse piloter l'application.
 - **Accès à distance** : depuis un autre PC équipé de MCSM, on gère les serveurs de l'hôte (console, configuration, mods, sauvegardes, création). La connexion est chiffrée en TLS et protégée par un code de connexion qui n'est jamais stocké en clair.
-- **Application Android** : le même accès distant depuis un smartphone (console, démarrer/arrêter, ressources et diagnostic du lag, configuration, mods, sauvegardes). Voir [Application Android](#application-android).
+- **Application Android** : le même accès distant depuis un smartphone (console, démarrer/arrêter, ressources et diagnostic du lag, configuration, mods, sauvegardes, authentification et mise à jour Hytale). Voir [Application Android](#application-android).
 
 ## Installation (CachyOS / Arch)
 
@@ -23,8 +23,8 @@ sudo pacman -S jdk-openjdk                    # Java 25 : obligatoire pour Hytal
 # Paquet local (binaire, entrée de menu, icône, service systemd utilisateur)
 cd packaging && makepkg -si
 
-# ou simplement
-cargo build --release && ./target/release/mcsm
+# ou simplement (-p mcsm : seule l'application PC, sans l'aperçu Android)
+cargo build --release -p mcsm && ./target/release/mcsm
 ```
 
 ## Arrière-plan et zone de notification
@@ -193,7 +193,7 @@ Les logs (chat des joueurs), les fichiers de mods et les descriptions Modrinth s
 
 `crates/mcsm-android` est un client mobile de l'accès distant. Le téléphone ne fait tourner aucun serveur : il se connecte à ton PC hôte exactement comme un autre PC client (même protocole, même TLS épinglé, même jeton Argon2id, même rôle appliqué par l'hôte).
 
-**Fonctions** : appairage (adresse → empreinte à comparer → code), plusieurs hôtes, liste des serveurs (état, joueurs), console en direct avec envoi de commandes et commandes rapides, démarrer / arrêter / redémarrer / tuer, EULA, mémoire et redémarrage automatique, `server.properties` (seules les clés modifiées sont envoyées), mods et plugins (activer, retirer, installer depuis Modrinth), sauvegardes, tâches en cours. Les boutons non permis par le rôle du code sont grisés, et un code révoqué propose d'oublier l'hôte. L'interface reste hors de la barre d'état et de la barre de navigation : la zone visible est lue auprès d'Android à chaque image (rotation, clavier), avec des marges par défaut (40 pt en haut, 48 pt en bas) si le téléphone affiche l'application bord à bord.
+**Fonctions** : appairage (adresse → empreinte à comparer → code), plusieurs hôtes, liste des serveurs (état, joueurs), console en direct avec envoi de commandes et commandes rapides, démarrer / arrêter / redémarrer / tuer, ressources et diagnostic du lag (choix des cœurs pour les codes Admin), EULA, mémoire et redémarrage automatique, `server.properties` (seules les clés modifiées sont envoyées), mods et plugins (activer, retirer, installer depuis Modrinth), sauvegardes, tâches en cours, et pour Hytale : authentification du serveur, port et mode de lancement, mise à jour (codes Admin). Les boutons non permis par le rôle du code sont grisés, et un code révoqué propose d'oublier l'hôte. L'interface reste hors de la barre d'état et de la barre de navigation : la zone visible est lue auprès d'Android à chaque image (rotation, clavier), avec des marges par défaut (40 pt en haut, 48 pt en bas) si le téléphone affiche l'application bord à bord.
 
 ### Construire l'APK sur CachyOS
 
@@ -207,7 +207,7 @@ Au premier lancement, le script télécharge le SDK et le NDK Android r26d dans 
 
 Sans le script, une fois le SDK et le NDK présents : `cd crates/mcsm-android && cargo apk build --release --lib`.
 
-Le workflow `.github/workflows/android.yml` construit aussi l'APK sur GitHub (artefact `mcsm-apk`). Ajoute les secrets `MCSM_KEYSTORE_B64` et `MCSM_KEYSTORE_PASSWORD` pour qu'il signe avec ta clé.
+Le workflow `.github/workflows/android.yml` construit aussi l'APK sur GitHub à chaque envoi qui touche `crates/` (le cœur est partagé avec le PC) : clippy, puis l'APK, à télécharger dans **Actions → Android → artefact `mcsm-apk`**. Ajoute dans les secrets du dépôt `MCSM_KEYSTORE_B64` (`base64 -w0 ~/.config/mcsm/android/release.jks`) et `MCSM_KEYSTORE_PASSWORD` (contenu de `release.pass`) pour qu'il signe avec ta clé ; sinon il utilise une clé jetable, et cet APK ne s'installera pas par-dessus celui construit sur ton PC.
 
 ### Utiliser l'application
 
@@ -253,27 +253,28 @@ La variable `MCSM_HOME=/chemin` place tout sous un même dossier, ce qui est pra
 ```
 crates/
   mcsm-core/        bibliothèque
-    manager/        gestionnaire découpé par domaine : runtime (console, auth Hytale), process
+    manager.rs      gestionnaire, découpé par domaine dans manager/ : runtime (console, auth Hytale), process
                     (démarrage/arrêt), sampler (ressources), catalog (création/import), config,
                     content (mods), storage (fichiers, sauvegardes), hytale_ops, jobs
-    install/        installeurs mojang, paper (Fill v3), fabric, forge/neoforge
+    install.rs      installeurs (install/) : mojang, paper (Fill v3), fabric, forge/neoforge
     hytale.rs       hytale-downloader, config.json, authentification
-    remote/         accès distant : mod (codes, rôles, identité TLS), host (écoute), client
+    remote.rs       accès distant : codes, rôles, identité TLS ; remote/ : host (écoute), client, redact
     control.rs      protocole JSON (socket Unix) — une requête = un outil MCP
-    metrics/        ressources : threads (rôles, noms abrégés, mondes Hytale), procfs, jvm (hsperfdata,
+    metrics.rs      ressources (metrics/) : threads (rôles, noms abrégés, mondes Hytale), procfs, jvm (hsperfdata,
                     jcmd), storage, diagnose
     topology.rs, files.rs, backup.rs, fsutil.rs (écritures atomiques, chemins confinés), sync.rs,
     ansi.rs, modrinth, mrpack…
   mcsm/             binaire : GUI egui (thème CachyOS, onglets serveur dans ui/servers/),
                     icône de notification (ksni), serveur MCP stdio, CLI, pilotage de `claude`
-  mcsm-android/     client Android (egui + android-activity) de l'accès distant, construit avec cargo-apk
+  mcsm-android/     client Android (egui + android-activity) de l'accès distant, construit avec cargo-apk ;
+                    même mcsm-core que le PC, donc même protocole et mêmes rôles (Role::allows_op)
 ```
 
 - Le code respecte le profil Clippy du workspace (`pedantic` + `nursery` en deny, `unwrap`/`expect`/`indexing_slicing`/`arithmetic_side_effects`/`as_conversions` interdits, pas de `mod.rs` : modules en `module.rs` + `module/`). Les erreurs passent par `thiserror` dans le cœur et par `anyhow` dans `main`.
 - Les classements de requêtes qui servent à la sécurité (accès distant, masquage, verrous du MCP) sont des `match` exhaustifs, sans `_` : une nouvelle requête ne compile pas tant qu'elle n'y est pas classée.
 - Chaîne d'approvisionnement : `.cargo/config.toml` fait ignorer au résolveur les versions de crates publiées depuis moins de 3 jours (Cargo ≥ 1.100).
 - La CLI utilise l'API *builder* de clap : les dérivations clap génèrent un `allow(clippy::restriction)` incompatible avec `forbid(undocumented_unsafe_blocks)`.
-- Robustesse : les fichiers de configuration sont écrits de façon atomique (`config.toml` en 0600), l'accès distant limite la taille des lignes (4 Kio avant authentification, 160 Mio après) et le nombre de connexions simultanées (64), et l'interface interroge un hôte distant dans un thread : un réseau lent ou un hôte éteint ne fige pas la fenêtre.
+- Robustesse : les fichiers de configuration sont écrits de façon atomique (`config.toml` en 0600), l'accès distant limite la taille des lignes (4 Kio avant authentification, puis 1 Mio pour Lecture et Opérateur, 160 Mio pour Admin) et le nombre de connexions simultanées (64), et l'interface interroge un hôte distant dans un thread : un réseau lent ou un hôte éteint ne fige pas la fenêtre.
 - Les états invalides sont non représentables : `Flavor` ne porte que les versions utiles à chaque chargeur, `Memory` garantit `min ≤ max`, `Remote<T>` modélise les chargements asynchrones de l'interface, et chaque `Request` du protocole correspond exactement à un outil MCP.
 
 ## Limites connues
