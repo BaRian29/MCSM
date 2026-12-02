@@ -1,5 +1,6 @@
 //! Côté hôte : écoute TLS, authentification et sessions.
 
+use crate::{tr, trf};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -94,13 +95,19 @@ fn refused_remotely(
     role: Role,
 ) -> Option<&'static str> {
     match req {
-        Request::ImportExisting { .. } => Some("opération réservée à l'hôte"),
+        Request::ImportExisting { .. } => Some(tr!(
+            "opération réservée à l'hôte",
+            "operation reserved to the host"
+        )),
         // Une seule ligne : un retour à la ligne glisserait une commande derrière une autre
         // (`say x` puis `auth login device`). Refusé aussi par le gestionnaire.
         Request::SendCommand { command, .. }
             if command.chars().any(crate::manager::is_forbidden_in_command) =>
         {
-            Some("une commande console tient sur une seule ligne, sans caractère de contrôle")
+            Some(tr!(
+                "une commande console tient sur une seule ligne, sans caractère de contrôle",
+                "a console command fits on a single line, without control characters"
+            ))
         }
         // La console Hytale gère aussi le compte lié au serveur (`auth login`, `auth logout`…) :
         // un Opérateur pourrait sinon le rattacher à son propre compte.
@@ -112,17 +119,22 @@ fn refused_remotely(
                     .to_ascii_lowercase()
                     .starts_with("auth") =>
         {
-            Some("les commandes « auth » (compte Hytale du serveur) sont réservées aux codes Admin")
+            Some(tr!(
+                "les commandes « auth » (compte Hytale du serveur) sont réservées aux codes Admin",
+                "“auth” commands (the server's Hytale account) are reserved to Admin codes"
+            ))
         }
-        r if r.is_file_op() && !settings.allow_files => Some(
+        r if r.is_file_op() && !settings.allow_files => Some(tr!(
             "l'hôte n'autorise pas l'accès aux fichiers à distance (Paramètres → Ce PC comme hôte)",
-        ),
+            "the host does not allow remote file access (Settings → This PC as host)"
+        )),
         // Un chemin Java arbitraire permettrait d'exécuter n'importe quel programme sur l'hôte.
         Request::UpdateSettings {
             java_path: Some(p), ..
-        } if !p.as_os_str().is_empty() && !m.javas().iter().any(|j| &j.path == p) => {
-            Some("à distance, java_path doit être une JVM détectée sur l'hôte (voir list_java)")
-        }
+        } if !p.as_os_str().is_empty() && !m.javas().iter().any(|j| &j.path == p) => Some(tr!(
+            "à distance, java_path doit être une JVM détectée sur l'hôte (voir list_java)",
+            "remotely, java_path must be a JVM detected on the host (see list_java)"
+        )),
         // Liste exhaustive : toute nouvelle requête doit être examinée pour l'accès distant.
         Request::ListServers
         | Request::ServerInfo { .. }
@@ -343,7 +355,7 @@ fn authenticate(
         // Au mieux : le refus vaut avec ou sans message (le client a pu déjà partir).
         let _ = send_line(
             stream,
-            &json!({"ok": false, "error": "trop de tentatives depuis cette adresse — réessaie dans 15 minutes"}),
+            &json!({"ok": false, "error": tr!("trop de tentatives depuis cette adresse — réessaie dans 15 minutes", "too many attempts from this address — try again in 15 minutes")}),
         );
         return None;
     }
@@ -357,7 +369,7 @@ fn authenticate(
         // Au mieux : le refus vaut avec ou sans message.
         let _ = send_line(
             stream,
-            &json!({"ok": false, "error": "code de connexion invalide ou révoqué"}),
+            &json!({"ok": false, "error": tr!("code de connexion invalide ou révoqué", "invalid or revoked access code")}),
         );
     }
     grant
@@ -431,7 +443,7 @@ fn session(
             // Au mieux : la session est fermée dans tous les cas.
             let _ = send_line(
                 &mut stream,
-                &json!({"ok": false, "error": "accès révoqué par l'hôte"}),
+                &json!({"ok": false, "error": tr!("accès révoqué par l'hôte", "access revoked by the host")}),
             );
             return;
         };
@@ -440,12 +452,12 @@ fn session(
             Ok(Request::WhoAmI) => json!({"ok": true, "data": grant}),
             Ok(req) if !grant.role.allows(&req) => json!({
                 "ok": false,
-                "error": format!(
-                    "ton code « {} » ({}) ne permet pas « {} » — demande un code {} à l'hôte",
+                "error": trf!(
+                    "ton code « {} » ({}) ne permet pas « {} » — demande un code {} à l'hôte", "your code “{}” ({}) does not allow “{}” — ask the host for an {} code",
                     grant.label,
                     grant.role.label(),
                     op_name(&req).unwrap_or_default(),
-                    if Role::Operator.allows(&req) { "Opérateur" } else { "Admin" }
+                    if Role::Operator.allows(&req) { Role::Operator } else { Role::Admin }.label()
                 )
             }),
             Ok(req) => refused_remotely(&m, &current, &req, grant.role).map_or_else(
@@ -495,7 +507,13 @@ impl Drop for Listener {
 pub fn serve(manager: &Arc<Manager>) -> Result<Listener> {
     let settings = manager.global().remote;
     if !settings.has_code() {
-        return Err(Error::Invalid("génère d'abord un code de connexion".into()));
+        return Err(Error::Invalid(
+            tr!(
+                "génère d'abord un code de connexion",
+                "generate an access code first"
+            )
+            .into(),
+        ));
     }
     let identity = Identity::load_or_create(manager.paths())?;
     let config = identity.server_config()?;
@@ -508,7 +526,13 @@ pub fn serve(manager: &Arc<Manager>) -> Result<Listener> {
             TcpListener::bind(&settings.bind)
         })
         .find_map(std::result::Result::ok)
-        .ok_or_else(|| Error::Remote(format!("{} : port déjà utilisé", settings.bind)))?;
+        .ok_or_else(|| {
+            Error::Remote(trf!(
+                "{} : port déjà utilisé",
+                "{}: port already in use",
+                settings.bind
+            ))
+        })?;
     let addr = listener
         .local_addr()
         .map_err(|e| Error::Remote(e.to_string()))?;

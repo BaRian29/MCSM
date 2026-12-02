@@ -1,5 +1,6 @@
 //! Côté client : hôtes mémorisés, appairage et connexion épinglée.
 
+use crate::{tr, trf};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
@@ -102,8 +103,9 @@ impl ServerCertVerifier for Pinned {
         let fp = fingerprint(end_entity);
         *lock(&self.seen) = Some(fp.clone());
         match &self.expected {
-            Some(expected) if expected != &fp => Err(rustls::Error::General(format!(
-                "empreinte de l'hôte inattendue ({fp}) — possible usurpation, ou l'hôte a été réinstallé"
+            Some(expected) if expected != &fp => Err(rustls::Error::General(trf!(
+                "empreinte de l'hôte inattendue ({fp}) — possible usurpation, ou l'hôte a été réinstallé",
+                "unexpected host fingerprint ({fp}) — possible impersonation, or the host was reinstalled"
             ))),
             Some(_) | None => Ok(ServerCertVerified::assertion()),
         }
@@ -166,11 +168,20 @@ impl Client {
         let address = with_default_port(address);
         let sock = address
             .to_socket_addrs()
-            .map_err(|e| Error::Remote(format!("{address} : {e}")))?
+            .map_err(|e| Error::Remote(trf!("{address} : {e}", "{address}: {e}")))?
             .next()
-            .ok_or_else(|| Error::Remote(format!("{address} : adresse introuvable")))?;
-        let tcp = TcpStream::connect_timeout(&sock, Duration::from_secs(8))
-            .map_err(|e| Error::Remote(format!("connexion à {address} impossible : {e}")))?;
+            .ok_or_else(|| {
+                Error::Remote(trf!(
+                    "{address} : adresse introuvable",
+                    "{address}: address not found"
+                ))
+            })?;
+        let tcp = TcpStream::connect_timeout(&sock, Duration::from_secs(8)).map_err(|e| {
+            Error::Remote(trf!(
+                "connexion à {address} impossible : {e}",
+                "cannot connect to {address}: {e}"
+            ))
+        })?;
         tcp.set_read_timeout(timeout)
             .map_err(|e| Error::Remote(e.to_string()))?;
         let provider = provider();
@@ -191,8 +202,12 @@ impl Client {
         let mut client = Self {
             stream: BufReader::new(StreamOwned::new(conn, tcp)),
         };
-        let hello: Hello = serde_json::from_str(&client.read()?)
-            .map_err(|e| Error::Remote(format!("ce n'est pas un hôte MCSM : {e}")))?;
+        let hello: Hello = serde_json::from_str(&client.read()?).map_err(|e| {
+            Error::Remote(trf!(
+                "ce n'est pas un hôte MCSM : {e}",
+                "this is not an MCSM host: {e}"
+            ))
+        })?;
         let fp = lock(&verifier.seen).clone().unwrap_or_default();
         Ok((client, hello, fp))
     }
@@ -208,21 +223,32 @@ impl Client {
             .read_line(&mut line)
         {
             Ok(n) if n > 0 && line.ends_with('\n') => Ok(line),
-            Ok(n) if n > 0 => Err(Error::Remote("réponse de l'hôte trop longue".into())),
-            Ok(_) => Err(Error::Remote("connexion fermée par l'hôte".into())),
-            Err(e) => Err(Error::Remote(format!("connexion interrompue : {e}"))),
+            Ok(n) if n > 0 => Err(Error::Remote(
+                tr!("réponse de l'hôte trop longue", "host response too long").into(),
+            )),
+            Ok(_) => Err(Error::Remote(
+                tr!(
+                    "connexion fermée par l'hôte",
+                    "connection closed by the host"
+                )
+                .into(),
+            )),
+            Err(e) => Err(Error::Remote(trf!(
+                "connexion interrompue : {e}",
+                "connection interrupted: {e}"
+            ))),
         }
     }
 
     fn write(&mut self, value: &impl Serialize) -> Result<()> {
         let text = serde_json::to_string(value).map_err(|source| Error::Json {
-            context: "envoi distant".into(),
+            context: tr!("envoi distant", "remote send").into(),
             source,
         })?;
         let w = self.stream.get_mut();
         writeln!(w, "{text}")
             .and_then(|()| w.flush())
-            .map_err(|e| Error::Remote(format!("envoi impossible : {e}")))
+            .map_err(|e| Error::Remote(trf!("envoi impossible : {e}", "cannot send: {e}")))
     }
 
     /// Authentifie la connexion ; renvoie le rôle accordé et le nom de l'hôte, que les hôtes
@@ -237,8 +263,12 @@ impl Client {
             .and_then(|v| v.get("host")?.as_str().map(clean_host_name))
             .filter(|h| !h.is_empty());
         let data = control::parse_wire(&raw).map_err(|e| Error::AuthRejected(e.to_string()))?;
-        let grant = serde_json::from_value(data)
-            .map_err(|e| Error::Remote(format!("réponse d'authentification : {e}")))?;
+        let grant = serde_json::from_value(data).map_err(|e| {
+            Error::Remote(trf!(
+                "réponse d'authentification : {e}",
+                "authentication response: {e}"
+            ))
+        })?;
         Ok((grant, host))
     }
 
@@ -355,13 +385,18 @@ impl Link {
                 continue;
             };
             match client.call(req) {
-                Err(Error::Remote(msg)) if attempt == 0 && !msg.contains("révoqué") => {
+                // L'hôte écrit dans sa propre langue : « accès révoqué » ou « access revoked ».
+                Err(Error::Remote(msg))
+                    if attempt == 0 && !msg.contains("révoqué") && !msg.contains("revoked") =>
+                {
                     *slot = None;
                 }
                 other => return other,
             }
         }
-        Err(Error::Remote("hôte injoignable".into()))
+        Err(Error::Remote(
+            tr!("hôte injoignable", "host unreachable").into(),
+        ))
     }
 
     /// Droits accordés par l'hôte à ce client.
@@ -370,7 +405,7 @@ impl Link {
     /// Hôte injoignable ou accès refusé.
     pub fn grant(&self) -> Result<Grant> {
         serde_json::from_value(self.call(&Request::WhoAmI)?)
-            .map_err(|e| Error::Remote(format!("rôle illisible : {e}")))
+            .map_err(|e| Error::Remote(trf!("rôle illisible : {e}", "unreadable role: {e}")))
     }
 
     /// Requête longue sur une connexion dédiée (création, installation…).

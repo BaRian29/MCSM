@@ -5,6 +5,7 @@ pub mod forge;
 pub mod mojang;
 pub mod paper;
 
+use crate::{tr, trf};
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
@@ -57,7 +58,10 @@ pub fn check_version(v: &str) -> Result<()> {
     if ok {
         Ok(())
     } else {
-        Err(Error::Invalid(format!("version invalide : {v:?}")))
+        Err(Error::Invalid(trf!(
+            "version invalide : {v:?}",
+            "invalid version: {v:?}"
+        )))
     }
 }
 
@@ -204,8 +208,15 @@ pub fn loader_versions(kind: FlavorKind, mc: &str) -> Result<Vec<String>> {
 fn download_progress(step: &dyn Fn(&str)) -> impl Fn(u64, Option<u64>) + '_ {
     move |got, total| {
         let text = total.map_or_else(
-            || format!("Téléchargement… {}", human_bytes(got)),
-            |t| format!("Téléchargement… {} / {}", human_bytes(got), human_bytes(t)),
+            || trf!("Téléchargement… {}", "Downloading… {}", human_bytes(got)),
+            |t| {
+                trf!(
+                    "Téléchargement… {} / {}",
+                    "Downloading… {} / {}",
+                    human_bytes(got),
+                    human_bytes(t)
+                )
+            },
         );
         step(&text);
     }
@@ -224,11 +235,17 @@ pub fn create(
 ) -> Result<(PathBuf, ServerConfig)> {
     let name = spec.name.trim();
     if name.is_empty() {
-        return Err(Error::Invalid("le nom du serveur est vide".into()));
+        return Err(Error::Invalid(
+            tr!("le nom du serveur est vide", "the server name is empty").into(),
+        ));
     }
     if name.chars().count() > 64 || name.chars().any(char::is_control) {
         return Err(Error::Invalid(
-            "nom de serveur invalide (64 caractères au plus, sans caractère de contrôle)".into(),
+            tr!(
+                "nom de serveur invalide (64 caractères au plus, sans caractère de contrôle)",
+                "invalid server name (64 characters max, no control characters)"
+            )
+            .into(),
         ));
     }
     if let Some(loader) = spec.flavor.loader() {
@@ -256,7 +273,10 @@ pub fn create(
             |max| Memory::new(max.min(2048), max),
         )
         .map_err(Error::Invalid)?;
-    step("Lecture du manifeste Mojang");
+    step(tr!(
+        "Lecture du manifeste Mojang",
+        "Reading the Mojang manifest"
+    ));
     let mc = mojang::version(&spec.mc_version)?;
     let dir = unique_dir(servers_dir, &slugify(name));
     std::fs::create_dir_all(&dir).at(&dir)?;
@@ -296,7 +316,7 @@ pub fn create(
         cpu: crate::model::CpuAllocation::All,
     };
     registry::save_config(&dir, &config)?;
-    step("Serveur prêt");
+    step(tr!("Serveur prêt", "Server ready"));
     Ok((dir, config))
 }
 
@@ -310,7 +330,10 @@ fn populate(
     let progress = download_progress(step);
     match &spec.flavor {
         FlavorRequest::Vanilla => {
-            step("Téléchargement du serveur vanilla");
+            step(tr!(
+                "Téléchargement du serveur vanilla",
+                "Downloading the vanilla server"
+            ));
             mojang::download_server(mc, &dir.join("server.jar"), &progress)?;
             Ok((
                 Flavor::Vanilla,
@@ -320,7 +343,7 @@ fn populate(
             ))
         }
         FlavorRequest::Paper => {
-            step("Téléchargement de Paper");
+            step(tr!("Téléchargement de Paper", "Downloading Paper"));
             let build = paper::download_latest(&mc.id, &dir.join("paper.jar"), &progress)?;
             Ok((
                 Flavor::Paper { build },
@@ -330,7 +353,10 @@ fn populate(
             ))
         }
         FlavorRequest::Fabric { loader } => {
-            step("Téléchargement du lanceur Fabric");
+            step(tr!(
+                "Téléchargement du lanceur Fabric",
+                "Downloading the Fabric launcher"
+            ));
             let jar = "fabric-server-launch.jar";
             let loader =
                 fabric::download_launcher(&mc.id, loader.as_deref(), &dir.join(jar), &progress)?;
@@ -359,7 +385,11 @@ fn populate(
             Ok((flavor, launch))
         }
         FlavorRequest::Hytale { .. } => Err(Error::Invalid(
-            "Hytale s'installe via hytale::create".into(),
+            tr!(
+                "Hytale s'installe via hytale::create",
+                "Hytale is installed via hytale::create"
+            )
+            .into(),
         )),
     }
 }

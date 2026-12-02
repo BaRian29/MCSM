@@ -1,5 +1,6 @@
 //! Diagnostic « d'où vient le lag ? », avec les seuils et conseils de chaque jeu.
 
+use crate::{tr, trf};
 use serde::{Deserialize, Serialize};
 
 use super::{Activity, Live, to_f64};
@@ -49,35 +50,81 @@ struct Advice {
     jit: &'static str,
 }
 
-const fn advice(game: Game) -> Advice {
+fn advice(game: Game) -> Advice {
     match game {
         Game::Minecraft => Advice {
             tps: 20,
-            tick_fix: "Lag côté serveur (entités, fermes, redstone, chunks chargés). Ajouter des cœurs n'aide pas : \
+            tick_fix: tr!(
+                "Lag côté serveur (entités, fermes, redstone, chunks chargés). Ajouter des cœurs n'aide pas : \
                        réduire simulation-distance / entités, mods d'optimisation (Lithium, FerriteCore), profiler \
                        avec spark, et placer le serveur sur les cœurs les plus rapides.",
-            gc_fix: "Pression mémoire : provoque des micro-freezes. Augmente la mémoire max ou réduis la charge \
+                "Server-side lag (entities, farms, redstone, loaded chunks). Adding cores does not help: \
+                       reduce simulation-distance / entities, optimization mods (Lithium, FerriteCore), profile \
+                       with spark, and put the server on the fastest cores."
+            ),
+            gc_fix: tr!(
+                "Pression mémoire : provoque des micro-freezes. Augmente la mémoire max ou réduis la charge \
                      (view-distance, mods).",
-            chunks: "Un joueur explore ou une prégénération tourne. Prégénérer le monde (Chunky) évite ce coût en jeu.",
-            network: "Beaucoup de paquets : nombreux joueurs, view-distance élevée ou bot/attaque.",
-            disk: "Sauvegarde des régions en cours ; sur un disque lent, cela peut créer des pics de lag.",
-            jit: "Normal pendant les premières minutes : la JVM optimise le code.",
+                "Memory pressure: causes micro-freezes. Raise the max memory or reduce the load \
+                     (view-distance, mods)."
+            ),
+            chunks: tr!(
+                "Un joueur explore ou une prégénération tourne. Prégénérer le monde (Chunky) évite ce coût en jeu.",
+                "A player is exploring or a pregeneration is running. Pregenerating the world (Chunky) avoids this cost in game."
+            ),
+            network: tr!(
+                "Beaucoup de paquets : nombreux joueurs, view-distance élevée ou bot/attaque.",
+                "Lots of packets: many players, high view-distance or a bot/attack."
+            ),
+            disk: tr!(
+                "Sauvegarde des régions en cours ; sur un disque lent, cela peut créer des pics de lag.",
+                "Regions are being saved; on a slow disk this can cause lag spikes."
+            ),
+            jit: tr!(
+                "Normal pendant les premières minutes : la JVM optimise le code.",
+                "Normal during the first minutes: the JVM is optimizing the code."
+            ),
         },
         Game::Hytale => Advice {
             tps: 30,
-            tick_fix: "Trop de PNJ/entités, de joueurs ou de zone chargée dans ce monde. Chaque monde a sa propre \
+            tick_fix: tr!(
+                "Trop de PNJ/entités, de joueurs ou de zone chargée dans ce monde. Chaque monde a sa propre \
                        boucle de tick sur un seul cœur : ajouter des cœurs n'aide pas ce monde-là, mais répartir \
                        les joueurs sur plusieurs mondes oui. Réduis MaxViewRadius (config.json) et place le \
                        serveur sur les cœurs les plus rapides.",
-            gc_fix: "Pression mémoire : provoque des micro-freezes. Augmente la mémoire max (au moins 4 Go, \
+                "Too many NPCs/entities, players or loaded area in this world. Each world has its own \
+                       tick loop on a single core: adding cores does not help that world, but spreading \
+                       players across several worlds does. Lower MaxViewRadius (config.json) and put the \
+                       server on the fastest cores."
+            ),
+            gc_fix: tr!(
+                "Pression mémoire : provoque des micro-freezes. Augmente la mémoire max (au moins 4 Go, \
                      davantage avec plusieurs mondes ou un MaxViewRadius élevé).",
-            chunks: "Un joueur explore : génération, éclairage et carte du monde sont coûteux. Un MaxViewRadius \
+                "Memory pressure: causes micro-freezes. Raise the max memory (at least 4 GB, \
+                     more with several worlds or a high MaxViewRadius)."
+            ),
+            chunks: tr!(
+                "Un joueur explore : génération, éclairage et carte du monde sont coûteux. Un MaxViewRadius \
                      plus faible (config.json) réduit ce coût.",
-            network: "Beaucoup de paquets : nombreux joueurs, MaxViewRadius élevé ou bot/attaque.",
-            disk: "Sauvegarde des mondes (universe/) ou sauvegarde automatique en cours ; sur un disque lent, \
+                "A player is exploring: generation, lighting and the world map are expensive. A lower \
+                     MaxViewRadius (config.json) reduces this cost."
+            ),
+            network: tr!(
+                "Beaucoup de paquets : nombreux joueurs, MaxViewRadius élevé ou bot/attaque.",
+                "Lots of packets: many players, high MaxViewRadius or a bot/attack."
+            ),
+            disk: tr!(
+                "Sauvegarde des mondes (universe/) ou sauvegarde automatique en cours ; sur un disque lent, \
                    cela peut créer des pics de lag.",
-            jit: "Normal pendant les premières minutes. Le cache AOT (HytaleServer.aot), utilisé automatiquement \
+                "Worlds (universe/) or an automatic backup are being saved; on a slow disk \
+                   this can cause lag spikes."
+            ),
+            jit: tr!(
+                "Normal pendant les premières minutes. Le cache AOT (HytaleServer.aot), utilisé automatiquement \
                   s'il est présent, raccourcit cette phase.",
+                "Normal during the first minutes. The AOT cache (HytaleServer.aot), used automatically \
+                  when present, shortens this phase."
+            ),
         },
     }
 }
@@ -92,28 +139,42 @@ fn cpu_findings(live: &Live, game: Game, out: &mut Vec<Finding>) {
         .filter(|_| game == Game::Hytale)
         .map(|w| w.world.as_str());
     let subject = busiest.map_or_else(
-        || "Thread principal".to_owned(),
-        |w| format!("Monde « {w} »"),
+        || tr!("Thread principal", "Main thread").to_owned(),
+        |w| trf!("Monde « {w} »", "World “{w}”"),
     );
     if tick >= 90.0 {
         out.push(finding(
             Severity::Critical,
-            format!("{subject} saturé ({tick:.0} % d'un cœur)"),
-            format!("Le tick ne tient plus {} TPS. {}", tips.tps, tips.tick_fix),
+            trf!(
+                "{subject} saturé ({tick:.0} % d'un cœur)",
+                "{subject} saturated ({tick:.0} % of one core)"
+            ),
+            trf!(
+                "Le tick ne tient plus {} TPS. {}",
+                "The tick can no longer hold {} TPS. {}",
+                tips.tps,
+                tips.tick_fix
+            ),
         ));
     } else if tick >= 70.0 {
         out.push(finding(
             Severity::Warn,
-            format!("{subject} chargé ({tick:.0} % d'un cœur)"),
-            "Proche de la limite : surveille les pics (fermes, joueurs qui explorent).",
+            trf!(
+                "{subject} chargé ({tick:.0} % d'un cœur)",
+                "{subject} busy ({tick:.0} % of one core)"
+            ),
+            tr!(
+                "Proche de la limite : surveille les pics (fermes, joueurs qui explorent).",
+                "Close to the limit: watch for spikes (farms, exploring players)."
+            ),
         ));
     }
     if live.current.cpu_pct >= 90.0 {
         out.push(finding(
             Severity::Critical,
-            format!("Tous les cœurs alloués sont saturés ({:.0} %)", live.current.cpu_pct),
-            format!(
-                "{:.1} cœur(s) utilisés sur {} alloué(s) : les workers (chunks, GC) attendent. Alloue plus de cœurs.",
+            trf!("Tous les cœurs alloués sont saturés ({:.0} %)", "All allocated cores are saturated ({:.0} %)", live.current.cpu_pct),
+            trf!(
+                "{:.1} cœur(s) utilisés sur {} alloué(s) : les workers (chunks, GC) attendent. Alloue plus de cœurs.", "{:.1} core(s) used out of {} allocated: workers (chunks, GC) are waiting. Allocate more cores.",
                 live.cores_used,
                 live.allowed_cpus.len()
             ),
@@ -129,9 +190,10 @@ fn cpu_findings(live: &Live, game: Game, out: &mut Vec<Finding>) {
         if others >= 30.0 {
             out.push(finding(
                 Severity::Warn,
-                format!("Cœur {} partagé avec d'autres programmes ({others:.0} %)", core.cpu),
-                "Le thread de tick tourne sur un cœur aussi utilisé ailleurs (jeu, navigateur, autre serveur). \
-                 Épingle le serveur sur des cœurs dédiés (Configuration → Cœurs CPU).",
+                trf!("Cœur {} partagé avec d'autres programmes ({others:.0} %)", "Core {} shared with other programs ({others:.0} %)", core.cpu),
+                tr!("Le thread de tick tourne sur un cœur aussi utilisé ailleurs (jeu, navigateur, autre serveur). \
+                 Épingle le serveur sur des cœurs dédiés (Ressources → Cœurs alloués).", "The tick thread runs on a core also used elsewhere (game, browser, another server). \
+                 Pin the server to dedicated cores (Resources → Allocated cores)."),
             ));
         }
     }
@@ -146,14 +208,17 @@ fn memory_findings(live: &Live, game: Game, max_mb: u32, out: &mut Vec<Finding>)
     if gc >= 10.0 || activity_load(live, Activity::Gc) >= 80.0 {
         out.push(finding(
             Severity::Critical,
-            format!("Ramasse-miettes très actif ({gc:.0} % du temps)"),
+            trf!(
+                "Ramasse-miettes très actif ({gc:.0} % du temps)",
+                "Garbage collector very busy ({gc:.0} % of the time)"
+            ),
             advice(game).gc_fix,
         ));
     } else if let Some(r) = heap_ratio.filter(|r| *r >= 90.0) {
         out.push(finding(
             Severity::Warn,
-            format!("Heap presque plein ({r:.0} %)"),
-            "Normal par moments avec G1, inquiétant si ça dure : le GC va devoir travailler davantage.",
+            trf!("Heap presque plein ({r:.0} %)", "Heap almost full ({r:.0} %)"),
+            tr!("Normal par moments avec G1, inquiétant si ça dure : le GC va devoir travailler davantage.", "Normal at times with G1, worrying if it lasts: the GC will have to work harder."),
         ));
     }
 }
@@ -164,7 +229,10 @@ fn other_findings(live: &Live, game: Game, warming: bool, out: &mut Vec<Finding>
     if chunks >= 150.0 {
         out.push(finding(
             Severity::Info,
-            format!("Génération/chargement de chunks intense ({chunks:.0} % d'un cœur)"),
+            trf!(
+                "Génération/chargement de chunks intense ({chunks:.0} % d'un cœur)",
+                "Heavy chunk generation/loading ({chunks:.0} % of one core)"
+            ),
             tips.chunks,
         ));
     }
@@ -172,24 +240,29 @@ fn other_findings(live: &Live, game: Game, warming: bool, out: &mut Vec<Finding>
     if parallel >= 150.0 {
         out.push(finding(
             Severity::Info,
-            format!("Pool parallèle chargé ({parallel:.0} % d'un cœur)"),
-            "Tâches parallèles du serveur (ForkJoinPool). Les threads virtuels Java s'exécutent sur ces \
-             workers : leur charge est comptée ici, sans détail possible par tâche.",
+            trf!("Pool parallèle chargé ({parallel:.0} % d'un cœur)", "Busy parallel pool ({parallel:.0} % of one core)"),
+            tr!("Tâches parallèles du serveur (ForkJoinPool). Les threads virtuels Java s'exécutent sur ces \
+             workers : leur charge est comptée ici, sans détail possible par tâche.", "The server's parallel tasks (ForkJoinPool). Java virtual threads run on these \
+             workers: their load is counted here, with no per-task detail possible."),
         ));
     }
     let net = activity_load(live, Activity::Network);
     if net >= 50.0 {
         out.push(finding(
             Severity::Warn,
-            format!("Réseau chargé ({net:.0} % d'un cœur)"),
+            trf!(
+                "Réseau chargé ({net:.0} % d'un cœur)",
+                "Busy network ({net:.0} % of one core)"
+            ),
             tips.network,
         ));
     }
     if live.current.disk_write_kbps >= 50.0 * 1024.0 {
         out.push(finding(
             Severity::Info,
-            format!(
+            trf!(
                 "Écritures disque importantes ({:.0} Mo/s)",
+                "Heavy disk writes ({:.0} MB/s)",
                 live.current.disk_write_kbps / 1024.0
             ),
             tips.disk,
@@ -198,7 +271,7 @@ fn other_findings(live: &Live, game: Game, warming: bool, out: &mut Vec<Finding>
     if warming && activity_load(live, Activity::Jit) >= 50.0 {
         out.push(finding(
             Severity::Info,
-            "Compilation JIT (démarrage)",
+            tr!("Compilation JIT (démarrage)", "JIT compilation (startup)"),
             tips.jit,
         ));
     }
@@ -214,15 +287,16 @@ pub fn diagnose(live: &Live, game: Game, max_mb: u32, uptime_secs: Option<u64>) 
     other_findings(live, game, uptime_secs.is_some_and(|u| u < 120), &mut out);
     if out.is_empty() {
         let tick = if game == Game::Hytale && live.worlds.len() > 1 {
-            "Tick du monde le plus chargé"
+            tr!("Tick du monde le plus chargé", "Busiest world tick")
         } else {
             "Tick"
         };
         out.push(finding(
             Severity::Ok,
-            "Rien d'anormal",
-            format!(
+            tr!("Rien d'anormal", "Nothing abnormal"),
+            trf!(
                 "{tick} {:.0} % d'un cœur, {:.0} % des cœurs alloués, GC {:.1} %.",
+                "{tick} {:.0} % of one core, {:.0} % of allocated cores, GC {:.1} %.",
                 live.current.tick_pct,
                 live.current.cpu_pct,
                 live.current.gc_pct.unwrap_or(0.0)

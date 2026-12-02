@@ -1,5 +1,6 @@
 //! Onglet Mods / Plugins.
 
+use mcsm_core::{tr, trf};
 use std::time::Instant;
 
 use eframe::egui::{self, RichText};
@@ -16,7 +17,7 @@ pub(super) fn content(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
     let supported = app.server_view.detail.as_ref().and_then(|(_, d)| d.content);
     let Some(kind) = supported else {
         ui.label(
-            RichText::new("Ce serveur est vanilla : choisis Fabric, Forge, NeoForge (mods), Paper (plugins) ou Hytale pour ajouter du contenu.")
+            RichText::new(tr!("Ce serveur est vanilla : choisis Fabric, Forge, NeoForge (mods), Paper (plugins) ou Hytale pour ajouter du contenu.", "This server is vanilla: choose Fabric, Forge, NeoForge (mods), Paper (plugins) or Hytale to add content."))
                 .color(theme::MUTED),
         );
         return;
@@ -52,11 +53,15 @@ fn installed(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
         .unwrap_or_default();
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(format!("{} {label} installés", items.len()))
-                .strong()
-                .color(theme::ACCENT),
+            RichText::new(trf!(
+                "{} {label} installés",
+                "{} {label} installed",
+                items.len()
+            ))
+            .strong()
+            .color(theme::ACCENT),
         );
-        if !app.target.is_remote() && ui.small_button("Ouvrir").clicked() {
+        if !app.target.is_remote() && ui.small_button(tr!("Ouvrir", "Open")).clicked() {
             open_folder(&s.dir.join(label));
         }
         hytale::add_files_button(app, ui, s);
@@ -72,12 +77,19 @@ fn installed(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
                         let mut on = item.enabled;
                         if ui
                             .checkbox(&mut on, "")
-                            .on_hover_text("Activer / désactiver")
+                            .on_hover_text(tr!("Activer / désactiver", "Enable / disable"))
                             .changed()
                         {
                             let r = app.target.set_content_enabled(&s.id.0, &item.file, on);
                             app.server_view.content = None;
-                            app.report(if on { "Activé" } else { "Désactivé" }, r);
+                            app.report(
+                                if on {
+                                    tr!("Activé", "Enabled")
+                                } else {
+                                    tr!("Désactivé", "Disabled")
+                                },
+                                r,
+                            );
                         }
                         let text = RichText::new(&item.file).monospace();
                         ui.label(if item.enabled {
@@ -91,19 +103,26 @@ fn installed(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
                                 .color(theme::MUTED),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("🗑").on_hover_text("Supprimer").clicked() {
+                            if ui
+                                .small_button("🗑")
+                                .on_hover_text(tr!("Supprimer", "Delete"))
+                                .clicked()
+                            {
                                 let r = app.target.remove_content(&s.id.0, &item.file);
                                 app.server_view.content = None;
-                                app.report("Supprimé", r);
+                                app.report(tr!("Supprimé", "Deleted"), r);
                             }
                         });
                     });
                 }
                 if s.state.is_alive() {
                     ui.label(
-                        RichText::new("Redémarre le serveur pour appliquer les changements.")
-                            .small()
-                            .color(theme::WARN),
+                        RichText::new(tr!(
+                            "Redémarre le serveur pour appliquer les changements.",
+                            "Restart the server to apply the changes."
+                        ))
+                        .small()
+                        .color(theme::WARN),
                     );
                 }
             });
@@ -111,13 +130,19 @@ fn installed(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
 }
 
 fn hytale_mods_help(ui: &mut egui::Ui) {
-    ui.label(RichText::new("Mods Hytale").strong().color(theme::ACCENT));
     ui.label(
+        RichText::new(tr!("Mods Hytale", "Hytale mods"))
+            .strong()
+            .color(theme::ACCENT),
+    );
+    ui.label(tr!(
         "Modrinth ne distribue pas de mods Hytale. Télécharge-les (.zip ou .jar) depuis \
 CurseForge puis ajoute-les avec « Ajouter un fichier… » — ça marche aussi à distance.",
-    );
+        "Modrinth does not distribute Hytale mods. Download them (.zip or .jar) from \
+CurseForge then add them with “Add a file…” — this works remotely too."
+    ));
     ui.hyperlink_to(
-        "Mods Hytale sur CurseForge",
+        tr!("Mods Hytale sur CurseForge", "Hytale mods on CurseForge"),
         "https://www.curseforge.com/hytale",
     );
 }
@@ -125,19 +150,25 @@ CurseForge puis ajoute-les avec « Ajouter un fichier… » — ça marche aussi
 fn search(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
     let can_install = app.can("install_content");
     ui.label(
-        RichText::new(format!("Ajouter des {label} depuis Modrinth"))
-            .strong()
-            .color(theme::ACCENT),
+        RichText::new(trf!(
+            "Ajouter des {label} depuis Modrinth",
+            "Add {label} from Modrinth"
+        ))
+        .strong()
+        .color(theme::ACCENT),
     );
     let mut go = false;
     ui.horizontal(|ui| {
         let edit = ui.add(
             egui::TextEdit::singleline(&mut app.server_view.query)
-                .hint_text("ex. lithium, sodium, chunky, luckperms…")
+                .hint_text(tr!(
+                    "ex. lithium, sodium, chunky, luckperms…",
+                    "e.g. lithium, sodium, chunky, luckperms…"
+                ))
                 .desired_width(ui.available_width() - 90.0),
         );
         go = (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-            || ui.button("Chercher").clicked();
+            || ui.button(tr!("Chercher", "Search")).clicked();
     });
     if go {
         let target = app.target.clone();
@@ -155,9 +186,11 @@ fn search(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
         .show(ui, |ui| match &app.server_view.results {
             Remote::Idle => {
                 ui.label(
-                    RichText::new(format!(
+                    RichText::new(trf!(
                         "Résultats filtrés pour {} {}.",
-                        s.flavor, s.mc_version
+                        "Results filtered for {} {}.",
+                        s.flavor,
+                        s.mc_version
                     ))
                     .color(theme::MUTED),
                 );
@@ -169,49 +202,62 @@ fn search(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
                 ui.label(RichText::new(e).color(theme::ERR));
             }
             Remote::Ready(hits) if hits.is_empty() => {
-                ui.label(RichText::new("Aucun résultat compatible.").color(theme::MUTED));
+                ui.label(
+                    RichText::new(tr!("Aucun résultat compatible.", "No compatible result."))
+                        .color(theme::MUTED),
+                );
             }
             Remote::Ready(hits) => {
                 let hits = hits.clone();
                 for hit in &hits {
-                    theme::card().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&hit.title).strong());
-                            ui.label(
-                                RichText::new(format!("par {}", hit.author))
-                                    .small()
-                                    .color(theme::MUTED),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .add_enabled(can_install, theme::primary("Installer"))
-                                        .clicked()
-                                    {
-                                        let id = s.id.0.clone();
-                                        let project = hit.project_id.clone();
-                                        app.target.spawn(Request::InstallContent {
-                                            server: id,
-                                            project,
-                                        });
-                                        app.server_view.content = None;
-                                    }
-                                },
-                            );
-                        });
-                        ui.label(RichText::new(&hit.description).small());
-                        ui.label(
-                            RichText::new(format!(
-                                "⬇ {}  ·  côté serveur : {}",
-                                hit.downloads, hit.server_side
-                            ))
-                            .small()
-                            .color(theme::MUTED),
-                        );
-                    });
+                    hit_card(app, ui, s, hit, can_install);
                 }
             }
         });
+}
+
+/// Un résultat Modrinth, avec son bouton « Installer ».
+fn hit_card(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    s: &ServerSummary,
+    hit: &mcsm_core::modrinth::Hit,
+    can_install: bool,
+) {
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&hit.title).strong());
+            ui.label(
+                RichText::new(trf!("par {}", "by {}", hit.author))
+                    .small()
+                    .color(theme::MUTED),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(can_install, theme::primary(tr!("Installer", "Install")))
+                    .clicked()
+                {
+                    let id = s.id.0.clone();
+                    let project = hit.project_id.clone();
+                    app.target.spawn(Request::InstallContent {
+                        server: id,
+                        project,
+                    });
+                    app.server_view.content = None;
+                }
+            });
+        });
+        ui.label(RichText::new(&hit.description).small());
+        ui.label(
+            RichText::new(trf!(
+                "⬇ {}  ·  côté serveur : {}",
+                "⬇ {}  ·  server side: {}",
+                hit.downloads,
+                hit.server_side
+            ))
+            .small()
+            .color(theme::MUTED),
+        );
+    });
 }

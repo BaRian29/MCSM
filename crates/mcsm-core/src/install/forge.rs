@@ -1,5 +1,6 @@
 //! Forge et `NeoForge` : téléchargement et exécution de l'installeur officiel.
 
+use crate::{tr, trf};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -133,7 +134,12 @@ fn default_version(kind: Kind, mc: &str) -> Result<String> {
                 .get(&format!("{mc}-recommended"))
                 .or_else(|| promos.promos.get(&format!("{mc}-latest")))
                 .cloned()
-                .ok_or_else(|| Error::NoVersion(format!("Forge ne supporte pas {mc}")))
+                .ok_or_else(|| {
+                    Error::NoVersion(trf!(
+                        "Forge ne supporte pas {mc}",
+                        "Forge does not support {mc}"
+                    ))
+                })
         }
         Kind::NeoForge => {
             let list = loader_versions(kind, mc)?;
@@ -141,7 +147,12 @@ fn default_version(kind: Kind, mc: &str) -> Result<String> {
                 .find(|v| !v.contains("beta") && !v.contains("alpha"))
                 .or_else(|| list.first())
                 .cloned()
-                .ok_or_else(|| Error::NoVersion(format!("NeoForge ne supporte pas {mc}")))
+                .ok_or_else(|| {
+                    Error::NoVersion(trf!(
+                        "NeoForge ne supporte pas {mc}",
+                        "NeoForge does not support {mc}"
+                    ))
+                })
         }
     }
 }
@@ -168,9 +179,15 @@ pub fn install(
         Kind::NeoForge => format!("{NEO_MAVEN}/{version}/neoforge-{version}-installer.jar"),
     };
     let installer = dir.join("installer.jar");
-    step("Téléchargement de l'installeur");
+    step(tr!(
+        "Téléchargement de l'installeur",
+        "Downloading the installer"
+    ));
     http::download(&url, &installer, None, progress)?;
-    step("Exécution de l'installeur (peut prendre quelques minutes)");
+    step(tr!(
+        "Exécution de l'installeur (peut prendre quelques minutes)",
+        "Running the installer (may take a few minutes)"
+    ));
     let output = Command::new(java)
         .arg("-jar")
         .arg(&installer)
@@ -217,7 +234,15 @@ pub fn find_launch(dir: &Path) -> Result<Launch> {
         .map(|jar| Launch::Jar {
             jar: PathBuf::from(jar),
         })
-        .ok_or_else(|| Error::Invalid("installation terminée mais aucun lanceur trouvé".into()))
+        .ok_or_else(|| {
+            Error::Invalid(
+                tr!(
+                    "installation terminée mais aucun lanceur trouvé",
+                    "installation finished but no launcher found"
+                )
+                .into(),
+            )
+        })
 }
 
 fn find_file(dir: &Path, name: &str, depth: u8) -> Option<PathBuf> {

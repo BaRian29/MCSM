@@ -1,5 +1,6 @@
 //! Cycle de vie des processus : démarrage, arrêt, console.
 
+use crate::{tr, trf};
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, Weak};
@@ -22,8 +23,9 @@ impl Manager {
     pub fn start(&self, key: &str) -> Result<()> {
         let (id, entry) = self.entry(key)?;
         if !is_hytale(&entry) && !eula_accepted(&entry.dir) {
-            return Err(Error::Invalid(format!(
+            return Err(Error::Invalid(trf!(
                 "l'EULA Minecraft n'est pas acceptée pour « {} » (https://aka.ms/MinecraftEULA) — accepte-la dans Configuration",
+                "the Minecraft EULA is not accepted for “{}” (https://aka.ms/MinecraftEULA) — accept it in Configuration",
                 entry.config.name
             )));
         }
@@ -75,8 +77,9 @@ impl Manager {
         guard.stdin = child.stdin.take();
         guard.push(
             Stream::Mcsm,
-            format!(
+            trf!(
                 "▶ Démarrage avec {} ({} Mio max)",
+                "▶ Starting with {} ({} MiB max)",
                 java.display(),
                 entry.config.memory.max_mb()
             ),
@@ -147,9 +150,15 @@ impl Manager {
                 .is_ok_and(|(_, e)| e.config.auto_restart);
             if restart && auto {
                 std::thread::sleep(Duration::from_secs(5));
-                lock(&rt).push(Stream::Mcsm, "↻ Redémarrage automatique".into());
+                lock(&rt).push(
+                    Stream::Mcsm,
+                    tr!("↻ Redémarrage automatique", "↻ Automatic restart").into(),
+                );
                 if let Err(e) = manager.start(&id.0) {
-                    lock(&rt).push(Stream::Mcsm, format!("✖ Redémarrage impossible : {e}"));
+                    lock(&rt).push(
+                        Stream::Mcsm,
+                        trf!("✖ Redémarrage impossible : {e}", "✖ Restart failed: {e}"),
+                    );
                 }
             }
         });
@@ -237,8 +246,9 @@ impl Manager {
         if self.state(&id).is_alive() {
             self.stop(key)?;
             if !self.wait_stopped(&id, STOP_GRACE.saturating_add(Duration::from_secs(5))) {
-                return Err(Error::Invalid(format!(
+                return Err(Error::Invalid(trf!(
                     "« {} » ne s'arrête pas",
+                    "“{}” does not stop",
                     entry.config.name
                 )));
             }
@@ -256,8 +266,9 @@ impl Manager {
         // Une seule ligne : un retour à la ligne glisserait une seconde commande (par exemple
         // `auth login device`) derrière une commande permise.
         if let Some(bad) = command.chars().find(|c| is_forbidden_in_command(*c)) {
-            return Err(Error::Invalid(format!(
+            return Err(Error::Invalid(trf!(
                 "caractère interdit dans une commande console : U+{:04X} (une seule ligne, sans caractère de contrôle)",
+                "forbidden character in a console command: U+{:04X} (a single line, no control characters)",
                 u32::from(bad)
             )));
         }
@@ -316,7 +327,13 @@ impl Manager {
                 .map(|e| e.path())
                 .filter(|p| p.extension().is_some_and(|x| x == "log"))
                 .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
-                .ok_or_else(|| Error::Invalid(format!("aucun journal dans {}", logs.display())))?
+                .ok_or_else(|| {
+                    Error::Invalid(trf!(
+                        "aucun journal dans {}",
+                        "no log in {}",
+                        logs.display()
+                    ))
+                })?
         };
         let text = tail(&file, LOG_TAIL_BYTES)?;
         let lines: Vec<&str> = text.lines().collect();

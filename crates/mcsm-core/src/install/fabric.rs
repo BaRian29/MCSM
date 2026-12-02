@@ -1,5 +1,6 @@
 //! Fabric via meta.fabricmc.net (lanceur serveur autonome).
 
+use crate::{tr, trf};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -66,14 +67,21 @@ pub fn download_launcher(
             .find(|e| e.loader.stable)
             .or_else(|| list.first())
             .map(|e| e.loader.version.clone())
-            .ok_or_else(|| Error::NoVersion(format!("Fabric ne supporte pas {mc}")))?
+            .ok_or_else(|| {
+                Error::NoVersion(trf!(
+                    "Fabric ne supporte pas {mc}",
+                    "Fabric does not support {mc}"
+                ))
+            })?
     };
     let installers: Vec<Versioned> = http::get_json(&format!("{META}/installer"))?;
     let installer = installers
         .iter()
         .find(|i| i.stable)
         .or_else(|| installers.first())
-        .ok_or_else(|| Error::NoVersion("aucun installeur Fabric".into()))?;
+        .ok_or_else(|| {
+            Error::NoVersion(tr!("aucun installeur Fabric", "no Fabric installer").into())
+        })?;
     let url = format!(
         "{META}/loader/{mc}/{loader}/{}/server/jar",
         installer.version

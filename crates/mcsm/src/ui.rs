@@ -11,6 +11,7 @@ mod settings;
 pub mod theme;
 mod tray;
 
+use mcsm_core::{tr, trf};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -139,6 +140,8 @@ pub struct App {
     quitting: bool,
     /// Icône de la zone de notification (`None` si le bureau n'en propose pas).
     shell: Option<Arc<tray::Shell>>,
+    /// Premier lancement : la langue n'a pas encore été choisie.
+    choose_language: bool,
 }
 
 impl App {
@@ -152,6 +155,7 @@ impl App {
             Err(e) => Host::Unavailable(e.to_string()),
         };
         let profiles = Profiles::load(manager.paths()).unwrap_or_default();
+        let choose_language = manager.global().language.is_none();
         let mut app = Self {
             target: Target::Local(Arc::clone(&manager)),
             target_error: None,
@@ -176,6 +180,7 @@ impl App {
             toasts: Vec::new(),
             quitting: false,
             shell,
+            choose_language,
         };
         app.attach(cc);
         let warnings = app.manager.take_warnings();
@@ -210,7 +215,10 @@ impl App {
         if self.manager.running_count() > 0 {
             if !self.quitting {
                 self.quitting = true;
-                self.toast("Arrêt propre des serveurs avant de quitter…");
+                self.toast(tr!(
+                    "Arrêt propre des serveurs avant de quitter…",
+                    "Stopping servers cleanly before quitting…"
+                ));
                 let manager = Arc::clone(&self.manager);
                 let ctx2 = ctx.clone();
                 std::thread::spawn(move || {
@@ -410,9 +418,9 @@ impl App {
                     });
                     ui.add_space(24.0);
                     for (page, label) in [
-                        (Page::Servers, "🖧  Serveurs"),
+                        (Page::Servers, tr!("🖧  Serveurs", "🖧  Servers")),
                         (Page::Claude, "✦  Claude"),
-                        (Page::Settings, "⚙  Paramètres"),
+                        (Page::Settings, tr!("⚙  Paramètres", "⚙  Settings")),
                     ] {
                         let selected = self.page == page;
                         let text = RichText::new(label).color(if selected {
@@ -427,23 +435,36 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         match &self.host {
                             Host::Serving => {
-                                theme::badge(ui, "● Claude", theme::ACCENT).on_hover_text(
+                                theme::badge(ui, "● Claude", theme::ACCENT).on_hover_text(tr!(
                                     "Claude Code peut piloter ce PC (socket local actif)",
-                                );
+                                    "Claude Code can drive this PC (local socket active)"
+                                ));
                             }
                             Host::Unavailable(e) => {
-                                theme::badge(ui, "● socket indisponible", theme::WARN)
-                                    .on_hover_text(e);
+                                theme::badge(
+                                    ui,
+                                    tr!("● socket indisponible", "● socket unavailable"),
+                                    theme::WARN,
+                                )
+                                .on_hover_text(e);
                             }
                         }
                         if let Some(l) = &self.listener {
-                            theme::badge(ui, "⇄ hôte distant", theme::ACCENT_2)
-                                .on_hover_text(format!("Accès distant actif sur {}", l.addr));
+                            theme::badge(
+                                ui,
+                                tr!("⇄ hôte distant", "⇄ remote host"),
+                                theme::ACCENT_2,
+                            )
+                            .on_hover_text(trf!(
+                                "Accès distant actif sur {}",
+                                "Remote access active on {}",
+                                l.addr
+                            ));
                         }
                         let running = self.servers.iter().filter(|s| s.state.is_alive()).count();
                         theme::badge(
                             ui,
-                            &format!("{running} en ligne"),
+                            &trf!("{running} en ligne", "{running} online"),
                             if running > 0 { theme::OK } else { theme::MUTED },
                         );
                         self.target_picker(ui);
@@ -453,8 +474,9 @@ impl App {
                                 remote::Role::Operator => theme::ACCENT_2,
                                 remote::Role::Admin => theme::WARN,
                             };
-                            theme::badge(ui, g.role.label(), color).on_hover_text(format!(
+                            theme::badge(ui, g.role.label(), color).on_hover_text(trf!(
                                 "Code « {} » : {}",
+                                "Code “{}”: {}",
                                 g.label,
                                 g.role.description()
                             ));
@@ -477,7 +499,7 @@ impl App {
             .selected_text(RichText::new(format!("🖥 {current}")).color(color))
             .show_ui(ui, |ui| {
                 if ui
-                    .selectable_label(!self.target.is_remote(), "Ce PC")
+                    .selectable_label(!self.target.is_remote(), tr!("Ce PC", "This PC"))
                     .clicked()
                 {
                     choice = Some(None);
@@ -493,7 +515,10 @@ impl App {
                     }
                 }
                 ui.separator();
-                if ui.button("+ Ajouter un hôte…").clicked() {
+                if ui
+                    .button(tr!("+ Ajouter un hôte…", "+ Add a host…"))
+                    .clicked()
+                {
                     self.page = Page::Settings;
                 }
             });
@@ -524,7 +549,9 @@ impl App {
                             ui.label(RichText::new(&job.title).strong());
                             if let Some(url) = mcsm_core::hytale::device_url(step) {
                                 ui.label(
-                                    RichText::new("🔑 Autorise :").color(theme::WARN).strong(),
+                                    RichText::new(tr!("🔑 Autorise :", "🔑 Authorize:"))
+                                        .color(theme::WARN)
+                                        .strong(),
                                 );
                                 copied |= device_link(ui, url);
                             } else {
@@ -548,10 +575,13 @@ impl App {
                     if jobs
                         .iter()
                         .any(|j| !matches!(j.status, JobStatus::Running { .. }))
-                        && ui.small_button("Effacer").clicked()
+                        && ui.small_button(tr!("Effacer", "Clear")).clicked()
                     {
                         if let Err(e) = self.target.clear_jobs() {
-                            self.toast_error(format!("Tâches non effacées : {e}"));
+                            self.toast_error(trf!(
+                                "Tâches non effacées : {e}",
+                                "Jobs not cleared: {e}"
+                            ));
                         }
                         self.jobs
                             .retain(|j| matches!(j.status, JobStatus::Running { .. }));
@@ -559,7 +589,10 @@ impl App {
                 });
             });
         if copied {
-            self.toast("Adresse d'autorisation copiée");
+            self.toast(tr!(
+                "Adresse d'autorisation copiée",
+                "Authorization address copied"
+            ));
         }
     }
 
@@ -595,6 +628,10 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_window_events(&ctx);
+        if self.choose_language {
+            settings::first_launch(self, ui);
+            return;
+        }
         self.refresh(false);
         self.top_bar(ui);
         self.bottom_bar(ui);
@@ -615,10 +652,13 @@ impl eframe::App for App {
 fn device_link(ui: &mut egui::Ui, url: &str) -> bool {
     // Le lien (et le bouton) s'ouvrent dans le navigateur par défaut (xdg-open / $BROWSER).
     ui.hyperlink_to(RichText::new(url).monospace(), url)
-        .on_hover_text("Ouvrir dans le navigateur");
+        .on_hover_text(tr!("Ouvrir dans le navigateur", "Open in the browser"));
     if ui
-        .small_button("Ouvrir ↗")
-        .on_hover_text("Ouvrir dans le navigateur par défaut")
+        .small_button(tr!("Ouvrir ↗", "Open ↗"))
+        .on_hover_text(tr!(
+            "Ouvrir dans le navigateur par défaut",
+            "Open in the default browser"
+        ))
         .clicked()
     {
         ui.ctx().open_url(egui::OpenUrl::new_tab(url));
@@ -627,7 +667,7 @@ fn device_link(ui: &mut egui::Ui, url: &str) -> bool {
         ui.label(RichText::new("code").color(theme::MUTED));
         ui.add(egui::Label::new(RichText::new(code).monospace().strong()).selectable(true));
     }
-    let copy = ui.small_button("Copier").clicked();
+    let copy = ui.small_button(tr!("Copier", "Copy")).clicked();
     if copy {
         ui.ctx().copy_text(url.to_owned());
     }
@@ -684,7 +724,12 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
                 Ok(Box::new(Window(slot)))
             }),
         )
-        .map_err(|e| anyhow::anyhow!("interface graphique : {e}"))?;
+        .map_err(|e| {
+            anyhow::anyhow!(trf!(
+                "interface graphique : {e}",
+                "graphical interface: {e}"
+            ))
+        })?;
         let Some(shell) = &shell else { break };
         shell.set_window(None);
         if shell.exiting() {

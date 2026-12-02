@@ -1,5 +1,6 @@
 //! Tâches de fond visibles dans l'interface.
 
+use crate::tr;
 use std::sync::atomic::Ordering;
 
 use super::{JobInfo, JobStatus, Manager, lock};
@@ -30,7 +31,7 @@ impl Manager {
             id,
             title,
             status: JobStatus::Running {
-                step: "En attente".into(),
+                step: tr!("En attente", "Waiting").into(),
             },
         });
         self.notify();
@@ -53,7 +54,7 @@ impl Manager {
             id,
             match &result {
                 Ok(_) => JobStatus::Done {
-                    message: "Terminé".into(),
+                    message: tr!("Terminé", "Done").into(),
                 },
                 Err(e) => JobStatus::Failed {
                     error: e.to_string(),

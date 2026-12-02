@@ -1,5 +1,6 @@
 //! Onglet Sauvegardes.
 
+use mcsm_core::tr;
 use std::time::Instant;
 
 use eframe::egui::{self, RichText};
@@ -22,7 +23,7 @@ pub(super) fn backups(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         if ui
             .add_enabled(
                 app.can("backup"),
-                theme::primary("💾 Sauvegarder maintenant"),
+                theme::primary(tr!("💾 Sauvegarder maintenant", "💾 Back up now")),
             )
             .clicked()
         {
@@ -30,7 +31,12 @@ pub(super) fn backups(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             app.target.spawn(Request::Backup { server: id });
         }
         if let Some(dir) = app.target.local_backups_dir(&s.id.0)
-            && ui.button("Ouvrir le dossier des sauvegardes").clicked()
+            && ui
+                .button(tr!(
+                    "Ouvrir le dossier des sauvegardes",
+                    "Open the backups folder"
+                ))
+                .clicked()
         {
             // Ignoré volontairement : sans dossier, le gestionnaire de fichiers le signale.
             let _ = std::fs::create_dir_all(&dir);
@@ -38,7 +44,7 @@ pub(super) fn backups(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         }
     });
     ui.label(
-        RichText::new("Le monde, la configuration et les mods sont inclus ; les bibliothèques et logs sont ignorés. Si le serveur tourne, un save-all est fait avant.")
+        RichText::new(tr!("Le monde, la configuration et les mods sont inclus ; les bibliothèques et logs sont ignorés. Si le serveur tourne, un save-all est fait avant.", "The world, configuration and mods are included; libraries and logs are skipped. If the server is running, a save-all is done first."))
             .small()
             .color(theme::MUTED),
     );
@@ -50,7 +56,10 @@ pub(super) fn backups(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         .map(|(_, l)| l.clone())
         .unwrap_or_default();
     if list.is_empty() {
-        ui.label(RichText::new("Aucune sauvegarde pour l'instant.").color(theme::MUTED));
+        ui.label(
+            RichText::new(tr!("Aucune sauvegarde pour l'instant.", "No backup yet."))
+                .color(theme::MUTED),
+        );
     }
     egui::Grid::new("backups")
         .num_columns(2)

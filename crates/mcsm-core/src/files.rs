@@ -5,6 +5,7 @@
 //! - chaque version écrasée ou supprimée est copiée dans l'historique des sauvegardes ;
 //! - `mcsm.toml` (→ `update_settings`) et `libraries/` (arguments JVM de Forge) sont protégés.
 
+use crate::{tr, trf};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -92,8 +93,9 @@ pub fn is_secret(rel: &Path) -> bool {
 fn resolve(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf)> {
     let rel_path = check_relative(rel)?;
     if is_secret(&rel_path) {
-        return Err(Error::Invalid(format!(
-            "{rel} contient des identifiants : accès refusé"
+        return Err(Error::Invalid(trf!(
+            "{rel} contient des identifiants : accès refusé",
+            "{rel} contains credentials: access denied"
         )));
     }
     let root = root.canonicalize().at(root)?;
@@ -184,14 +186,16 @@ pub fn read(root: &Path, rel: &str) -> Result<FileText> {
     // tube nommé bloquerait la lecture indéfiniment).
     let meta = std::fs::metadata(&full).at(&full)?;
     if !meta.is_file() {
-        return Err(Error::Invalid(format!(
-            "{rel} n'est pas un fichier ordinaire"
+        return Err(Error::Invalid(trf!(
+            "{rel} n'est pas un fichier ordinaire",
+            "{rel} is not a regular file"
         )));
     }
     let limit = u64::try_from(MAX_BYTES).unwrap_or(u64::MAX);
     if meta.len() > limit {
-        return Err(Error::Invalid(format!(
-            "{rel} dépasse 1 Mio : lis plutôt les logs avec read_log_file"
+        return Err(Error::Invalid(trf!(
+            "{rel} dépasse 1 Mio : lis plutôt les logs avec read_log_file",
+            "{rel} exceeds 1 MiB: read the logs with read_log_file instead"
         )));
     }
     let mut bytes = Vec::new();
@@ -199,10 +203,16 @@ pub fn read(root: &Path, rel: &str) -> Result<FileText> {
         .and_then(|f| f.take(limit.saturating_add(1)).read_to_end(&mut bytes))
         .at(&full)?;
     if bytes.len() > MAX_BYTES {
-        return Err(Error::Invalid(format!("{rel} dépasse 1 Mio")));
+        return Err(Error::Invalid(trf!(
+            "{rel} dépasse 1 Mio",
+            "{rel} exceeds 1 MiB"
+        )));
     }
     if bytes.iter().take(8192).any(|b| *b == 0) {
-        return Err(Error::Invalid(format!("{rel} est un fichier binaire")));
+        return Err(Error::Invalid(trf!(
+            "{rel} est un fichier binaire",
+            "{rel} is a binary file"
+        )));
     }
     Ok(FileText {
         path: display(&rel_path),
@@ -222,15 +232,24 @@ fn save_previous(full: &Path, rel: &Path, history: &Path) -> Result<Option<PathB
     let dest = (1_u32..1000)
         .map(|n| history.join(format!("{stamp}-{n}__{flat}")))
         .find(|p| !p.exists())
-        .ok_or_else(|| Error::Invalid("historique saturé pour cette seconde".into()))?;
+        .ok_or_else(|| {
+            Error::Invalid(
+                tr!(
+                    "historique saturé pour cette seconde",
+                    "history full for this second"
+                )
+                .into(),
+            )
+        })?;
     std::fs::copy(full, &dest).at(&dest)?;
     Ok(Some(dest))
 }
 
 fn guard_write(rel: &str, rel_path: &Path) -> Result<()> {
     if is_protected(rel_path) {
-        Err(Error::Invalid(format!(
-            "{rel} est protégé (utilise update_settings pour la configuration MCSM)"
+        Err(Error::Invalid(trf!(
+            "{rel} est protégé (utilise update_settings pour la configuration MCSM)",
+            "{rel} is protected (use update_settings for the MCSM configuration)"
         )))
     } else {
         Ok(())
@@ -245,10 +264,15 @@ pub fn write(root: &Path, history: &Path, rel: &str, content: &str) -> Result<Wr
     let (full, rel_path) = resolve(root, rel)?;
     guard_write(rel, &rel_path)?;
     if content.len() > MAX_BYTES {
-        return Err(Error::Invalid("contenu supérieur à 1 Mio".into()));
+        return Err(Error::Invalid(
+            tr!("contenu supérieur à 1 Mio", "content larger than 1 MiB").into(),
+        ));
     }
     if full.is_dir() {
-        return Err(Error::Invalid(format!("{rel} est un dossier")));
+        return Err(Error::Invalid(trf!(
+            "{rel} est un dossier",
+            "{rel} is a folder"
+        )));
     }
     let previous = save_previous(&full, &rel_path, history)?;
     if let Some(parent) = full.parent() {
@@ -268,16 +292,20 @@ pub fn write(root: &Path, history: &Path, rel: &str, content: &str) -> Result<Wr
 /// Texte introuvable ou ambigu, ou erreurs de [`write`].
 pub fn edit(root: &Path, history: &Path, rel: &str, old: &str, new: &str) -> Result<Written> {
     if old.is_empty() {
-        return Err(Error::Invalid("old_text est vide".into()));
+        return Err(Error::Invalid(
+            tr!("old_text est vide", "old_text is empty").into(),
+        ));
     }
     let current = read(root, rel)?.content;
     match current.matches(old).count() {
-        0 => Err(Error::Invalid(format!(
-            "texte introuvable dans {rel} (lis d'abord le fichier)"
+        0 => Err(Error::Invalid(trf!(
+            "texte introuvable dans {rel} (lis d'abord le fichier)",
+            "text not found in {rel} (read the file first)"
         ))),
         1 => write(root, history, rel, &current.replacen(old, new, 1)),
-        n => Err(Error::Invalid(format!(
-            "texte présent {n} fois dans {rel} : élargis old_text"
+        n => Err(Error::Invalid(trf!(
+            "texte présent {n} fois dans {rel} : élargis old_text",
+            "text found {n} times in {rel}: widen old_text"
         ))),
     }
 }
@@ -290,8 +318,9 @@ pub fn delete(root: &Path, history: &Path, rel: &str) -> Result<Option<PathBuf>>
     let (full, rel_path) = resolve(root, rel)?;
     guard_write(rel, &rel_path)?;
     if !full.is_file() {
-        return Err(Error::Invalid(format!(
-            "{rel} n'est pas un fichier existant"
+        return Err(Error::Invalid(trf!(
+            "{rel} n'est pas un fichier existant",
+            "{rel} is not an existing file"
         )));
     }
     let saved = save_previous(&full, &rel_path, history)?;

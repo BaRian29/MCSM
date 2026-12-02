@@ -1,5 +1,6 @@
 //! `PaperMC` via l'API Fill v3.
 
+use crate::trf;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -54,11 +55,19 @@ pub fn download_latest(mc: &str, dest: &Path, progress: &dyn Fn(u64, Option<u64>
         .iter()
         .find(|b| b.channel.eq_ignore_ascii_case("stable"))
         .or_else(|| builds.first())
-        .ok_or_else(|| Error::NoVersion(format!("aucun build Paper pour {mc}")))?;
-    let dl = build
-        .downloads
-        .get("server:default")
-        .ok_or_else(|| Error::NoVersion(format!("build Paper {} sans jar serveur", build.id)))?;
+        .ok_or_else(|| {
+            Error::NoVersion(trf!(
+                "aucun build Paper pour {mc}",
+                "no Paper build for {mc}"
+            ))
+        })?;
+    let dl = build.downloads.get("server:default").ok_or_else(|| {
+        Error::NoVersion(trf!(
+            "build Paper {} sans jar serveur",
+            "Paper build {} without a server jar",
+            build.id
+        ))
+    })?;
     http::download(
         &dl.url,
         dest,

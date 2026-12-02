@@ -5,6 +5,7 @@ use crate::error::{Error, IoContext, Result};
 use crate::hytale;
 use crate::properties::Properties;
 use crate::registry;
+use crate::trf;
 
 impl Manager {
     // ---------------------------------------------------------------- configuration
@@ -53,7 +54,10 @@ impl Manager {
                 k.is_empty() || k.contains(['=', '\n', '\r']) || v.contains(['\n', '\r'])
             })
         {
-            return Err(Error::Invalid(format!("propriété invalide : {bad:?}")));
+            return Err(Error::Invalid(trf!(
+                "propriété invalide : {bad:?}",
+                "invalid property: {bad:?}"
+            )));
         }
         if is_hytale(&entry) {
             let file = entry.dir.join(hytale::CONFIG);
@@ -68,8 +72,9 @@ impl Manager {
         if let Some((bad, _)) = changes.iter().find(|(k, v)| {
             !crate::properties::is_valid_key(k) || v.chars().any(|c| c.is_control() && c != '\t')
         }) {
-            return Err(Error::Invalid(format!(
-                "propriété invalide : {bad:?} (clé sans espace ni = : # ! \\, valeur sur une seule ligne)"
+            return Err(Error::Invalid(trf!(
+                "propriété invalide : {bad:?} (clé sans espace ni = : # ! \\, valeur sur une seule ligne)",
+                "invalid property: {bad:?} (key without space nor = : # ! \\, value on a single line)"
             )));
         }
         let file = entry.dir.join("server.properties");

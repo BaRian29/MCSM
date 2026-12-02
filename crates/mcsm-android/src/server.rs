@@ -1,5 +1,6 @@
 //! Page d'un serveur : console, configuration, mods / plugins, sauvegardes.
 
+use mcsm_core::{tr, trf};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -35,14 +36,21 @@ enum Blocked {
 }
 
 impl Blocked {
-    const fn message(self) -> &'static str {
+    fn message(self) -> &'static str {
         match self {
             Self::Auth => {
-                "Les commandes « auth » (compte Hytale du serveur) sont réservées aux codes Admin."
+                tr!(
+                    "Les commandes « auth » (compte Hytale du serveur) sont réservées aux codes Admin.",
+                    "“auth” commands (the server's Hytale account) are reserved to Admin codes."
+                )
             }
             Self::ControlChars => {
-                "La commande contient un retour à la ligne ou un caractère invisible : \
-                 une commande tient sur une seule ligne."
+                tr!(
+                    "La commande contient un retour à la ligne ou un caractère invisible : \
+                 une commande tient sur une seule ligne.",
+                    "The command contains a line break or an invisible character: \
+                 a command fits on a single line."
+                )
             }
         }
     }
@@ -128,13 +136,13 @@ impl Tab {
         Self::Backups,
     ];
 
-    const fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Self::Console => "Console",
-            Self::Resources => "Ressources",
+            Self::Resources => tr!("Ressources", "Resources"),
             Self::Config => "Config",
             Self::Content => "Mods",
-            Self::Backups => "Sauvegardes",
+            Self::Backups => tr!("Sauvegardes", "Backups"),
         }
     }
 }
@@ -364,7 +372,9 @@ pub fn show(
             let detail_summary = view.detail.value().map(|d| d.summary.clone());
             let Some(summary) = detail_summary.as_ref().or(summary) else {
                 match view.detail.error() {
-                    Some(e) => theme::error_card(ui, "Serveur introuvable", e),
+                    Some(e) => {
+                        theme::error_card(ui, tr!("Serveur introuvable", "Server not found"), e);
+                    }
                     None => {
                         ui.spinner();
                     }
@@ -410,45 +420,61 @@ fn header(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>, s: &Serve
         ui.label(theme::muted(facts(s, d)));
     }
     if !ops.can("start_server") {
-        ui.label(theme::muted(
+        ui.label(theme::muted(tr!(
             "Lecture seule : demande un code Opérateur à l'hôte pour démarrer ou arrêter.",
-        ));
+            "Read-only: ask the host for an Operator code to start or stop."
+        )));
         return;
     }
     let server = s.id.0.clone();
     ui.horizontal_wrapped(|ui| {
         if view.confirm == Some(Confirm::Kill) {
-            ui.label(RichText::new("Tuer le processus ? (arrêt brutal)").color(theme::ERR));
-            if ui.add(theme::danger("Oui, tuer")).clicked() {
+            ui.label(
+                RichText::new(tr!(
+                    "Tuer le processus ? (arrêt brutal)",
+                    "Kill the process? (hard stop)"
+                ))
+                .color(theme::ERR),
+            );
+            if ui
+                .add(theme::danger(tr!("Oui, tuer", "Yes, kill")))
+                .clicked()
+            {
                 ops.send(
                     Request::KillServer { server },
-                    "Processus tué",
+                    tr!("Processus tué", "Process killed"),
                     Refresh::State,
                 );
                 view.confirm = None;
-            } else if ui.add(theme::button("Annuler")).clicked() {
+            } else if ui.add(theme::button(tr!("Annuler", "Cancel"))).clicked() {
                 view.confirm = None;
             }
         } else if s.state.is_alive() {
-            if ui.add(theme::button("■ Arrêter")).clicked() {
+            if ui.add(theme::button(tr!("■ Arrêter", "■ Stop"))).clicked() {
                 ops.send(
                     Request::StopServer { server },
-                    "Arrêt demandé",
+                    tr!("Arrêt demandé", "Stop requested"),
                     Refresh::State,
                 );
-            } else if ui.add(theme::button("↻ Redémarrer")).clicked() {
+            } else if ui
+                .add(theme::button(tr!("↻ Redémarrer", "↻ Restart")))
+                .clicked()
+            {
                 ops.send(
                     Request::RestartServer { server },
-                    "Serveur redémarré",
+                    tr!("Serveur redémarré", "Server restarted"),
                     Refresh::State,
                 );
-            } else if ui.add(theme::danger("✖ Tuer")).clicked() {
+            } else if ui.add(theme::danger(tr!("✖ Tuer", "✖ Kill"))).clicked() {
                 view.confirm = Some(Confirm::Kill);
             }
-        } else if ui.add(theme::primary("▶ Démarrer")).clicked() {
+        } else if ui
+            .add(theme::primary(tr!("▶ Démarrer", "▶ Start")))
+            .clicked()
+        {
             ops.send(
                 Request::StartServer { server },
-                "Démarrage…",
+                tr!("Démarrage…", "Starting…"),
                 Refresh::State,
             );
             view.tab = Tab::Console;
@@ -473,10 +499,46 @@ fn facts(s: &ServerSummary, d: &ServerDetail) -> String {
     } else {
         format!(" · {}", s.players.join(", "))
     };
-    format!(
+    trf!(
         "Port {port} · RAM {ram} / {} Mio{uptime}{players}",
+        "Port {port} · RAM {ram} / {} MiB{uptime}{players}",
         d.config.memory.max_mb()
     )
+}
+
+/// Champ de commande et bouton « Envoyer » ; renvoie la commande validée.
+fn command_input(
+    view: &mut ServerView,
+    ui: &mut egui::Ui,
+    editable: bool,
+    sendable: bool,
+    is_hytale: bool,
+) -> Option<String> {
+    let mut out = None;
+    ui.horizontal(|ui| {
+        let edit = ui.add_enabled(
+            editable,
+            egui::TextEdit::singleline(&mut view.console.input)
+                .hint_text(if is_hytale {
+                    tr!("Commande", "Command")
+                } else {
+                    tr!(
+                        "Commande (say, op, gamerule…)",
+                        "Command (say, op, gamerule…)"
+                    )
+                })
+                .font(egui::TextStyle::Monospace)
+                .desired_width((ui.available_width() - 110.0).max(80.0)),
+        );
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let send = ui
+            .add_enabled(sendable, theme::primary(tr!("Envoyer", "Send")))
+            .clicked();
+        if (enter || send) && sendable && !view.console.input.trim().is_empty() {
+            out = Some(std::mem::take(&mut view.console.input));
+        }
+    });
+    out
 }
 
 fn console(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>, s: &ServerSummary) {
@@ -489,26 +551,13 @@ fn console(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>, s: &Serv
     let problem = blocked(&view.console.input, ops.can("hytale_login"));
     let mut to_send: Vec<String> = Vec::new();
     // Saisie en haut : le clavier virtuel ne la recouvre pas.
-    ui.horizontal(|ui| {
-        let edit = ui.add_enabled(
-            can_send,
-            egui::TextEdit::singleline(&mut view.console.input)
-                .hint_text(if is_hytale {
-                    "Commande"
-                } else {
-                    "Commande (say, op, gamerule…)"
-                })
-                .font(egui::TextStyle::Monospace)
-                .desired_width((ui.available_width() - 110.0).max(80.0)),
-        );
-        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let send = ui
-            .add_enabled(can_send && problem.is_none(), theme::primary("Envoyer"))
-            .clicked();
-        if (enter || send) && problem.is_none() && !view.console.input.trim().is_empty() {
-            to_send.push(std::mem::take(&mut view.console.input));
-        }
-    });
+    to_send.extend(command_input(
+        view,
+        ui,
+        can_send,
+        can_send && problem.is_none(),
+        is_hytale,
+    ));
     if let Some(problem) = problem {
         ui.label(RichText::new(problem.message()).small().color(theme::WARN));
     }
@@ -548,9 +597,15 @@ fn console(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>, s: &Serv
             ui.set_min_height(ui.available_height());
             if view.console.lines.is_empty() {
                 ui.label(theme::muted(if s.state.is_alive() {
-                    "En attente de la sortie du serveur…"
+                    tr!(
+                        "En attente de la sortie du serveur…",
+                        "Waiting for the server output…"
+                    )
                 } else {
-                    "Console vide — démarre le serveur pour voir sa sortie ici."
+                    tr!(
+                        "Console vide — démarre le serveur pour voir sa sortie ici.",
+                        "Empty console — start the server to see its output here."
+                    )
                 }));
                 return;
             }
@@ -590,37 +645,57 @@ fn config(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>) {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
-                            RichText::new("⚠ EULA Minecraft non acceptée")
-                                .color(theme::WARN)
-                                .strong(),
+                            RichText::new(tr!(
+                                "⚠ EULA Minecraft non acceptée",
+                                "⚠ Minecraft EULA not accepted"
+                            ))
+                            .color(theme::WARN)
+                            .strong(),
                         );
-                        ui.label("Le serveur ne démarrera pas sans l'EULA de Mojang.");
-                        ui.hyperlink_to("Lire l'EULA", "https://aka.ms/MinecraftEULA");
+                        ui.label(tr!(
+                            "Le serveur ne démarrera pas sans l'EULA de Mojang.",
+                            "The server will not start without Mojang's EULA."
+                        ));
+                        ui.hyperlink_to(
+                            tr!("Lire l'EULA", "Read the EULA"),
+                            "https://aka.ms/MinecraftEULA",
+                        );
                         if ui
-                            .add_enabled(admin, theme::primary("J'ai lu et j'accepte l'EULA"))
+                            .add_enabled(
+                                admin,
+                                theme::primary(tr!(
+                                    "J'ai lu et j'accepte l'EULA",
+                                    "I have read and accept the EULA"
+                                )),
+                            )
                             .clicked()
                         {
                             ops.send(
                                 Request::AcceptEula {
                                     server: server.clone(),
                                 },
-                                "EULA acceptée",
+                                tr!("EULA acceptée", "EULA accepted"),
                                 Refresh::State,
                             );
                         }
                     });
             }
             if let Some(e) = view.props.error() {
-                theme::error_card(ui, "Configuration illisible", e);
+                theme::error_card(
+                    ui,
+                    tr!("Configuration illisible", "Unreadable configuration"),
+                    e,
+                );
             }
             let Some(form) = view.form.as_mut() else {
                 ui.spinner();
                 return;
             };
             if !admin {
-                ui.label(theme::muted(
+                ui.label(theme::muted(tr!(
                     "Lecture seule : un code Admin est nécessaire pour modifier la configuration.",
-                ));
+                    "Read-only: an Admin code is needed to change the configuration."
+                )));
             }
             ui.add_enabled_ui(admin, |ui| {
                 if let Some(h) = form.hytale.as_mut() {
@@ -635,31 +710,47 @@ fn config(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>) {
 fn launch_card(ui: &mut egui::Ui, form: &mut ConfigForm, ops: &mut Ops<'_>, server: &str) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("Lancement").strong().color(theme::ACCENT));
+        ui.label(
+            RichText::new(tr!("Lancement", "Launch"))
+                .strong()
+                .color(theme::ACCENT),
+        );
         // Curseurs sur toute la largeur : plus précis au doigt.
         ui.spacing_mut().slider_width = (ui.available_width() - 130.0).max(120.0);
-        ui.label("Mémoire max");
+        ui.label(tr!("Mémoire max", "Max memory"));
         ui.add(
             egui::Slider::new(&mut form.max_mb, 512..=32_768)
                 .step_by(256.0)
-                .suffix(" Mio"),
+                .suffix(tr!(" Mio", " MiB")),
         );
-        ui.label("Mémoire min");
+        ui.label(tr!("Mémoire min", "Min memory"));
         ui.add(
             egui::Slider::new(&mut form.min_mb, 256..=32_768)
                 .step_by(256.0)
-                .suffix(" Mio"),
+                .suffix(tr!(" Mio", " MiB")),
         );
         form.min_mb = form.min_mb.min(form.max_mb);
         if form.hytale.is_some() && form.max_mb < hytale::MIN_MEMORY_MB {
             ui.label(
-                RichText::new("Hytale demande au moins 4 Gio.")
-                    .small()
-                    .color(theme::WARN),
+                RichText::new(tr!(
+                    "Hytale demande au moins 4 Gio.",
+                    "Hytale needs at least 4 GiB."
+                ))
+                .small()
+                .color(theme::WARN),
             );
         }
-        ui.checkbox(&mut form.auto_restart, "Relancer après un crash");
-        if ui.add(theme::primary("Enregistrer le lancement")).clicked() {
+        ui.checkbox(
+            &mut form.auto_restart,
+            tr!("Relancer après un crash", "Restart after a crash"),
+        );
+        if ui
+            .add(theme::primary(tr!(
+                "Enregistrer le lancement",
+                "Save launch settings"
+            )))
+            .clicked()
+        {
             ops.send(
                 Request::UpdateSettings {
                     server: server.to_owned(),
@@ -669,7 +760,10 @@ fn launch_card(ui: &mut egui::Ui, form: &mut ConfigForm, ops: &mut Ops<'_>, serv
                     jvm_args: None,
                     auto_restart: Some(form.auto_restart),
                 },
-                "Lancement enregistré (appliqué au prochain démarrage)",
+                tr!(
+                    "Lancement enregistré (appliqué au prochain démarrage)",
+                    "Launch settings saved (applied on next start)"
+                ),
                 Refresh::Config,
             );
         }
@@ -687,15 +781,21 @@ fn properties_card(ui: &mut egui::Ui, form: &mut ConfigForm, ops: &mut Ops<'_>, 
         };
         ui.label(RichText::new(file).strong().color(theme::ACCENT));
         if form.props.is_empty() {
-            ui.label(theme::muted("Fichier généré au premier démarrage."));
+            ui.label(theme::muted(tr!(
+                "Fichier généré au premier démarrage.",
+                "File generated on first start."
+            )));
             return;
         }
         ui.add(
             egui::TextEdit::singleline(&mut form.filter)
                 .hint_text(if form.hytale.is_some() {
-                    "Filtrer (MaxPlayers, MOTD…)"
+                    tr!("Filtrer (MaxPlayers, MOTD…)", "Filter (MaxPlayers, MOTD…)")
                 } else {
-                    "Filtrer (motd, pvp, difficulty…)"
+                    tr!(
+                        "Filtrer (motd, pvp, difficulty…)",
+                        "Filter (motd, pvp, difficulty…)"
+                    )
                 })
                 .desired_width(f32::INFINITY),
         );
@@ -710,7 +810,10 @@ fn properties_card(ui: &mut egui::Ui, form: &mut ConfigForm, ops: &mut Ops<'_>, 
                 // Secret (mot de passe RCON, jeton…) masqué par l'hôte pour ce rôle : jamais
                 // renvoyé, puisque seules les clés modifiées sont enregistrées.
                 ui.label(RichText::new(key.as_str()).monospace().small());
-                ui.label(theme::muted("masqué par l'hôte (code Admin requis)"));
+                ui.label(theme::muted(tr!(
+                    "masqué par l'hôte (code Admin requis)",
+                    "masked by the host (Admin code required)"
+                )));
             } else if value == "true" || value == "false" {
                 let mut on = value == "true";
                 if ui
@@ -732,9 +835,9 @@ fn properties_card(ui: &mut egui::Ui, form: &mut ConfigForm, ops: &mut Ops<'_>, 
             .collect();
         ui.separator();
         let label = match changed.len() {
-            0 => "Aucune modification".to_owned(),
-            1 => "Enregistrer 1 modification".to_owned(),
-            n => format!("Enregistrer {n} modifications"),
+            0 => tr!("Aucune modification", "No change").to_owned(),
+            1 => tr!("Enregistrer 1 modification", "Save 1 change").to_owned(),
+            n => trf!("Enregistrer {n} modifications", "Save {n} changes"),
         };
         if ui
             .add_enabled(!changed.is_empty(), theme::primary(&label))
@@ -745,7 +848,10 @@ fn properties_card(ui: &mut egui::Ui, form: &mut ConfigForm, ops: &mut Ops<'_>, 
                     server: server.to_owned(),
                     properties: changed,
                 },
-                "Propriétés enregistrées (appliquées au prochain redémarrage)",
+                tr!(
+                    "Propriétés enregistrées (appliquées au prochain redémarrage)",
+                    "Properties saved (applied on next restart)"
+                ),
                 Refresh::Config,
             );
         }
@@ -758,7 +864,10 @@ fn content(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>) {
         return;
     };
     let Some(kind) = kind else {
-        ui.label("Ce serveur n'accepte ni mods ni plugins (vanilla).");
+        ui.label(tr!(
+            "Ce serveur n'accepte ni mods ni plugins (vanilla).",
+            "This server accepts neither mods nor plugins (vanilla)."
+        ));
         return;
     };
     let noun = kind.dir();
@@ -774,7 +883,7 @@ fn content(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>) {
             theme::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    RichText::new(format!("Installés ({noun}/)"))
+                    RichText::new(trf!("Installés ({noun}/)", "Installed ({noun}/)"))
                         .strong()
                         .color(theme::ACCENT),
                 );
@@ -786,7 +895,10 @@ fn content(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>) {
                         ui.spinner();
                     }
                     Some(items) if items.is_empty() => {
-                        ui.label(theme::muted("Rien d'installé pour l'instant."));
+                        ui.label(theme::muted(tr!(
+                            "Rien d'installé pour l'instant.",
+                            "Nothing installed yet."
+                        )));
                     }
                     Some(items) => {
                         for item in items {
@@ -805,15 +917,18 @@ fn content(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>) {
                 theme::card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(
-                        RichText::new("Ajouter un mod Hytale")
+                        RichText::new(tr!("Ajouter un mod Hytale", "Add a Hytale mod"))
                             .strong()
                             .color(theme::ACCENT),
                     );
-                    ui.label(theme::muted(
+                    ui.label(theme::muted(tr!(
                         "Modrinth ne distribue pas de mods Hytale. Ajoute les .zip / .jar \
                          (CurseForge…) depuis MCSM sur un PC, avec « Ajouter un fichier… ». \
                          Tu peux ensuite les activer, désactiver ou retirer d'ici.",
-                    ));
+                        "Modrinth does not distribute Hytale mods. Add the .zip / .jar \
+                         (CurseForge…) from MCSM on a PC, with “Add a file…”. \
+                         You can then enable, disable or remove them from here."
+                    )));
                 });
             } else {
                 search_card(ui, &mut view.search, ops, &server, admin);
@@ -851,13 +966,16 @@ fn installed_row(
             });
         }
         if confirm == Some(&Confirm::Remove(item.file.clone())) {
-            if ui.add(theme::danger("Supprimer")).clicked() {
+            if ui.add(theme::danger(tr!("Supprimer", "Delete"))).clicked() {
                 act = Some(ContentAct::Remove(item.file.clone()));
             }
-            if ui.add(theme::button("Annuler")).clicked() {
+            if ui.add(theme::button(tr!("Annuler", "Cancel"))).clicked() {
                 act = Some(ContentAct::Cancel);
             }
-        } else if ui.add_enabled(admin, theme::button("Retirer…")).clicked() {
+        } else if ui
+            .add_enabled(admin, theme::button(tr!("Retirer…", "Remove…")))
+            .clicked()
+        {
             act = Some(ContentAct::AskRemove(item.file.clone()));
         }
     });
@@ -868,7 +986,11 @@ fn apply(act: ContentAct, server: &str, confirm: &mut Option<Confirm>, ops: &mut
     let server = server.to_owned();
     match act {
         ContentAct::Toggle { file, enabled } => {
-            let msg = if enabled { "Activé" } else { "Désactivé" };
+            let msg = if enabled {
+                tr!("Activé", "Enabled")
+            } else {
+                tr!("Désactivé", "Disabled")
+            };
             ops.send(
                 Request::SetContentEnabled {
                     server,
@@ -883,7 +1005,7 @@ fn apply(act: ContentAct, server: &str, confirm: &mut Option<Confirm>, ops: &mut
         ContentAct::Remove(file) => {
             ops.send(
                 Request::RemoveContent { server, file },
-                "Supprimé",
+                tr!("Supprimé", "Deleted"),
                 Refresh::Content,
             );
             *confirm = None;
@@ -902,18 +1024,26 @@ fn search_card(
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(
-            RichText::new("Ajouter depuis Modrinth")
+            RichText::new(tr!("Ajouter depuis Modrinth", "Add from Modrinth"))
                 .strong()
                 .color(theme::ACCENT),
         );
         let edit = ui.add(
             egui::TextEdit::singleline(&mut search.query)
-                .hint_text("Rechercher (Chunky, Lithium…)")
+                .hint_text(tr!(
+                    "Rechercher (Chunky, Lithium…)",
+                    "Search (Chunky, Lithium…)"
+                ))
                 .desired_width(f32::INFINITY),
         );
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let ready = !search.query.trim().is_empty() && !search.task.is_running();
-        if (ui.add_enabled(ready, theme::button("Rechercher")).clicked() || enter) && ready {
+        if (ui
+            .add_enabled(ready, theme::button(tr!("Rechercher", "Search")))
+            .clicked()
+            || enter)
+            && ready
+        {
             let (host, req) = (
                 ops.host.clone(),
                 Request::SearchContent {
@@ -931,7 +1061,10 @@ fn search_card(
                 ui.label(RichText::new(e.as_str()).color(theme::ERR).small());
             }
             Some(Ok(hits)) if hits.is_empty() => {
-                ui.label(theme::muted("Aucun résultat compatible avec ce serveur."));
+                ui.label(theme::muted(tr!(
+                    "Aucun résultat compatible avec ce serveur.",
+                    "No result compatible with this server."
+                )));
             }
             Some(Ok(hits)) => {
                 for hit in hits {
@@ -939,14 +1072,25 @@ fn search_card(
                     ui.label(RichText::new(&hit.title).strong());
                     ui.label(theme::muted(&hit.description));
                     ui.horizontal(|ui| {
-                        ui.label(theme::muted(format!("{} téléchargements", hit.downloads)));
-                        if ui.add_enabled(admin, theme::primary("Installer")).clicked() {
+                        ui.label(theme::muted(trf!(
+                            "{} téléchargements",
+                            "{} downloads",
+                            hit.downloads
+                        )));
+                        if ui
+                            .add_enabled(admin, theme::primary(tr!("Installer", "Install")))
+                            .clicked()
+                        {
                             ops.send(
                                 Request::InstallContent {
                                     server: server.to_owned(),
                                     project: hit.project_id.clone(),
                                 },
-                                &format!("{} installé (redémarre pour le charger)", hit.title),
+                                &trf!(
+                                    "{} installé (redémarre pour le charger)",
+                                    "{} installed (restart to load it)",
+                                    hit.title
+                                ),
                                 Refresh::Content,
                             );
                         }
@@ -966,30 +1110,32 @@ fn backups(view: &ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>) {
             if ops.can("backup")
                 && ui
                     .add(
-                        theme::primary("Sauvegarder maintenant")
+                        theme::primary(tr!("Sauvegarder maintenant", "Back up now"))
                             .min_size(egui::vec2(ui.available_width(), theme::TOUCH)),
                     )
                     .clicked()
             {
                 ops.send(
                     Request::Backup { server },
-                    "Sauvegarde terminée",
+                    tr!("Sauvegarde terminée", "Backup finished"),
                     Refresh::Backups,
                 );
             }
-            ui.label(theme::muted(
+            ui.label(theme::muted(tr!(
                 "Monde, configuration et mods, en zip sur l'hôte. Si le serveur tourne, \
                  il est mis en pause d'écriture le temps de la copie.",
-            ));
+                "World, configuration and mods, zipped on the host. If the server is running, \
+                 its writes are paused during the copy."
+            )));
             if let Some(e) = view.backups.error() {
-                theme::error_card(ui, "Sauvegardes illisibles", e);
+                theme::error_card(ui, tr!("Sauvegardes illisibles", "Unreadable backups"), e);
             }
             match view.backups.value() {
                 None => {
                     ui.spinner();
                 }
                 Some(list) if list.is_empty() => {
-                    ui.label("Aucune sauvegarde pour l'instant.");
+                    ui.label(tr!("Aucune sauvegarde pour l'instant.", "No backup yet."));
                 }
                 Some(list) => {
                     for b in list.iter().rev() {
@@ -1013,10 +1159,10 @@ fn size(bytes: u64) -> String {
     const KIB: u64 = 1024;
     const MIB: u64 = 1024 * 1024;
     if bytes < MIB {
-        format!("{} Kio", bytes / KIB)
+        trf!("{} Kio", "{} KiB", bytes / KIB)
     } else {
         let tenths = bytes.saturating_mul(10) / MIB;
-        format!("{}.{} Mio", tenths / 10, tenths % 10)
+        trf!("{}.{} Mio", "{}.{} MiB", tenths / 10, tenths % 10)
     }
 }
 

@@ -1,5 +1,6 @@
 //! Page « Serveurs » : liste, console, configuration, mods/plugins, sauvegardes.
 
+use mcsm_core::{tr, trf};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText, Sense, Stroke};
@@ -101,9 +102,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
-                            RichText::new(format!("⚠ {} injoignable", app.target.label()))
-                                .strong()
-                                .color(theme::ERR),
+                            RichText::new(trf!(
+                                "⚠ {} injoignable",
+                                "⚠ {} unreachable",
+                                app.target.label()
+                            ))
+                            .strong()
+                            .color(theme::ERR),
                         );
                         ui.label(RichText::new(e).small());
                     });
@@ -122,7 +127,7 @@ fn sidebar(app: &mut App, ui: &mut egui::Ui) {
         if ui
             .add_enabled(
                 app.can("create_server"),
-                theme::primary("+  Nouveau serveur"),
+                theme::primary(tr!("+  Nouveau serveur", "+  New server")),
             )
             .clicked()
         {
@@ -130,11 +135,14 @@ fn sidebar(app: &mut App, ui: &mut egui::Ui) {
         }
         if ui
             .button("⟳")
-            .on_hover_text("Rescanner les serveurs et Java")
+            .on_hover_text(tr!(
+                "Rescanner les serveurs et Java",
+                "Rescan servers and Java"
+            ))
             .clicked()
         {
             if let Err(e) = app.target.rescan() {
-                app.toast_error(format!("Rescan impossible : {e}"));
+                app.toast_error(trf!("Rescan impossible : {e}", "Rescan failed: {e}"));
             }
             app.refresh(true);
         }
@@ -183,9 +191,13 @@ fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                             ui.label(RichText::new(&s.mc_version).small().color(theme::MUTED));
                             if s.state.is_alive() {
                                 ui.label(
-                                    RichText::new(format!("· {} joueur(s)", s.players.len()))
-                                        .small()
-                                        .color(theme::MUTED),
+                                    RichText::new(trf!(
+                                        "· {} joueur(s)",
+                                        "· {} player(s)",
+                                        s.players.len()
+                                    ))
+                                    .small()
+                                    .color(theme::MUTED),
                                 );
                             }
                         });
@@ -204,13 +216,13 @@ fn welcome(app: &mut App, ui: &mut egui::Ui) {
     ui.vertical_centered(|ui| {
         ui.add_space(80.0);
         ui.label(RichText::new("◆").size(56.0).color(theme::ACCENT));
-        ui.heading("Bienvenue dans MCSM");
+        ui.heading(tr!("Bienvenue dans MCSM", "Welcome to MCSM"));
         ui.label(
-            RichText::new("Crée un serveur Minecraft (vanilla, Paper, Fabric, Forge, NeoForge, modpack Modrinth) ou Hytale, ou importe un serveur existant.")
+            RichText::new(tr!("Crée un serveur Minecraft (vanilla, Paper, Fabric, Forge, NeoForge, modpack Modrinth) ou Hytale, ou importe un serveur existant.", "Create a Minecraft server (vanilla, Paper, Fabric, Forge, NeoForge, Modrinth modpack) or a Hytale server, or import an existing one."))
                 .color(theme::MUTED),
         );
         ui.add_space(12.0);
-        if ui.add(theme::primary("+  Créer mon premier serveur")).clicked() {
+        if ui.add(theme::primary(tr!("+  Créer mon premier serveur", "+  Create my first server"))).clicked() {
             app.create = Some(create::CreateDialog::new());
         }
     });
@@ -243,9 +255,9 @@ fn server_page(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         for (tab, label) in [
             (Tab::Console, "Console"),
             (Tab::Config, "Configuration"),
-            (Tab::Content, "Mods / Plugins"),
-            (Tab::Resources, "Ressources"),
-            (Tab::Backups, "Sauvegardes"),
+            (Tab::Content, tr!("Mods / Plugins", "Mods / Plugins")),
+            (Tab::Resources, tr!("Ressources", "Resources")),
+            (Tab::Backups, tr!("Sauvegardes", "Backups")),
         ] {
             let on = app.server_view.tab == tab;
             let text = RichText::new(label).color(if on { theme::ACCENT } else { theme::TEXT });
@@ -276,34 +288,34 @@ fn header(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if !app.target.is_remote()
                 && ui
-                    .button("Dossier")
-                    .on_hover_text("Ouvrir le dossier du serveur")
+                    .button(tr!("Dossier", "Folder"))
+                    .on_hover_text(tr!("Ouvrir le dossier du serveur", "Open the server folder"))
                     .clicked()
             {
                 super::open_folder(&s.dir);
             }
             let id = s.id.0.clone();
             if !app.can("start_server") {
-                theme::badge(ui, "lecture seule", theme::MUTED)
-                    .on_hover_text("Ton code ne permet pas de démarrer/arrêter : demande un code Opérateur à l'hôte");
+                theme::badge(ui, tr!("lecture seule", "read-only"), theme::MUTED)
+                    .on_hover_text(tr!("Ton code ne permet pas de démarrer/arrêter : demande un code Opérateur à l'hôte", "Your code does not allow starting/stopping: ask the host for an Operator code"));
             } else if s.state.is_alive() {
                 if ui
-                    .add(theme::danger("✖ Tuer"))
-                    .on_hover_text("Arrêt brutal")
+                    .add(theme::danger(tr!("✖ Tuer", "✖ Kill")))
+                    .on_hover_text(tr!("Arrêt brutal", "Hard stop"))
                     .clicked()
                 {
                     let r = app.target.kill(&id);
-                    app.report("Processus tué", r);
+                    app.report(tr!("Processus tué", "Process killed"), r);
                 }
-                if ui.button("↻ Redémarrer").clicked() {
+                if ui.button(tr!("↻ Redémarrer", "↻ Restart")).clicked() {
                     app.target.spawn(Request::RestartServer { server: id });
-                } else if ui.button("■ Arrêter").clicked() {
+                } else if ui.button(tr!("■ Arrêter", "■ Stop")).clicked() {
                     let r = app.target.stop(&s.id.0);
-                    app.report("Arrêt demandé", r);
+                    app.report(tr!("Arrêt demandé", "Stop requested"), r);
                 }
-            } else if ui.add(theme::primary("▶ Démarrer")).clicked() {
+            } else if ui.add(theme::primary(tr!("▶ Démarrer", "▶ Start"))).clicked() {
                 let r = app.target.start(&id);
-                app.report("Démarrage…", r);
+                app.report(tr!("Démarrage…", "Starting…"), r);
                 app.server_view.tab = Tab::Console;
             }
         });
@@ -315,28 +327,35 @@ fn header(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
                 Game::Minecraft => ("TCP", 25565),
                 Game::Hytale => ("UDP", mcsm_core::model::HYTALE_DEFAULT_PORT),
             };
-            ui.label(muted(format!(
+            ui.label(muted(trf!(
+                "Port {proto} {}",
                 "Port {proto} {}",
                 s.port.unwrap_or(default_port)
             )));
-            ui.label(muted(format!(
+            ui.label(muted(trf!(
                 "· RAM {} / {} Mio",
+                "· RAM {} / {} MiB",
                 d.rss_mb.map_or_else(|| "—".to_owned(), |r| r.to_string()),
                 d.config.memory.max_mb()
             )));
             if let Some(up) = d.uptime_secs {
-                ui.label(muted(format!(
+                ui.label(muted(trf!(
                     "· en ligne depuis {}h{:02}",
+                    "· online for {}h{:02}",
                     up / 3600,
                     (up % 3600) / 60
                 )));
             }
             ui.label(muted(d.java.as_ref().map_or_else(
-                || "· ⚠ aucun Java compatible".to_owned(),
+                || tr!("· ⚠ aucun Java compatible", "· ⚠ no compatible Java").to_owned(),
                 |j| format!("· {}", j.display()),
             )));
             if !s.players.is_empty() {
-                ui.label(muted(format!("· joueurs : {}", s.players.join(", "))));
+                ui.label(muted(trf!(
+                    "· joueurs : {}",
+                    "· players: {}",
+                    s.players.join(", ")
+                )));
             }
         });
     }
@@ -348,24 +367,24 @@ fn delete_dialog(app: &mut App, ctx: &egui::Context, s: &ServerSummary) {
     };
     let mut open = true;
     let mut decision = None;
-    egui::Window::new(format!("Retirer « {} » ?", s.name))
+    egui::Window::new(trf!("Retirer « {} » ?", "Remove “{}”?", s.name))
         .collapsible(false)
         .resizable(false)
         .open(&mut open)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
-            ui.label("Le serveur sera retiré de MCSM.");
-            ui.checkbox(&mut delete_files, "Supprimer aussi ses fichiers (mondes compris) — irréversible");
+            ui.label(tr!("Le serveur sera retiré de MCSM.", "The server will be removed from MCSM."));
+            ui.checkbox(&mut delete_files, tr!("Supprimer aussi ses fichiers (mondes compris) — irréversible", "Also delete its files (worlds included) — irreversible"));
             ui.label(
-                RichText::new("Les serveurs importés depuis un autre dossier ne sont jamais supprimés du disque.")
+                RichText::new(tr!("Les serveurs importés depuis un autre dossier ne sont jamais supprimés du disque.", "Servers imported from another folder are never deleted from disk."))
                     .small()
                     .color(theme::MUTED),
             );
             ui.horizontal(|ui| {
-                if ui.add(theme::danger("Confirmer")).clicked() {
+                if ui.add(theme::danger(tr!("Confirmer", "Confirm"))).clicked() {
                     decision = Some(true);
                 }
-                if ui.button("Annuler").clicked() {
+                if ui.button(tr!("Annuler", "Cancel")).clicked() {
                     decision = Some(false);
                 }
             });
@@ -375,7 +394,7 @@ fn delete_dialog(app: &mut App, ctx: &egui::Context, s: &ServerSummary) {
         Some(true) => {
             let r = app.target.delete(&s.id.0, delete_files);
             app.server_view.confirm_delete = None;
-            app.report("Serveur retiré", r);
+            app.report(tr!("Serveur retiré", "Server removed"), r);
             app.refresh(true);
         }
         Some(false) => app.server_view.confirm_delete = None,

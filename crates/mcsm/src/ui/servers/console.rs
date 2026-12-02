@@ -1,5 +1,6 @@
 //! Onglet Console.
 
+use mcsm_core::tr;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText, Stroke};
@@ -21,8 +22,14 @@ pub(super) fn console(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         hytale::auth_banner(app, ui, s, &d);
     }
     let hint = match s.flavor.game() {
-        Game::Minecraft => "Commande — ex. say Bonjour, op Steve, gamerule keepInventory true",
-        Game::Hytale => "Commande — ex. auth status, help, op add <joueur>, stop",
+        Game::Minecraft => tr!(
+            "Commande — ex. say Bonjour, op Steve, gamerule keepInventory true",
+            "Command — e.g. say Hello, op Steve, gamerule keepInventory true"
+        ),
+        Game::Hytale => tr!(
+            "Commande — ex. auth status, help, op add <joueur>, stop",
+            "Command — e.g. auth status, help, op add <player>, stop"
+        ),
     };
     let can_send = app.can("send_command");
     let view = &mut app.server_view;
@@ -53,9 +60,12 @@ pub(super) fn console(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             ui.set_width(ui.available_width());
             if view.console.is_empty() {
                 ui.label(
-                    RichText::new("Console vide — démarre le serveur pour voir sa sortie ici.")
-                        .color(theme::MUTED)
-                        .monospace(),
+                    RichText::new(tr!(
+                        "Console vide — démarre le serveur pour voir sa sortie ici.",
+                        "Empty console — start the server to see its output here."
+                    ))
+                    .color(theme::MUTED)
+                    .monospace(),
                 );
                 return;
             }
@@ -90,7 +100,9 @@ pub(super) fn console(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
                 .desired_width(ui.available_width() - 110.0),
         );
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let send = ui.add_enabled(alive, theme::primary("Envoyer")).clicked();
+        let send = ui
+            .add_enabled(alive, theme::primary(tr!("Envoyer", "Send")))
+            .clicked();
         if (enter || send) && !view.input.trim().is_empty() {
             to_send = Some(std::mem::take(&mut view.input));
             edit.request_focus();

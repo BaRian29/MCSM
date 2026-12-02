@@ -1,5 +1,6 @@
 //! Emplacements XDG utilisés par MCSM.
 
+use crate::tr;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, IoContext, Result};
@@ -30,7 +31,15 @@ impl Paths {
         if let Some(home) = std::env::var_os("MCSM_HOME") {
             return Ok(Self::rooted(Path::new(&home)));
         }
-        let missing = || Error::Invalid("impossible de localiser les répertoires XDG".into());
+        let missing = || {
+            Error::Invalid(
+                tr!(
+                    "impossible de localiser les répertoires XDG",
+                    "cannot locate the XDG directories"
+                )
+                .into(),
+            )
+        };
         let config = dirs::config_dir().ok_or_else(missing)?.join("mcsm");
         let data = dirs::data_dir().ok_or_else(missing)?.join("mcsm");
         let cache = dirs::cache_dir().ok_or_else(missing)?.join("mcsm");

@@ -1,5 +1,6 @@
 //! Client HTTP minimal (bloquant) avec téléchargements vérifiés.
 
+use crate::trf;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -140,8 +141,9 @@ pub fn download(
     let mut response = agent().get(url).call().map_err(|e| http_err(url, &e))?;
     let total = response.body().content_length();
     let too_big = || {
-        Error::Invalid(format!(
+        Error::Invalid(trf!(
             "téléchargement refusé : {url} dépasse {} Gio",
+            "download refused: {url} exceeds {} GiB",
             MAX_DOWNLOAD / 1024 / 1024 / 1024
         ))
     };
@@ -208,9 +210,11 @@ pub fn urlencode(raw: &str) -> String {
 /// Formate un nombre d'octets.
 #[must_use]
 pub fn human_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["o", "Kio", "Mio", "Gio"];
-    let (value, unit) = UNITS.iter().skip(1).fold(
-        (bytes, UNITS.first().copied().unwrap_or("o")),
+    const FR: [&str; 4] = ["o", "Kio", "Mio", "Gio"];
+    const EN: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let units = if crate::i18n::is_english() { EN } else { FR };
+    let (value, unit) = units.iter().skip(1).fold(
+        (bytes, units.first().copied().unwrap_or("o")),
         |(v, u), next| if v >= 1024 { (v / 1024, *next) } else { (v, u) },
     );
     format!("{value} {unit}")

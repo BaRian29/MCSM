@@ -1,5 +1,6 @@
 //! Commandes en ligne : pilotage de ce PC (via l'instance ouverte) ou d'un hôte distant.
 
+use mcsm_core::{tr, trf};
 use std::time::Duration;
 
 use mcsm_core::control::{Client, Request};
@@ -25,7 +26,10 @@ impl Target {
             None => Self::Local(paths.clone()),
             Some(name) => {
                 let profile = Profiles::load(paths)?.get(name).cloned().ok_or_else(|| {
-                    anyhow::anyhow!("hôte distant inconnu : {name} (voir `mcsm remote list`)")
+                    anyhow::anyhow!(trf!(
+                        "hôte distant inconnu : {name} (voir `mcsm remote list`)",
+                        "unknown remote host: {name} (see `mcsm remote list`)"
+                    ))
                 })?;
                 Self::Remote(Box::new(Link::new(profile)))
             }
@@ -54,17 +58,27 @@ impl Target {
 pub fn list(target: &Target) -> anyhow::Result<()> {
     let servers: Vec<ServerSummary> = serde_json::from_value(target.call(&Request::ListServers)?)?;
     if servers.is_empty() {
-        println!("Aucun serveur. Lance `mcsm` pour en créer un.");
+        println!(
+            "{}",
+            tr!(
+                "Aucun serveur. Lance `mcsm` pour en créer un.",
+                "No server. Run `mcsm` to create one."
+            )
+        );
     }
     for s in servers {
         println!(
-            "{:<24} {:<10} {:<9} {:<8} {:>2} joueur(s)  {}",
-            terminal_safe(&s.id.0),
-            s.state.label(),
-            s.flavor.label(),
-            terminal_safe(&s.mc_version),
-            s.players.len(),
-            terminal_safe(&s.dir.display().to_string())
+            "{}",
+            trf!(
+                "{:<24} {:<10} {:<9} {:<8} {:>2} joueur(s)  {}",
+                "{:<24} {:<10} {:<9} {:<8} {:>2} player(s)  {}",
+                terminal_safe(&s.id.0),
+                s.state.label(),
+                s.flavor.label(),
+                terminal_safe(&s.mc_version),
+                s.players.len(),
+                terminal_safe(&s.dir.display().to_string())
+            )
         );
     }
     Ok(())
@@ -127,18 +141,29 @@ pub fn remote_pair(
     if let Some(expected) = fingerprint {
         // Empreinte fournie : elle doit correspondre exactement.
         if normalize_fingerprint(expected) != normalize_fingerprint(&fp) {
-            anyhow::bail!(
-                "empreinte différente de celle attendue — possible usurpation (reçue : {fp})"
-            );
+            anyhow::bail!(trf!(
+                "empreinte différente de celle attendue — possible usurpation (reçue : {fp})",
+                "fingerprint differs from the expected one — possible impersonation (received: {fp})"
+            ));
         }
     } else {
         // Sinon, l'utilisateur la compare avant que le moindre secret ne parte.
         println!(
-            "Hôte « {} » — empreinte TLS :\n  {fp}\nCompare-la avec celle affichée sur l'hôte (`mcsm host status`).",
-            terminal_safe(&host)
+            "{}",
+            trf!(
+                "Hôte « {} » — empreinte TLS :\n  {fp}\nCompare-la avec celle affichée sur l'hôte (`mcsm host status`).",
+                "Host “{}” — TLS fingerprint:\n  {fp}\nCompare it with the one shown on the host (`mcsm host status`).",
+                terminal_safe(&host)
+            )
         );
-        if !confirm("Elle est identique ? Tape « oui » pour appairer : ")? {
-            anyhow::bail!("appairage annulé (empreinte non confirmée)");
+        if !confirm(tr!(
+            "Elle est identique ? Tape « oui » pour appairer : ",
+            "Is it identical? Type “yes” to pair: "
+        ))? {
+            anyhow::bail!(tr!(
+                "appairage annulé (empreinte non confirmée)",
+                "pairing cancelled (fingerprint not confirmed)"
+            ));
         }
     }
     let profile = remote::Client::pair(name.unwrap_or_default(), address, code, Some(&fp))?;
@@ -151,9 +176,19 @@ pub fn remote_pair(
         .and_then(|p| p.role)
         .map_or("?", Role::label);
     println!(
-        "✔ Appairé sous le nom « {saved} » avec le rôle {role}. Le code n'est pas conservé (jeton Argon2id uniquement)."
+        "{}",
+        trf!(
+            "✔ Appairé sous le nom « {saved} » avec le rôle {role}. Le code n'est pas conservé (jeton Argon2id uniquement).",
+            "✔ Paired as “{saved}” with the {role} role. The code is not kept (Argon2id token only)."
+        )
     );
-    println!("  Exemple : mcsm --remote \"{saved}\" list");
+    println!(
+        "{}",
+        trf!(
+            "  Exemple : mcsm --remote \"{saved}\" list",
+            "  Example: mcsm --remote \"{saved}\" list"
+        )
+    );
     Ok(())
 }
 
@@ -164,7 +199,13 @@ pub fn remote_pair(
 pub fn remote_list(paths: &Paths) -> anyhow::Result<()> {
     let profiles = Profiles::load(paths)?;
     if profiles.hosts.is_empty() {
-        println!("Aucun hôte. Utilise `mcsm remote pair <adresse> <code>`.");
+        println!(
+            "{}",
+            tr!(
+                "Aucun hôte. Utilise `mcsm remote pair <adresse> <code>`.",
+                "No host. Use `mcsm remote pair <address> <code>`."
+            )
+        );
     }
     for p in profiles.hosts {
         println!("{:<20} {:<28} {}", p.name, p.address, p.fingerprint);
@@ -184,9 +225,9 @@ pub fn remote_forget(paths: &Paths, name: &str) -> anyhow::Result<()> {
     println!(
         "{}",
         if profiles.hosts.len() < before {
-            "Hôte oublié."
+            tr!("Hôte oublié.", "Host forgotten.")
         } else {
-            "Hôte inconnu."
+            tr!("Hôte inconnu.", "Unknown host.")
         }
     );
     Ok(())
@@ -201,9 +242,10 @@ pub fn parse_role(text: &str) -> anyhow::Result<Role> {
         "viewer" | "lecture" | "read" => Ok(Role::Viewer),
         "operator" | "operateur" | "opérateur" | "op" => Ok(Role::Operator),
         "admin" => Ok(Role::Admin),
-        other => Err(anyhow::anyhow!(
-            "rôle inconnu : {other} (viewer, operator ou admin)"
-        )),
+        other => Err(anyhow::anyhow!(trf!(
+            "rôle inconnu : {other} (viewer, operator ou admin)",
+            "unknown role: {other} (viewer, operator or admin)"
+        ))),
     }
 }
 
@@ -219,12 +261,29 @@ pub fn host_code(paths: &Paths, label: &str, role: Role) -> anyhow::Result<()> {
     manager.update_global(|g| g.remote = settings)?;
     let identity = Identity::load_or_create(paths)?;
     println!(
-        "Code « {label} » — rôle {} ({}) — affiché une seule fois :\n\n    {code}\n",
-        role.label(),
-        role.description()
+        "{}",
+        trf!(
+            "Code « {label} » — rôle {} ({}) — affiché une seule fois :\n\n    {code}\n",
+            "Code “{label}” — role {} ({}) — shown only once:\n\n    {code}\n",
+            role.label(),
+            role.description()
+        )
     );
-    println!("Empreinte de cet hôte : {}", identity.fingerprint());
-    println!("Les autres codes restent valides. Révocation : `mcsm host revoke <id>`.");
+    println!(
+        "{}",
+        trf!(
+            "Empreinte de cet hôte : {}",
+            "Fingerprint of this host: {}",
+            identity.fingerprint()
+        )
+    );
+    println!(
+        "{}",
+        tr!(
+            "Les autres codes restent valides. Révocation : `mcsm host revoke <id>`.",
+            "Other codes remain valid. Revocation: `mcsm host revoke <id>`."
+        )
+    );
     Ok(())
 }
 
@@ -235,7 +294,13 @@ pub fn host_code(paths: &Paths, label: &str, role: Role) -> anyhow::Result<()> {
 pub fn host_codes(paths: &Paths) -> anyhow::Result<()> {
     let codes = Manager::open(paths.clone())?.global().remote.active_codes();
     if codes.is_empty() {
-        println!("Aucun code. `mcsm host code --label \"PC de Léo\" --role operator`");
+        println!(
+            "{}",
+            tr!(
+                "Aucun code. `mcsm host code --label \"PC de Léo\" --role operator`",
+                "No code. `mcsm host code --label \"Leo's PC\" --role operator`"
+            )
+        );
     }
     for c in codes {
         println!(
@@ -266,9 +331,15 @@ pub fn host_revoke(paths: &Paths, id: Option<&str>) -> anyhow::Result<()> {
     println!(
         "{}",
         if done {
-            "Révoqué — les sessions concernées sont coupées."
+            tr!(
+                "Révoqué — les sessions concernées sont coupées.",
+                "Revoked — the affected sessions are closed."
+            )
         } else {
-            "Code inconnu (voir `mcsm host codes`)."
+            tr!(
+                "Code inconnu (voir `mcsm host codes`).",
+                "Unknown code (see `mcsm host codes`)."
+            )
         }
     );
     Ok(())
@@ -307,26 +378,49 @@ pub fn host_status(paths: &Paths) -> anyhow::Result<()> {
     let settings = Manager::open(paths.clone())?.global().remote;
     let identity = Identity::load_or_create(paths)?;
     println!(
-        "Accès distant : {}",
-        if settings.enabled {
-            "activé"
-        } else {
-            "désactivé"
-        }
+        "{}",
+        trf!(
+            "Accès distant : {}",
+            "Remote access: {}",
+            if settings.enabled {
+                tr!("activé", "enabled")
+            } else {
+                tr!("désactivé", "disabled")
+            }
+        )
     );
-    println!("Écoute       : {}", settings.bind);
     println!(
-        "Code         : {}",
-        if settings.has_code() {
-            format!(
-                "{} actif(s) (hachés) — `mcsm host codes`",
-                settings.active_codes().len()
-            )
-        } else {
-            "aucun — `mcsm host code --label <nom> --role <rôle>`".to_owned()
-        }
+        "{}",
+        trf!("Écoute       : {}", "Listen       : {}", settings.bind)
     );
-    println!("Empreinte    : {}", identity.fingerprint());
+    println!(
+        "{}",
+        trf!(
+            "Code         : {}",
+            "Code         : {}",
+            if settings.has_code() {
+                trf!(
+                    "{} actif(s) (hachés) — `mcsm host codes`",
+                    "{} active (hashed) — `mcsm host codes`",
+                    settings.active_codes().len()
+                )
+            } else {
+                tr!(
+                    "aucun — `mcsm host code --label <nom> --role <rôle>`",
+                    "none — `mcsm host code --label <name> --role <role>`"
+                )
+                .to_owned()
+            }
+        )
+    );
+    println!(
+        "{}",
+        trf!(
+            "Empreinte    : {}",
+            "Fingerprint  : {}",
+            identity.fingerprint()
+        )
+    );
     Ok(())
 }
 
@@ -357,9 +451,10 @@ fn normalize_fingerprint(fp: &str) -> String {
 fn confirm(question: &str) -> anyhow::Result<bool> {
     use std::io::{IsTerminal as _, Write as _};
     if !std::io::stdin().is_terminal() {
-        anyhow::bail!(
-            "terminal non interactif : passe l'empreinte vérifiée avec --fingerprint \"XXXX XXXX …\""
-        );
+        anyhow::bail!(tr!(
+            "terminal non interactif : passe l'empreinte vérifiée avec --fingerprint \"XXXX XXXX …\"",
+            "non-interactive terminal: pass the verified fingerprint with --fingerprint \"XXXX XXXX …\""
+        ));
     }
     print!("{question}");
     std::io::stdout().flush()?;

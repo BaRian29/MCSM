@@ -1,5 +1,6 @@
 //! Client Modrinth : recherche et installation de mods/plugins (avec dépendances) et de modpacks.
 
+use crate::trf;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -181,8 +182,9 @@ pub fn best_version(project: &str, loaders: &[&str], mc: Option<&str>) -> Result
         .or_else(|| list.first())
         .cloned()
         .ok_or_else(|| {
-            Error::NoVersion(format!(
+            Error::NoVersion(trf!(
                 "« {project} » n'a pas de version pour {} / {}",
+                "“{project}” has no version for {} / {}",
                 loaders.join(","),
                 mc.unwrap_or("?")
             ))
@@ -232,16 +234,20 @@ impl Installer<'_> {
         if !self.seen.insert(version.project_id.clone()) {
             return Ok(());
         }
-        let file = version
-            .primary_file()
-            .ok_or_else(|| Error::NoVersion(format!("{} : aucun fichier", version.name)))?;
+        let file = version.primary_file().ok_or_else(|| {
+            Error::NoVersion(trf!("{} : aucun fichier", "{}: no file", version.name))
+        })?;
         // Nom venu du réseau : jamais de chemin.
         if file.filename.contains(['/', '\\']) || file.filename.starts_with('.') {
             return Err(Error::UnsafePath(file.filename.clone()));
         }
         let dest = self.dir.join(&file.filename);
         if !dest.exists() {
-            (self.step)(&format!("Téléchargement de {}", file.filename));
+            (self.step)(&trf!(
+                "Téléchargement de {}",
+                "Downloading {}",
+                file.filename
+            ));
             http::download(&file.url, &dest, Some(&file.hashes.best()), &|_, _| {})?;
             self.installed.push(file.filename.clone());
         }

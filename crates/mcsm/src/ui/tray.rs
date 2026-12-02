@@ -14,6 +14,7 @@ use eframe::egui;
 use ksni::blocking::TrayMethods as _;
 use mcsm_core::manager::Manager;
 use mcsm_core::sync::lock;
+use mcsm_core::{tr, trf};
 
 /// Demande venant de l'icône.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +32,7 @@ pub struct Shell {
     window: Arc<Mutex<Option<egui::Context>>>,
     /// Quitter pour de bon à la prochaine fermeture de fenêtre.
     exit: AtomicBool,
-    _handle: ksni::blocking::Handle<McsmTray>,
+    handle: ksni::blocking::Handle<McsmTray>,
 }
 
 impl Shell {
@@ -50,7 +51,11 @@ impl Shell {
             Ok(h) => h,
             Err(e) => {
                 eprintln!(
-                    "mcsm : pas d'icône de notification ({e}) — fermer la fenêtre quittera MCSM"
+                    "{}",
+                    trf!(
+                        "mcsm : pas d'icône de notification ({e}) — fermer la fenêtre quittera MCSM",
+                        "mcsm: no tray icon ({e}) — closing the window will quit MCSM"
+                    )
                 );
                 return None;
             }
@@ -59,10 +64,15 @@ impl Shell {
             events: Mutex::new(rx),
             window,
             exit: AtomicBool::new(false),
-            _handle: handle.clone(),
+            handle: handle.clone(),
         });
         spawn_status_updater(Arc::downgrade(manager), handle, running);
         Some(shell)
+    }
+
+    /// Redessine le menu et l'infobulle (après un changement de langue).
+    pub fn refresh_menu(&self) {
+        self.handle.update(|_| ());
     }
 
     /// Fenêtre ouverte (ou fermée avec `None`).
@@ -133,9 +143,9 @@ impl McsmTray {
 
     fn status_line(&self) -> String {
         match self.running.load(Ordering::Relaxed) {
-            0 => "Aucun serveur en ligne".to_owned(),
-            1 => "1 serveur en ligne".to_owned(),
-            n => format!("{n} serveurs en ligne"),
+            0 => tr!("Aucun serveur en ligne", "No server online").to_owned(),
+            1 => tr!("1 serveur en ligne", "1 server online").to_owned(),
+            n => trf!("{n} serveurs en ligne", "{n} servers online"),
         }
     }
 }
@@ -171,8 +181,9 @@ impl ksni::Tray for McsmTray {
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
             title: "MCSM".into(),
-            description: format!(
+            description: trf!(
                 "{} — clic gauche : afficher, clic droit : quitter",
+                "{} — left click: show, right click: quit",
                 self.status_line()
             ),
             ..Default::default()
@@ -187,7 +198,7 @@ impl ksni::Tray for McsmTray {
         use ksni::menu::{MenuItem, StandardItem};
         vec![
             StandardItem {
-                label: "Afficher MCSM".into(),
+                label: tr!("Afficher MCSM", "Show MCSM").into(),
                 icon_name: "window-restore".into(),
                 activate: Box::new(|t: &mut Self| t.send(TrayEvent::Show)),
                 ..Default::default()
@@ -201,7 +212,7 @@ impl ksni::Tray for McsmTray {
             .into(),
             MenuItem::Separator,
             StandardItem {
-                label: "Quitter".into(),
+                label: tr!("Quitter", "Quit").into(),
                 icon_name: "application-exit".into(),
                 activate: Box::new(|t: &mut Self| t.send(TrayEvent::Quit)),
                 ..Default::default()

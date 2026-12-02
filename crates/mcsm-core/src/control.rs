@@ -1,5 +1,6 @@
 //! Protocole de contrôle (JSON par ligne sur socket Unix) partagé par la GUI, la CLI et le serveur MCP.
 
+use crate::{tr, trf};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -445,7 +446,7 @@ impl Request {
 
 fn to_value<T: Serialize>(v: &T) -> Result<Value> {
     serde_json::to_value(v).map_err(|source| Error::Json {
-        context: "réponse".into(),
+        context: tr!("réponse", "response").into(),
         source,
     })
 }
@@ -455,7 +456,7 @@ fn decode_b64(data: &str, what: &str) -> Result<Vec<u8>> {
     use base64::Engine as _;
     base64::engine::general_purpose::STANDARD
         .decode(data.as_bytes())
-        .map_err(|e| Error::Invalid(format!("{what} mal encodé : {e}")))
+        .map_err(|e| Error::Invalid(trf!("{what} mal encodé : {e}", "{what} badly encoded: {e}")))
 }
 
 /// Exécute une requête sur le gestionnaire.
@@ -473,12 +474,15 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
         Request::StartServer { server } => {
             m.start(&server)?;
             Ok(
-                json!({"started": server, "hint": "utilise wait_until_ready pour attendre la fin du démarrage"}),
+                json!({"started": server, "hint": tr!("utilise wait_until_ready pour attendre la fin du démarrage", "use wait_until_ready to wait for startup to finish")}),
             )
         }
         Request::StopServer { server } => m.stop(&server).map(|()| json!({"stopping": server})),
         Request::RestartServer { server } => {
-            m.tracked(format!("Redémarrage de {server}"), |_| m.restart(&server))?;
+            m.tracked(
+                trf!("Redémarrage de {server}", "Restarting {server}"),
+                |_| m.restart(&server),
+            )?;
             Ok(json!({"restarted": server}))
         }
         Request::KillServer { server } => m.kill(&server).map(|()| json!({"killed": server})),
@@ -519,10 +523,16 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
         Request::CreateServer(spec) => {
             let title = match &spec.flavor {
                 install::FlavorRequest::Hytale { patchline } => {
-                    format!("Création de {} (Hytale {})", spec.name, patchline.label())
+                    trf!(
+                        "Création de {} (Hytale {})",
+                        "Creating {} (Hytale {})",
+                        spec.name,
+                        patchline.label()
+                    )
                 }
-                other => format!(
+                other => trf!(
                     "Création de {} ({} {})",
+                    "Creating {} ({} {})",
                     spec.name,
                     other.kind(),
                     spec.mc_version
@@ -537,24 +547,27 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             memory_mb,
             accept_eula,
         } => {
-            let summary = m.tracked(format!("Import du modpack {project}"), |step| {
-                m.import_modrinth_pack(
-                    &project,
-                    mc_version.as_deref(),
-                    name.as_deref(),
-                    memory_mb,
-                    accept_eula,
-                    step,
-                )
-            })?;
+            let summary = m.tracked(
+                trf!("Import du modpack {project}", "Importing modpack {project}"),
+                |step| {
+                    m.import_modrinth_pack(
+                        &project,
+                        mc_version.as_deref(),
+                        name.as_deref(),
+                        memory_mb,
+                        accept_eula,
+                        step,
+                    )
+                },
+            )?;
             to_value(&summary)
         }
         Request::ImportExisting { path, name } => {
             to_value(&m.import_existing(&path, name.as_deref())?)
         }
-        Request::AcceptEula { server } => {
-            m.accept_eula(&server).map(|()| json!({"eula": "acceptée"}))
-        }
+        Request::AcceptEula { server } => m
+            .accept_eula(&server)
+            .map(|()| json!({"eula": tr!("acceptée", "accepted")})),
         Request::GetProperties { server } => {
             let map: BTreeMap<String, String> = m.properties(&server)?.into_iter().collect();
             to_value(&map)
@@ -562,7 +575,9 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
         Request::SetProperties { server, properties } => {
             let changes: Vec<(String, String)> = properties.into_iter().collect();
             m.set_properties(&server, &changes)?;
-            Ok(json!({"updated": changes.len(), "note": "redémarre le serveur pour appliquer"}))
+            Ok(
+                json!({"updated": changes.len(), "note": tr!("redémarre le serveur pour appliquer", "restart the server to apply")}),
+            )
         }
         Request::UpdateSettings {
             server,
@@ -580,16 +595,18 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
                 .filter(|p| !p.as_os_str().is_empty() && current.java_path.as_ref() != Some(*p))
                 && !m.javas().iter().any(|j| &j.path == path)
             {
-                return Err(Error::Invalid(format!(
+                return Err(Error::Invalid(trf!(
                     "{} n'est pas une JVM détectée (voir list_java)",
+                    "{} is not a detected JVM (see list_java)",
                     path.display()
                 )));
             }
             if let Some(args) = &jvm_args {
                 let refused = crate::jvmargs::rejected(args, &current.jvm_args);
                 if !refused.is_empty() {
-                    return Err(Error::Invalid(format!(
+                    return Err(Error::Invalid(trf!(
                         "arguments JVM refusés par sécurité (ils peuvent exécuter du code sur l'hôte) : {} — ils ne peuvent être ajoutés que depuis l'interface de l'hôte",
+                        "JVM arguments refused for security (they can run code on the host): {} — they can only be added from the host's interface",
                         refused.join(" ")
                     )));
                 }
@@ -613,11 +630,15 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
         Request::ListContent { server } => to_value(&m.content(&server)?),
         Request::SearchContent { server, query } => to_value(&m.search_content(&server, &query)?),
         Request::InstallContent { server, project } => {
-            let files = m.tracked(format!("Installation de {project} sur {server}"), |step| {
-                m.install_content(&server, &project, step)
-            })?;
+            let files = m.tracked(
+                trf!(
+                    "Installation de {project} sur {server}",
+                    "Installing {project} on {server}"
+                ),
+                |step| m.install_content(&server, &project, step),
+            )?;
             Ok(
-                json!({"installed": files, "note": "redémarre le serveur pour charger les nouveaux mods"}),
+                json!({"installed": files, "note": tr!("redémarre le serveur pour charger les nouveaux mods", "restart the server to load the new mods")}),
             )
         }
         Request::SetContentEnabled {
@@ -631,9 +652,10 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             .remove_content(&server, &file)
             .map(|()| json!({"removed": file})),
         Request::Backup { server } => {
-            let file = m.tracked(format!("Sauvegarde de {server}"), |step| {
-                m.backup(&server, step)
-            })?;
+            let file = m.tracked(
+                trf!("Sauvegarde de {server}", "Backing up {server}"),
+                |step| m.backup(&server, step),
+            )?;
             Ok(json!({"backup": file}))
         }
         Request::ListBackups { server } => to_value(&m.backups(&server)?),
@@ -675,7 +697,7 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
         } => {
             let w = m.write_file(&server, &path, &content)?;
             Ok(
-                json!({"written": w, "note": "les fichiers de config sont relus au redémarrage du serveur"}),
+                json!({"written": w, "note": tr!("les fichiers de config sont relus au redémarrage du serveur", "config files are re-read when the server restarts")}),
             )
         }
         Request::EditFile {
@@ -726,9 +748,10 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
                 chrono::Local::now().format("%H%M%S%f")
             ));
             std::fs::write(&path, bytes).at(&path)?;
-            let result = m.tracked(format!("Import de {file_name}"), |step| {
-                m.import_mrpack(&path, name.as_deref(), memory_mb, accept_eula, step)
-            });
+            let result = m.tracked(
+                trf!("Import de {file_name}", "Importing {file_name}"),
+                |step| m.import_mrpack(&path, name.as_deref(), memory_mb, accept_eula, step),
+            );
             crate::fsutil::remove_leftover(&path);
             to_value(&result?)
         }
@@ -737,19 +760,22 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             file,
             data_b64,
         } => {
-            let added = m.tracked(format!("Ajout de {file} sur {server}"), |step| {
-                step("Décodage");
-                let bytes = decode_b64(&data_b64, "fichier")?;
-                step("Écriture");
-                m.add_content_file(&server, &file, &bytes)
-            })?;
+            let added = m.tracked(
+                trf!("Ajout de {file} sur {server}", "Adding {file} to {server}"),
+                |step| {
+                    step(tr!("Décodage", "Decoding"));
+                    let bytes = decode_b64(&data_b64, "fichier")?;
+                    step(tr!("Écriture", "Writing"));
+                    m.add_content_file(&server, &file, &bytes)
+                },
+            )?;
             Ok(json!({"added": added}))
         }
         Request::HytaleLogin { server } => {
             m.hytale_login(&server)?;
             Ok(json!({
                 "requested": server,
-                "hint": "l'URL d'autorisation apparaît dans les logs et dans server_info.auth_url (valable 15 min)"
+                "hint": tr!("l'URL d'autorisation apparaît dans les logs et dans server_info.auth_url (valable 15 min)", "the authorization URL appears in the logs and in server_info.auth_url (valid 15 min)")
             }))
         }
         Request::ConfigureHytale {
@@ -759,9 +785,13 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             backup_minutes,
         } => to_value(&m.configure_hytale(&server, port, auth_mode, backup_minutes)?),
         Request::UpdateHytale { server } => {
-            let message = m.tracked(format!("Mise à jour Hytale de {server}"), |step| {
-                m.update_hytale(&server, step)
-            })?;
+            let message = m.tracked(
+                trf!(
+                    "Mise à jour Hytale de {server}",
+                    "Updating Hytale on {server}"
+                ),
+                |step| m.update_hytale(&server, step),
+            )?;
             Ok(json!({"updated": message}))
         }
         Request::ClearJobs => {
@@ -797,21 +827,21 @@ pub fn respond_value(manager: &Manager, line: &str) -> Value {
 /// Réponse illisible ou erreur renvoyée par l'hôte.
 pub fn parse_wire(line: &str) -> Result<Value> {
     let wire: Wire = serde_json::from_str(line).map_err(|source| Error::Json {
-        context: "réponse de l'hôte".into(),
+        context: tr!("réponse de l'hôte", "host response").into(),
         source,
     })?;
     if wire.ok {
         Ok(wire.data.unwrap_or(Value::Null))
     } else {
-        Err(Error::Invalid(
-            wire.error.unwrap_or_else(|| "erreur inconnue".into()),
-        ))
+        Err(Error::Invalid(wire.error.unwrap_or_else(|| {
+            tr!("erreur inconnue", "unknown error").into()
+        })))
     }
 }
 
 fn respond(manager: &Manager, line: &str) -> Wire {
     let result = serde_json::from_str::<Request>(line)
-        .map_err(|e| Error::Invalid(format!("requête invalide : {e}")))
+        .map_err(|e| Error::Invalid(trf!("requête invalide : {e}", "invalid request: {e}")))
         .and_then(|req| handle(manager, req));
     match result {
         Ok(data) => Wire {
@@ -905,7 +935,7 @@ impl Client {
     /// Erreur de transport ou erreur renvoyée par l'hôte.
     pub fn call(&mut self, req: &Request) -> Result<Value> {
         let text = serde_json::to_string(req).map_err(|source| Error::Json {
-            context: "requête".into(),
+            context: tr!("requête", "request").into(),
             source,
         })?;
         // Connexion rompue en cours d'échange : l'hôte s'est arrêté, quelle qu'en soit la cause.

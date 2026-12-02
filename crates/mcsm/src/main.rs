@@ -9,7 +9,7 @@ mod ui;
 use anyhow::Context as _;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use mcsm_core::control::{self, Request};
-use mcsm_core::{Manager, Paths, remote};
+use mcsm_core::{Lang, Manager, Paths, i18n, remote, tr, trf};
 
 // Note : l'API « builder » de clap est utilisée plutôt que les dérivations, car ces dernières
 // génèrent un `#[allow(clippy::restriction)]` incompatible avec `forbid(undocumented_unsafe_blocks)`.
@@ -17,76 +17,76 @@ fn cli() -> Command {
     let server = || {
         Arg::new("server")
             .required(true)
-            .help("Identifiant ou nom du serveur")
+            .help(tr!("Identifiant ou nom du serveur", "Server id or name"))
     };
     let remote = || {
         Arg::new("remote")
             .long("remote")
-            .value_name("HÔTE")
-            .help("Hôte distant appairé")
+            .value_name(tr!("HÔTE", "HOST"))
+            .help(tr!("Hôte distant appairé", "Paired remote host"))
     };
     Command::new("mcsm")
         .version(env!("CARGO_PKG_VERSION"))
-        .about("Gestionnaire de serveurs Minecraft (vanilla & moddés) et Hytale avec intégration Claude Code")
+        .about(tr!("Gestionnaire de serveurs Minecraft (vanilla & moddés) et Hytale avec intégration Claude Code", "Minecraft (vanilla & modded) and Hytale server manager with Claude Code integration"))
         .arg(remote().global(true))
-        .subcommand(Command::new("gui").about("Ouvre l'interface graphique (défaut)"))
+        .subcommand(Command::new("gui").about(tr!("Ouvre l'interface graphique (défaut)", "Open the graphical interface (default)")))
         .subcommand(
             Command::new("headless")
-                .about("Héberge les serveurs sans interface (ex. service systemd utilisateur)"),
+                .about(tr!("Héberge les serveurs sans interface (ex. service systemd utilisateur)", "Host the servers without an interface (e.g. systemd user service)")),
         )
         .subcommand(
             Command::new("mcp")
                 .about(
-                    "Serveur MCP stdio pour Claude Code (`--remote` pour viser un hôte distant)",
+                    tr!("Serveur MCP stdio pour Claude Code (`--remote` pour viser un hôte distant)", "Stdio MCP server for Claude Code (`--remote` to target a remote host)"),
                 )
                 .arg(
                     Arg::new("redact")
                         .long("redact")
                         .action(clap::ArgAction::SetTrue)
-                        .help("Masque les secrets dans les réponses (onglet Claude de l'interface)"),
+                        .help(tr!("Masque les secrets dans les réponses (onglet Claude de l'interface)", "Mask secrets in responses (Claude tab of the interface)")),
                 )
                 .arg(
                     Arg::new("lock-config")
                         .long("lock-config")
                         .action(clap::ArgAction::SetTrue)
-                        .help("Refuse les changements de configuration et l'écriture des fichiers de configuration et de code (propriétés, op, mods…)"),
+                        .help(tr!("Refuse les changements de configuration et l'écriture des fichiers de configuration et de code (propriétés, op, mods…)", "Refuse configuration changes and writing configuration and code files (properties, op, mods…)")),
                 )
                 .arg(
                     Arg::new("lock-console")
                         .long("lock-console")
                         .action(clap::ArgAction::SetTrue)
-                        .help("Refuse les commandes console et l'arrêt des serveurs"),
+                        .help(tr!("Refuse les commandes console et l'arrêt des serveurs", "Refuse console commands and stopping servers")),
                 ),
         )
         .subcommand(
             Command::new("register-claude")
-                .about("Enregistre MCSM comme serveur MCP dans Claude Code (portée utilisateur)")
+                .about(tr!("Enregistre MCSM comme serveur MCP dans Claude Code (portée utilisateur)", "Register MCSM as an MCP server in Claude Code (user scope)"))
                 .arg(
                     Arg::new("safe")
                         .long("safe")
                         .action(clap::ArgAction::SetTrue)
-                        .help("Version protégée : secrets masqués, pas de configuration, de code, de console ni d'arrêt"),
+                        .help(tr!("Version protégée : secrets masqués, pas de configuration, de code, de console ni d'arrêt", "Protected version: masked secrets, no configuration, code, console or stopping")),
                 ),
         )
-        .subcommand(Command::new("list").about("Liste les serveurs"))
+        .subcommand(Command::new("list").about(tr!("Liste les serveurs", "List servers")))
         .subcommand(
             Command::new("start")
-                .about("Démarre un serveur")
+                .about(tr!("Démarre un serveur", "Start a server"))
                 .arg(server()),
         )
         .subcommand(
             Command::new("stop")
-                .about("Arrête proprement un serveur")
+                .about(tr!("Arrête proprement un serveur", "Stop a server cleanly"))
                 .arg(server()),
         )
         .subcommand(
             Command::new("restart")
-                .about("Redémarre un serveur")
+                .about(tr!("Redémarre un serveur", "Restart a server"))
                 .arg(server()),
         )
         .subcommand(
             Command::new("cmd")
-                .about("Envoie une commande console")
+                .about(tr!("Envoie une commande console", "Send a console command"))
                 .arg(server())
                 .arg(
                     Arg::new("command")
@@ -97,19 +97,19 @@ fn cli() -> Command {
         )
         .subcommand(
             Command::new("logs")
-                .about("Affiche la console")
+                .about(tr!("Affiche la console", "Show the console"))
                 .arg(server())
                 .arg(
                     Arg::new("follow")
                         .short('f')
                         .long("follow")
                         .action(ArgAction::SetTrue)
-                        .help("Suivre en continu"),
+                        .help(tr!("Suivre en continu", "Follow continuously")),
                 ),
         )
         .subcommand(
             Command::new("call")
-                .about("Requête JSON brute du protocole de contrôle")
+                .about(tr!("Requête JSON brute du protocole de contrôle", "Raw JSON request of the control protocol"))
                 .arg(Arg::new("json").required(true)),
         )
         .subcommand(remote_cmd())
@@ -118,28 +118,28 @@ fn cli() -> Command {
 
 fn remote_cmd() -> Command {
     Command::new("remote")
-        .about("Hôtes distants (ce PC en client)")
+        .about(tr!("Hôtes distants (ce PC en client)", "Remote hosts (this PC as client)"))
         .subcommand_required(true)
         .subcommand(
             Command::new("pair")
-                .about("Appaire un hôte avec son code de connexion")
+                .about(tr!("Appaire un hôte avec son code de connexion", "Pair a host with its access code"))
                 .arg(
                     Arg::new("address")
                         .required(true)
-                        .help("ip[:port] ou nom d'hôte"),
+                        .help(tr!("ip[:port] ou nom d'hôte", "ip[:port] or host name")),
                 )
                 .arg(Arg::new("code").required(true).help("XXXX-XXXX-XXXX-XXXX"))
-                .arg(Arg::new("name").long("name").help("Nom local de l'hôte"))
+                .arg(Arg::new("name").long("name").help(tr!("Nom local de l'hôte", "Local name of the host")))
                 .arg(
                     Arg::new("fingerprint")
                         .long("fingerprint")
-                        .help("Empreinte TLS attendue (affichée par `mcsm host status` sur l'hôte) ; sinon elle est demandée"),
+                        .help(tr!("Empreinte TLS attendue (affichée par `mcsm host status` sur l'hôte) ; sinon elle est demandée", "Expected TLS fingerprint (shown by `mcsm host status` on the host); asked otherwise")),
                 ),
         )
-        .subcommand(Command::new("list").about("Liste les hôtes appairés"))
+        .subcommand(Command::new("list").about(tr!("Liste les hôtes appairés", "List paired hosts")))
         .subcommand(
             Command::new("forget")
-                .about("Oublie un hôte")
+                .about(tr!("Oublie un hôte", "Forget a host"))
                 .arg(Arg::new("name").required(true)),
         )
 }
@@ -147,45 +147,59 @@ fn remote_cmd() -> Command {
 fn host_cmd() -> Command {
     let role = || {
         Arg::new("role").long("role").default_value("admin").help(
-            "viewer (lecture), operator (démarrer/arrêter, console, sauvegardes) ou admin (tout)",
+            tr!("viewer (lecture), operator (démarrer/arrêter, console, sauvegardes) ou admin (tout)", "viewer (read-only), operator (start/stop, console, backups) or admin (everything)"),
         )
     };
     Command::new("host")
-        .about("Accès distant à ce PC (ce PC en hôte)")
+        .about(tr!(
+            "Accès distant à ce PC (ce PC en hôte)",
+            "Remote access to this PC (this PC as host)"
+        ))
         .subcommand_required(true)
         .subcommand(
             Command::new("code")
-                .about("Ajoute un code d'accès avec un rôle et active l'accès")
-                .arg(
-                    Arg::new("label")
-                        .long("label")
-                        .required(true)
-                        .help("Nom du code, ex. \"PC de Léo\""),
-                )
+                .about(tr!(
+                    "Ajoute un code d'accès avec un rôle et active l'accès",
+                    "Add an access code with a role and enable access"
+                ))
+                .arg(Arg::new("label").long("label").required(true).help(tr!(
+                    "Nom du code, ex. \"PC de Léo\"",
+                    "Code name, e.g. \"Leo's PC\""
+                )))
                 .arg(role()),
         )
-        .subcommand(Command::new("codes").about("Liste les codes actifs"))
+        .subcommand(Command::new("codes").about(tr!("Liste les codes actifs", "List active codes")))
         .subcommand(
             Command::new("revoke")
-                .about("Révoque un code (ou tous avec --all)")
+                .about(tr!(
+                    "Révoque un code (ou tous avec --all)",
+                    "Revoke a code (or all with --all)"
+                ))
                 .arg(Arg::new("id").required_unless_present("all"))
                 .arg(Arg::new("all").long("all").action(ArgAction::SetTrue)),
         )
         .subcommand(
             Command::new("role")
-                .about("Change le rôle d'un code")
+                .about(tr!("Change le rôle d'un code", "Change a code's role"))
                 .arg(Arg::new("id").required(true))
                 .arg(Arg::new("role").required(true)),
         )
         .subcommand(
-            Command::new("enable").about("Active l'accès distant").arg(
-                Arg::new("bind")
-                    .long("bind")
-                    .help("Adresse d'écoute, ex. 0.0.0.0:47820"),
-            ),
+            Command::new("enable")
+                .about(tr!("Active l'accès distant", "Enable remote access"))
+                .arg(Arg::new("bind").long("bind").help(tr!(
+                    "Adresse d'écoute, ex. 0.0.0.0:47820",
+                    "Listen address, e.g. 0.0.0.0:47820"
+                ))),
         )
-        .subcommand(Command::new("disable").about("Désactive l'accès distant"))
-        .subcommand(Command::new("status").about("État, adresse d'écoute et empreinte TLS"))
+        .subcommand(
+            Command::new("disable")
+                .about(tr!("Désactive l'accès distant", "Disable remote access")),
+        )
+        .subcommand(Command::new("status").about(tr!(
+            "État, adresse d'écoute et empreinte TLS",
+            "Status, listen address and TLS fingerprint"
+        )))
 }
 
 fn arg(m: &ArgMatches, name: &str) -> String {
@@ -203,22 +217,57 @@ fn headless(paths: Paths) -> anyhow::Result<()> {
     let _listener = if manager.global().remote.enabled {
         let listener = remote::serve(&manager)?;
         eprintln!(
-            "Accès distant sur {} — empreinte {}",
-            listener.addr, listener.fingerprint
+            "{}",
+            trf!(
+                "Accès distant sur {} — empreinte {}",
+                "Remote access on {} — fingerprint {}",
+                listener.addr,
+                listener.fingerprint
+            )
         );
         Some(listener)
     } else {
         None
     };
-    eprintln!("Ctrl+C pour quitter");
+    eprintln!("{}", tr!("Ctrl+C pour quitter", "Ctrl+C to quit"));
     loop {
         std::thread::park();
     }
 }
 
+/// Langue enregistrée, sinon celle du système (premier lancement, ou configuration illisible :
+/// l'erreur est signalée plus tard par le gestionnaire).
+fn apply_language(paths: Option<&Paths>) {
+    let saved = paths
+        .and_then(|p| mcsm_core::registry::GlobalConfig::load(p).ok())
+        .and_then(|g| g.language);
+    i18n::set(saved.unwrap_or_else(Lang::from_env));
+}
+
+/// `mcsm register-claude` : ajoute MCSM aux serveurs MCP de Claude Code.
+fn register_claude(remote: Option<&str>, safe: bool) -> anyhow::Result<()> {
+    let binary = claude::find_binary().ok_or_else(|| {
+        anyhow::anyhow!(tr!(
+            "`claude` introuvable dans le PATH",
+            "`claude` not found in PATH"
+        ))
+    })?;
+    let exe = std::env::current_exe().context(tr!("chemin de mcsm", "mcsm path"))?;
+    println!(
+        "{}",
+        claude::register_mcp(&binary, &exe, remote, safe).context(tr!(
+            "enregistrement dans Claude Code",
+            "registration in Claude Code"
+        ))?
+    );
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
+    let discovered = Paths::discover();
+    apply_language(discovered.as_ref().ok());
     let matches = cli().get_matches();
-    let paths = Paths::discover().context("dossiers de MCSM")?;
+    let paths = discovered.context(tr!("dossiers de MCSM", "MCSM folders"))?;
     let remote_name = matches.get_one::<String>("remote").cloned();
     let target = || cli::Target::new(&paths, remote_name.as_deref());
     match matches.subcommand() {
@@ -232,17 +281,7 @@ fn main() -> anyhow::Result<()> {
                 console: m.get_flag("lock-console"),
             },
         ),
-        Some(("register-claude", m)) => {
-            let binary = claude::find_binary()
-                .ok_or_else(|| anyhow::anyhow!("`claude` introuvable dans le PATH"))?;
-            let exe = std::env::current_exe().context("chemin de mcsm")?;
-            println!(
-                "{}",
-                claude::register_mcp(&binary, &exe, remote_name.as_deref(), m.get_flag("safe"))
-                    .context("enregistrement dans Claude Code")?
-            );
-            Ok(())
-        }
+        Some(("register-claude", m)) => register_claude(remote_name.as_deref(), m.get_flag("safe")),
         Some(("list", _)) => cli::list(&target()?),
         Some(("start", m)) => cli::simple(
             &target()?,
@@ -311,6 +350,9 @@ fn main() -> anyhow::Result<()> {
             Some(("disable", _)) => cli::host_toggle(&paths, false, None),
             _ => cli::host_status(&paths),
         },
-        Some((other, _)) => Err(anyhow::anyhow!("sous-commande inconnue : {other}")),
+        Some((other, _)) => Err(anyhow::anyhow!(trf!(
+            "sous-commande inconnue : {other}",
+            "unknown subcommand: {other}"
+        ))),
     }
 }

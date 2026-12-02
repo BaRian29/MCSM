@@ -1,5 +1,6 @@
 //! Échantillonnage des ressources et allocation CPU.
 
+use crate::trf;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
@@ -116,8 +117,9 @@ impl Manager {
             .cores()
             .and_then(|c| c.iter().find(|x| !online.contains(x)))
         {
-            return Err(Error::Invalid(format!(
+            return Err(Error::Invalid(trf!(
                 "le processeur {bad} n'existe pas (disponibles : {})",
+                "processor {bad} does not exist (available: {})",
                 topology::format_cpu_list(&online)
             )));
         }
@@ -139,7 +141,10 @@ impl Manager {
                     String::from_utf8_lossy(&out.stderr).trim()
                 )));
             }
-            lock(&self.runtime(&id)).push(Stream::Mcsm, format!("⚙ Cœurs alloués : {list}"));
+            lock(&self.runtime(&id)).push(
+                Stream::Mcsm,
+                trf!("⚙ Cœurs alloués : {list}", "⚙ Allocated cores: {list}"),
+            );
         }
         self.notify();
         Ok(())

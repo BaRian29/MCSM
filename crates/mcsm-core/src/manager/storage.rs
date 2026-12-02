@@ -1,5 +1,6 @@
 //! Fichiers des serveurs et sauvegardes.
 
+use crate::{tr, trf};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -27,8 +28,9 @@ impl<'a> BackupGuard<'a> {
                 id: id.clone(),
             })
         } else {
-            Err(Error::Invalid(format!(
+            Err(Error::Invalid(trf!(
                 "une sauvegarde de « {} » est déjà en cours",
+                "a backup of “{}” is already running",
                 id.0
             )))
         }
@@ -124,30 +126,35 @@ impl Manager {
         std::fs::create_dir_all(&dest).at(&dest)?;
         if crate::metrics::disk_free(&dest).is_some_and(|free| free < MIN_FREE_FOR_BACKUP) {
             return Err(Error::Invalid(
-                "moins de 2 Gio libres : sauvegarde refusée (libère de la place ou supprime d'anciennes sauvegardes)".into(),
+                tr!("moins de 2 Gio libres : sauvegarde refusée (libère de la place ou supprime d'anciennes sauvegardes)", "less than 2 GiB free: backup refused (free some space or delete old backups)").into(),
             ));
         }
         // Les commandes save-off / save-all n'existent que sur Minecraft.
         let live = self.state(&id) == RunState::Running && !is_hytale(&entry);
         if live {
-            step("Sauvegarde du monde en cours (save-all)");
+            step(tr!(
+                "Sauvegarde du monde en cours (save-all)",
+                "Saving the world (save-all)"
+            ));
             // Serveur arrêté entre-temps : la copie reste cohérente, il suffit de le signaler.
             let flushed = self
                 .send_command(key, "save-off")
                 .and_then(|()| self.send_command(key, "save-all flush"));
             if let Err(e) = flushed {
-                step(&format!(
-                    "⚠ save-all non envoyé ({e}) : copie sans vidage préalable"
+                step(&trf!(
+                    "⚠ save-all non envoyé ({e}) : copie sans vidage préalable",
+                    "⚠ save-all not sent ({e}): copying without flushing first"
                 ));
             }
             std::thread::sleep(Duration::from_secs(5));
         }
-        step("Compression");
+        step(tr!("Compression", "Compressing"));
         let result = backup::create(&entry.dir, &dest, &id.0);
         if live && let Err(e) = self.send_command(key, "save-on") {
             // Sans `save-on`, le serveur cesserait d'enregistrer le monde : à signaler.
-            step(&format!(
-                "⚠ save-on non renvoyé ({e}) : tape « save-on » dans la console si le serveur tourne encore"
+            step(&trf!(
+                "⚠ save-on non renvoyé ({e}) : tape « save-on » dans la console si le serveur tourne encore",
+                "⚠ save-on not sent back ({e}): type “save-on” in the console if the server is still running"
             ));
         }
         result

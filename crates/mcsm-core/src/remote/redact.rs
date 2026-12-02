@@ -1,6 +1,7 @@
 //! Ce que l'hôte masque aux codes Lecture et Opérateur : secrets des fichiers de
 //! configuration, fichiers qui ne contiennent qu'un secret, et code d'autorisation Hytale.
 
+use crate::trf;
 use std::borrow::Cow;
 use std::path::Path;
 
@@ -320,7 +321,10 @@ pub fn for_limited_role(req: &Request, response: &mut Value) {
                 if let Some(content) = data.get_mut("content") {
                     let redacted = content.as_str().map(|text| {
                         if whole {
-                            format!("{MASK} (fichier secret masqué pour ce code)")
+                            trf!(
+                                "{MASK} (fichier secret masqué pour ce code)",
+                                "{MASK} (secret file masked for this code)"
+                            )
                         } else {
                             redact_text(text)
                         }

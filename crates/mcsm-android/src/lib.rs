@@ -70,7 +70,10 @@ pub fn run_desktop() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("MCSM mobile — aperçu")
+            .with_title(mcsm_core::tr!(
+                "MCSM mobile — aperçu",
+                "MCSM mobile — preview"
+            ))
             .with_inner_size([400.0, 820.0]),
         ..eframe::NativeOptions::default()
     };

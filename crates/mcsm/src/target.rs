@@ -1,5 +1,6 @@
 //! Cible des actions : ce PC (gestionnaire local) ou un hôte distant (TLS).
 
+use mcsm_core::tr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -25,7 +26,7 @@ pub enum Target {
 
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
     serde_json::from_value(value).map_err(|source| Error::Json {
-        context: "réponse distante".into(),
+        context: tr!("réponse distante", "remote response").into(),
         source,
     })
 }
@@ -360,7 +361,11 @@ impl Target {
         match self {
             Self::Local(m) => m.import_existing(path, name),
             Self::Remote(_) => Err(Error::Invalid(
-                "l'import d'un dossier existant se fait depuis l'hôte lui-même".into(),
+                tr!(
+                    "l'import d'un dossier existant se fait depuis l'hôte lui-même",
+                    "importing an existing folder is done from the host itself"
+                )
+                .into(),
             )),
         }
     }

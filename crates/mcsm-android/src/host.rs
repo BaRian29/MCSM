@@ -1,5 +1,6 @@
 //! Connexion à un hôte MCSM et actions envoyées depuis l'interface.
 
+use mcsm_core::trf;
 use std::sync::Arc;
 
 use mcsm_core::control::Request;
@@ -48,7 +49,12 @@ impl Host {
     /// Requête courte, réponse décodée.
     pub fn call<T: DeserializeOwned>(&self, req: &Request) -> Result<T, String> {
         let value = self.0.call(req).map_err(|e| e.to_string())?;
-        serde_json::from_value(value).map_err(|e| format!("réponse inattendue de l'hôte : {e}"))
+        serde_json::from_value(value).map_err(|e| {
+            trf!(
+                "réponse inattendue de l'hôte : {e}",
+                "unexpected host response: {e}"
+            )
+        })
     }
 
     /// Requête dont seul le succès compte. Les opérations longues (installation, sauvegarde,

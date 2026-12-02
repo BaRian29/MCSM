@@ -12,6 +12,7 @@
 //! └── universe/worlds/<monde>/config.json
 //! ```
 
+use crate::{tr, trf};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -291,9 +292,12 @@ pub fn json_properties(text: &str) -> Result<Vec<(String, String)>> {
         context: CONFIG.into(),
         source,
     })?;
-    let map = root
-        .as_object()
-        .ok_or_else(|| Error::Invalid(format!("{CONFIG} : la racine doit être un objet")))?;
+    let map = root.as_object().ok_or_else(|| {
+        Error::Invalid(trf!(
+            "{CONFIG} : la racine doit être un objet",
+            "{CONFIG}: the root must be an object"
+        ))
+    })?;
     let mut out = Vec::new();
     flatten_into("", map, &mut out);
     Ok(out)
@@ -302,19 +306,25 @@ pub fn json_properties(text: &str) -> Result<Vec<(String, String)>> {
 /// Convertit `raw` en suivant le type de la valeur existante (ou en le devinant).
 fn typed_value(existing: Option<&Value>, key: &str, raw: &str) -> Result<Value> {
     // Message explicite à la place de l'erreur brute de conversion (déjà résumée par `what`).
-    let bad = |what: &str| Error::Invalid(format!("{key} : « {raw} » n'est pas {what}"));
+    let bad = |what: &str| {
+        Error::Invalid(trf!(
+            "{key} : « {raw} » n'est pas {what}",
+            "{key}: “{raw}” is not {what}"
+        ))
+    };
     match existing {
         Some(Value::Bool(_)) => raw
             .trim()
             .parse::<bool>()
             .map(Value::Bool)
-            .map_err(|_| bad("un booléen")),
+            .map_err(|_| bad(tr!("un booléen", "a boolean"))),
         Some(Value::Number(_)) => serde_json::from_str::<serde_json::Number>(raw.trim())
             .map(Value::Number)
-            .map_err(|_| bad("un nombre")),
+            .map_err(|_| bad(tr!("un nombre", "a number"))),
         Some(Value::String(_)) => Ok(Value::String(raw.to_owned())),
-        Some(Value::Array(_) | Value::Object(_)) => Err(Error::Invalid(format!(
-            "{key} est une liste ou un objet : modifie {CONFIG} directement"
+        Some(Value::Array(_) | Value::Object(_)) => Err(Error::Invalid(trf!(
+            "{key} est une liste ou un objet : modifie {CONFIG} directement",
+            "{key} is a list or an object: edit {CONFIG} directly"
         ))),
         Some(Value::Null) | None => Ok(serde_json::from_str::<Value>(raw.trim())
             .ok()
@@ -335,7 +345,10 @@ fn set_path(map: &mut Map<String, Value>, key: &str, raw: &str) -> Result<()> {
                 .entry(head.to_owned())
                 .or_insert_with(|| Value::Object(Map::new()));
             let inner = child.as_object_mut().ok_or_else(|| {
-                Error::Invalid(format!("{head} n'est pas un objet dans {CONFIG}"))
+                Error::Invalid(trf!(
+                    "{head} n'est pas un objet dans {CONFIG}",
+                    "{head} is not an object in {CONFIG}"
+                ))
             })?;
             set_path(inner, rest, raw)
         }
@@ -355,12 +368,18 @@ pub fn apply_json_properties(text: &str, changes: &[(String, String)]) -> Result
             source,
         })?
     };
-    let map = root
-        .as_object_mut()
-        .ok_or_else(|| Error::Invalid(format!("{CONFIG} : la racine doit être un objet")))?;
+    let map = root.as_object_mut().ok_or_else(|| {
+        Error::Invalid(trf!(
+            "{CONFIG} : la racine doit être un objet",
+            "{CONFIG}: the root must be an object"
+        ))
+    })?;
     changes.iter().try_for_each(|(k, v)| {
         if k.is_empty() || k.split('.').any(str::is_empty) {
-            Err(Error::Invalid(format!("clé invalide : {k:?}")))
+            Err(Error::Invalid(trf!(
+                "clé invalide : {k:?}",
+                "invalid key: {k:?}"
+            )))
         } else {
             set_path(map, k, v)
         }
@@ -387,8 +406,9 @@ pub fn downloader_dir(cache_dir: &Path) -> PathBuf {
 /// Architecture non prise en charge, erreur réseau ou archive inattendue.
 pub fn ensure_downloader(cache_dir: &Path, step: &dyn Fn(&str)) -> Result<PathBuf> {
     let arch = downloader_arch(std::env::consts::ARCH).ok_or_else(|| {
-        Error::Invalid(format!(
+        Error::Invalid(trf!(
             "architecture {} non prise en charge par hytale-downloader",
+            "architecture {} not supported by hytale-downloader",
             std::env::consts::ARCH
         ))
     })?;
@@ -400,7 +420,10 @@ pub fn ensure_downloader(cache_dir: &Path, step: &dyn Fn(&str)) -> Result<PathBu
     std::fs::create_dir_all(&dir).at(&dir)?;
     // Les jetons OAuth du téléchargeur sont rangés ici : dossier privé.
     restrict_dir(&dir)?;
-    step("Téléchargement de hytale-downloader");
+    step(tr!(
+        "Téléchargement de hytale-downloader",
+        "Downloading hytale-downloader"
+    ));
     let archive_path = dir.join("hytale-downloader.zip");
     http::download(DOWNLOADER_URL, &archive_path, None, &|_, _| {})?;
     let file = std::fs::File::open(&archive_path).at(&archive_path)?;
@@ -413,8 +436,9 @@ pub fn ensure_downloader(cache_dir: &Path, step: &dyn Fn(&str)) -> Result<PathBu
                 .is_some_and(|n| is_downloader_binary(&n, arch))
         })
         .ok_or_else(|| {
-            Error::Invalid(format!(
-                "binaire hytale-downloader-linux-{arch} absent de l'archive officielle"
+            Error::Invalid(trf!(
+                "binaire hytale-downloader-linux-{arch} absent de l'archive officielle",
+                "hytale-downloader-linux-{arch} binary missing from the official archive"
             ))
         })?;
     let mut entry = archive.by_index(index)?;
@@ -463,9 +487,15 @@ fn pump(pipe: impl Read + Send + 'static, tx: mpsc::Sender<String>) {
 /// L'URL d'autorisation (premier lancement ou jetons expirés) reste affichée dans la tâche
 /// tant que le téléchargement n'a pas commencé.
 fn run_downloader(binary: &Path, patchline: Patchline, step: &dyn Fn(&str)) -> Result<PathBuf> {
-    let dir = binary
-        .parent()
-        .ok_or_else(|| Error::Invalid("dossier du téléchargeur introuvable".into()))?;
+    let dir = binary.parent().ok_or_else(|| {
+        Error::Invalid(
+            tr!(
+                "dossier du téléchargeur introuvable",
+                "downloader folder not found"
+            )
+            .into(),
+        )
+    })?;
     restrict_dir(dir)?;
     let mut child = Command::new(binary)
         .arg("-patchline")
@@ -497,7 +527,12 @@ fn run_downloader(binary: &Path, patchline: Patchline, step: &dyn Fn(&str)) -> R
         }
         step(&auth.as_ref().map_or_else(
             || line.clone(),
-            |url| format!("🔑 Autorise le téléchargement sur {url} — {line}"),
+            |url| {
+                trf!(
+                    "🔑 Autorise le téléchargement sur {url} — {line}",
+                    "🔑 Authorize the download at {url} — {line}"
+                )
+            },
         ));
         tail.push_back(line);
         if tail.len() > 12 {
@@ -516,8 +551,9 @@ fn run_downloader(binary: &Path, patchline: Patchline, step: &dyn Fn(&str)) -> R
         .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
         .ok_or_else(|| Error::Installer {
             code: status.code(),
-            tail: format!(
+            tail: trf!(
                 "aucune archive de jeu produite\n{}",
+                "no game archive produced\n{}",
                 Vec::from(tail).join("\n")
             ),
         })
@@ -577,8 +613,9 @@ pub fn extract_game(archive_path: &Path, dir: &Path, keep_configs: bool) -> Resu
     if dir.join(SERVER_JAR).is_file() && dir.join(ASSETS).is_file() {
         Ok(written)
     } else {
-        Err(Error::Invalid(format!(
-            "archive Hytale inattendue : {SERVER_JAR} ou {ASSETS} manquant"
+        Err(Error::Invalid(trf!(
+            "archive Hytale inattendue : {SERVER_JAR} ou {ASSETS} manquant",
+            "unexpected Hytale archive: {SERVER_JAR} or {ASSETS} missing"
         )))
     }
 }
@@ -592,7 +629,10 @@ fn fetch_into(
     step: &dyn Fn(&str),
 ) -> Result<String> {
     let binary = ensure_downloader(cache_dir, step)?;
-    step("Lancement de hytale-downloader (une autorisation peut être demandée)");
+    step(tr!(
+        "Lancement de hytale-downloader (une autorisation peut être demandée)",
+        "Running hytale-downloader (an authorization may be requested)"
+    ));
     let archive = run_downloader(&binary, patchline, step)?;
     let version = archive
         .file_name()
@@ -600,7 +640,10 @@ fn fetch_into(
         .and_then(version_from_archive)
         .unwrap_or("?")
         .to_owned();
-    step(&format!("Extraction de Hytale {version}"));
+    step(&trf!(
+        "Extraction de Hytale {version}",
+        "Extracting Hytale {version}"
+    ));
     let result = extract_game(&archive, dir, keep_configs);
     crate::fsutil::remove_leftover(&archive);
     result.map(|_| version)
@@ -648,7 +691,9 @@ pub fn create(
 ) -> Result<ServerConfig> {
     let name = spec.name.trim();
     if name.is_empty() {
-        return Err(Error::Invalid("le nom du serveur est vide".into()));
+        return Err(Error::Invalid(
+            tr!("le nom du serveur est vide", "the server name is empty").into(),
+        ));
     }
     // Hytale demande au moins 4 Gio.
     let memory =
@@ -658,7 +703,10 @@ pub fn create(
     std::fs::create_dir_all(dir.join("mods")).at(dir)?;
     let config = initial_config(name, &version, spec, memory);
     registry::save_config(dir, &config)?;
-    step("Serveur Hytale prêt — démarre-le puis lance l'authentification");
+    step(tr!(
+        "Serveur Hytale prêt — démarre-le puis lance l'authentification",
+        "Hytale server ready — start it then run the authentication"
+    ));
     Ok(config)
 }
 
@@ -673,8 +721,9 @@ pub fn update(
     step: &dyn Fn(&str),
 ) -> Result<String> {
     let Flavor::Hytale { patchline } = config.flavor else {
-        return Err(Error::Invalid(format!(
+        return Err(Error::Invalid(trf!(
             "« {} » n'est pas un serveur Hytale",
+            "“{}” is not a Hytale server",
             config.name
         )));
     };
@@ -682,7 +731,10 @@ pub fn update(
     let previous = std::mem::replace(&mut config.mc_version, version.clone());
     registry::save_config(dir, config)?;
     Ok(if previous == version {
-        format!("Hytale {version} réinstallé (déjà à jour)")
+        trf!(
+            "Hytale {version} réinstallé (déjà à jour)",
+            "Hytale {version} reinstalled (already up to date)"
+        )
     } else {
         format!("Hytale {previous} → {version}")
     })

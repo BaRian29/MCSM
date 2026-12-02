@@ -29,6 +29,16 @@ cd packaging && makepkg -si
 cargo build --release -p mcsm && ./target/release/mcsm
 ```
 
+## Langue
+
+MCSM parle **français** et **anglais**. Au premier lancement, avant tout le reste, un écran demande laquelle utiliser (celle du système est mise en avant). Pour changer ensuite :
+
+- PC : **Paramètres → 🌐 Langue** ; le menu de l'icône de notification suit aussitôt ;
+- Android : le bouton **🌐** en haut de la liste des hôtes ;
+- ligne de commande : le même réglage (`language = "fr"` ou `"en"` dans `~/.config/mcsm/config.toml`) ; sans lui, la langue du système (`LANG`) est utilisée.
+
+Les messages produits par un hôte distant (erreurs, tâches, diagnostic du lag) restent dans la langue de cet hôte. Les descriptions des outils MCP lues par Claude restent en français ; Claude répond quand même dans la langue de l'interface.
+
 ## Arrière-plan et zone de notification
 
 MCSM place une icône dans la zone de notification, à côté de l'horloge (protocole `StatusNotifierItem` : KDE Plasma, Xfce, Cinnamon… ; sous GNOME, il faut l'extension *AppIndicator*).
@@ -262,6 +272,7 @@ crates/
     hytale.rs       hytale-downloader, config.json, authentification
     remote.rs       accès distant : codes, rôles, identité TLS ; remote/ : host (écoute), client, redact
     control.rs      protocole JSON (socket Unix) — une requête = un outil MCP
+    i18n.rs         langue de l'interface (français / anglais) : macros tr!/trf!, chaque texte écrit dans les deux langues côte à côte
     metrics.rs      ressources (metrics/) : threads (rôles, noms abrégés, mondes Hytale), procfs, jvm (hsperfdata,
                     jcmd), storage, diagnose
     topology.rs, files.rs, backup.rs, fsutil.rs (écritures atomiques, chemins confinés), sync.rs,
@@ -272,7 +283,7 @@ crates/
                     même mcsm-core que le PC, donc même protocole et mêmes rôles (Role::allows_op)
 ```
 
-- Le code respecte le profil Clippy du workspace (`pedantic` + `nursery` en deny, `unwrap`/`expect`/`indexing_slicing`/`arithmetic_side_effects`/`as_conversions` interdits, pas de `mod.rs` : modules en `module.rs` + `module/`). Les erreurs passent par `thiserror` dans le cœur et par `anyhow` dans `main`.
+- Le code respecte le profil Clippy du workspace (`pedantic` + `nursery` en deny, `unwrap`/`expect`/`indexing_slicing`/`arithmetic_side_effects`/`as_conversions` interdits, pas de `mod.rs` : modules en `module.rs` + `module/`). Les erreurs sont une énumération `Error` écrite à la main dans le cœur (son `Display` suit la langue de l'interface) et passent par `anyhow` dans `main`.
 - Les classements de requêtes qui servent à la sécurité (accès distant, masquage, verrous du MCP) sont des `match` exhaustifs, sans `_` : une nouvelle requête ne compile pas tant qu'elle n'y est pas classée.
 - Chaîne d'approvisionnement : `.cargo/config.toml` fait ignorer au résolveur les versions de crates publiées depuis moins de 3 jours (Cargo ≥ 1.100).
 - La CLI utilise l'API *builder* de clap : les dérivations clap génèrent un `allow(clippy::restriction)` incompatible avec `forbid(undocumented_unsafe_blocks)`.

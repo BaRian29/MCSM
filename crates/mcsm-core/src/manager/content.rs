@@ -1,5 +1,6 @@
 //! Mods et plugins.
 
+use crate::{tr, trf};
 use std::path::{Path, PathBuf};
 
 use super::{Manager, content_kind, is_hytale};
@@ -14,8 +15,9 @@ impl Manager {
     pub(super) fn content_dir(&self, key: &str) -> Result<(Entry, ContentKind, PathBuf)> {
         let (_, entry) = self.entry(key)?;
         let kind = content_kind(&entry).ok_or_else(|| {
-            Error::Invalid(format!(
+            Error::Invalid(trf!(
                 "« {} » est un serveur {} : pas de mods ni de plugins",
+                "“{}” is a {} server: no mods or plugins",
                 entry.config.name,
                 entry.config.flavor.kind()
             ))
@@ -150,7 +152,7 @@ fn is_content_file(name: &str) -> bool {
 fn no_modrinth_for_hytale(entry: &Entry) -> Result<()> {
     if is_hytale(entry) {
         Err(Error::Invalid(
-            "Modrinth ne distribue pas de mods Hytale : ajoute les .zip/.jar (ex. CurseForge) avec add_content_file ou dans mods/".into(),
+            tr!("Modrinth ne distribue pas de mods Hytale : ajoute les .zip/.jar (ex. CurseForge) avec add_content_file ou dans mods/", "Modrinth does not distribute Hytale mods: add the .zip/.jar (e.g. CurseForge) with add_content_file or in mods/").into(),
         ))
     } else {
         Ok(())

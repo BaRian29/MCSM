@@ -2,6 +2,8 @@
 
 use egui::{RichText, Stroke};
 use mcsm_core::remote::{Client, Profile, Profiles};
+use mcsm_core::{Lang, i18n};
+use mcsm_core::{tr, trf};
 
 use crate::app::Nav;
 use crate::task::Task;
@@ -74,7 +76,25 @@ pub fn show(screen: &mut Hosts, ui: &mut egui::Ui, profiles: &Profiles, back: bo
                         .strong()
                         .color(theme::ACCENT),
                 );
-                ui.label(theme::muted("serveurs Minecraft et Hytale à distance"));
+                ui.label(theme::muted(tr!(
+                    "serveurs Minecraft et Hytale à distance",
+                    "remote Minecraft and Hytale servers"
+                )));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Bascule vers l'autre langue (« 🌐 EN » quand l'interface est en français).
+                    let other = match i18n::current() {
+                        Lang::Fr => Lang::En,
+                        Lang::En => Lang::Fr,
+                    };
+                    let label = format!("🌐 {}", other.code().to_uppercase());
+                    if ui
+                        .add(theme::button(&label))
+                        .on_hover_text(other.native_name())
+                        .clicked()
+                    {
+                        nav = Nav::Language(other);
+                    }
+                });
             });
         });
     egui::CentralPanel::default()
@@ -113,11 +133,13 @@ fn host_list(ui: &mut egui::Ui, screen: &mut Hosts, profiles: &Profiles) -> Nav 
     if profiles.hosts.is_empty() {
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Aucun hôte appairé").strong());
-            ui.label(
+            ui.label(RichText::new(tr!("Aucun hôte appairé", "No paired host")).strong());
+            ui.label(tr!(
                 "Sur le PC qui fait tourner tes serveurs : Paramètres › Ce PC comme hôte : \
                  active l'accès à distance et génère un code pour ce téléphone.",
-            );
+                "On the PC running your servers: Settings › This PC as host: \
+                 enable remote access and generate a code for this phone."
+            ));
         });
         ui.add_space(6.0);
     }
@@ -132,25 +154,28 @@ fn host_list(ui: &mut egui::Ui, screen: &mut Hosts, profiles: &Profiles) -> Nav 
             });
             ui.label(theme::muted(&p.address));
             ui.horizontal(|ui| {
-                if ui.add(theme::primary("Ouvrir")).clicked() {
+                if ui.add(theme::primary(tr!("Ouvrir", "Open"))).clicked() {
                     nav = Nav::Open(p.clone());
                 }
                 if screen.forget.as_deref() == Some(p.name.as_str()) {
-                    if ui.add(theme::danger("Confirmer l'oubli")).clicked() {
+                    if ui
+                        .add(theme::danger(tr!("Confirmer l'oubli", "Confirm forget")))
+                        .clicked()
+                    {
                         nav = Nav::Forget(p.name.clone());
                         screen.forget = None;
                     }
-                    if ui.add(theme::button("Annuler")).clicked() {
+                    if ui.add(theme::button(tr!("Annuler", "Cancel"))).clicked() {
                         screen.forget = None;
                     }
-                } else if ui.add(theme::button("Oublier")).clicked() {
+                } else if ui.add(theme::button(tr!("Oublier", "Forget"))).clicked() {
                     screen.forget = Some(p.name.clone());
                 }
             });
         });
     }
     ui.add_space(8.0);
-    let add = theme::primary("+  Appairer un hôte")
+    let add = theme::primary(tr!("+  Appairer un hôte", "+  Pair a host"))
         .min_size(egui::vec2(ui.available_width(), theme::TOUCH));
     if ui.add(add).clicked() {
         screen.pairing = Some(Pairing::Address {
@@ -166,13 +191,16 @@ fn pairing_ui(ui: &mut egui::Ui, pairing: &mut Pairing) -> Option<Step> {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(
-            RichText::new("Appairer un hôte")
+            RichText::new(tr!("Appairer un hôte", "Pair a host"))
                 .strong()
                 .color(theme::ACCENT),
         );
         match pairing {
             Pairing::Address { address, error } => {
-                ui.label("Adresse du PC hôte (IP locale, nom Tailscale…) :");
+                ui.label(tr!(
+                    "Adresse du PC hôte (IP locale, nom Tailscale…) :",
+                    "Host PC address (local IP, Tailscale name…):"
+                ));
                 let edit = ui.add(
                     egui::TextEdit::singleline(address)
                         .hint_text("192.168.1.20 ou 192.168.1.20:47820")
@@ -185,13 +213,16 @@ fn pairing_ui(ui: &mut egui::Ui, pairing: &mut Pairing) -> Option<Step> {
                 ui.horizontal(|ui| {
                     let ready = !address.trim().is_empty();
                     if ui
-                        .add_enabled(ready, theme::primary("Vérifier l'hôte"))
+                        .add_enabled(
+                            ready,
+                            theme::primary(tr!("Vérifier l'hôte", "Check the host")),
+                        )
                         .clicked()
                         || (enter && ready)
                     {
                         step = Some(Step::Probe);
                     }
-                    if ui.add(theme::button("Annuler")).clicked() {
+                    if ui.add(theme::button(tr!("Annuler", "Cancel"))).clicked() {
                         step = Some(Step::Cancel);
                     }
                 });
@@ -199,19 +230,25 @@ fn pairing_ui(ui: &mut egui::Ui, pairing: &mut Pairing) -> Option<Step> {
             Pairing::Probing { address, .. } => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(format!("Contact de {address}…"));
+                    ui.label(trf!("Contact de {address}…", "Contacting {address}…"));
                 });
             }
             Pairing::Code(v) => step = code_ui(ui, v),
             Pairing::Authenticating { verified, .. } => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(format!("Appairage avec {}…", verified.address));
+                    ui.label(trf!(
+                        "Appairage avec {}…",
+                        "Pairing with {}…",
+                        verified.address
+                    ));
                 });
-                ui.label(theme::muted(
+                ui.label(theme::muted(tr!(
                     "Le code est transformé en jeton (Argon2id) : quelques secondes. L'hôte \
                      coupe une authentification qui dure plus de 10 s.",
-                ));
+                    "The code is turned into a token (Argon2id): a few seconds. The host \
+                     cuts an authentication that lasts more than 10 s."
+                )));
             }
         }
     });
@@ -223,11 +260,19 @@ fn code_ui(ui: &mut egui::Ui, v: &mut Verified) -> Option<Step> {
     // Les hôtes récents ne donnent leur nom qu'après authentification : le probe renvoie
     // alors l'adresse, inutile de l'afficher deux fois.
     if v.host == v.address {
-        ui.label(format!("Hôte joint ({}).", v.address));
+        ui.label(trf!("Hôte joint ({}).", "Host reached ({}).", v.address));
     } else {
-        ui.label(format!("Hôte « {} » joint ({}).", v.host, v.address));
+        ui.label(trf!(
+            "Hôte « {} » joint ({}).",
+            "Host “{}” reached ({}).",
+            v.host,
+            v.address
+        ));
     }
-    ui.label("Vérifie que cette empreinte est identique à celle affichée sur l'hôte :");
+    ui.label(tr!(
+        "Vérifie que cette empreinte est identique à celle affichée sur l'hôte :",
+        "Check that this fingerprint matches the one shown on the host:"
+    ));
     egui::Frame::new()
         .fill(theme::BG_DEEP)
         .stroke(Stroke::new(1.0, theme::ACCENT_2))
@@ -241,13 +286,19 @@ fn code_ui(ui: &mut egui::Ui, v: &mut Verified) -> Option<Step> {
                     .color(theme::ACCENT_2),
             );
         });
-    ui.label("Nom de cet hôte sur le téléphone :");
+    ui.label(tr!(
+        "Nom de cet hôte sur le téléphone :",
+        "Name of this host on the phone:"
+    ));
     ui.add(
         egui::TextEdit::singleline(&mut v.name)
-            .hint_text("vide : nom donné par l'hôte")
+            .hint_text(tr!(
+                "vide : nom donné par l'hôte",
+                "empty: name given by the host"
+            ))
             .desired_width(f32::INFINITY),
     );
-    ui.label("Code de connexion :");
+    ui.label(tr!("Code de connexion :", "Access code:"));
     let edit = ui.add(
         egui::TextEdit::singleline(&mut v.code)
             .hint_text("XXXX-XXXX-XXXX-XXXX")
@@ -256,7 +307,10 @@ fn code_ui(ui: &mut egui::Ui, v: &mut Verified) -> Option<Step> {
     );
     ui.checkbox(
         &mut v.compared,
-        "J'ai comparé l'empreinte : elle est identique à celle de l'hôte",
+        tr!(
+            "J'ai comparé l'empreinte : elle est identique à celle de l'hôte",
+            "I compared the fingerprint: it matches the host's"
+        ),
     );
     let complete = mcsm_core::remote::normalize_code(&v.code).len() == 16 && v.compared;
     let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -265,16 +319,19 @@ fn code_ui(ui: &mut egui::Ui, v: &mut Verified) -> Option<Step> {
     }
     ui.horizontal_wrapped(|ui| {
         if ui
-            .add_enabled(complete, theme::primary("Appairer"))
+            .add_enabled(complete, theme::primary(tr!("Appairer", "Pair")))
             .clicked()
             || (enter && complete)
         {
             step = Some(Step::Pair);
         }
-        if ui.add(theme::button("Changer d'adresse")).clicked() {
+        if ui
+            .add(theme::button(tr!("Changer d'adresse", "Change address")))
+            .clicked()
+        {
             step = Some(Step::Retry);
         }
-        if ui.add(theme::danger("Annuler")).clicked() {
+        if ui.add(theme::danger(tr!("Annuler", "Cancel"))).clicked() {
             step = Some(Step::Cancel);
         }
     });

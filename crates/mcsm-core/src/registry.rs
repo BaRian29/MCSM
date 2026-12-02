@@ -1,5 +1,6 @@
 //! Registre des serveurs connus : dossiers gérés + serveurs importés.
 
+use crate::trf;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -38,6 +39,9 @@ pub struct GlobalConfig {
     /// Accès distant (côté hôte).
     #[serde(default)]
     pub remote: crate::remote::HostSettings,
+    /// Langue de l'interface ; `None` tant qu'elle n'a pas été choisie (premier lancement).
+    #[serde(default)]
+    pub language: Option<crate::i18n::Lang>,
 }
 
 impl GlobalConfig {
@@ -222,7 +226,13 @@ pub fn guess_existing(dir: &Path, name: &str) -> Result<ServerConfig> {
             .find_map(|p| jars.iter().find(|j| j.eq_ignore_ascii_case(p)))
             .or_else(|| jars.first())
             .map(|jar| Launch::Jar { jar: jar.into() })
-            .ok_or_else(|| Error::Invalid(format!("aucun .jar trouvé dans {}", dir.display())))
+            .ok_or_else(|| {
+                Error::Invalid(trf!(
+                    "aucun .jar trouvé dans {}",
+                    "no .jar found in {}",
+                    dir.display()
+                ))
+            })
     })?;
     let config = ServerConfig {
         name: name.to_owned(),

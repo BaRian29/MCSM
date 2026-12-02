@@ -9,6 +9,7 @@ use mcsm_core::control::Request;
 use mcsm_core::hytale::{self, AuthStatus};
 use mcsm_core::manager::ServerDetail;
 use mcsm_core::model::{HYTALE_DEFAULT_PORT, HYTALE_JAVA, HytaleAuth, Launch};
+use mcsm_core::{tr, trf};
 
 use crate::host::{Ops, Refresh};
 use crate::theme;
@@ -29,8 +30,11 @@ pub fn official_url(candidate: &str) -> Option<&str> {
 pub fn device_link(ui: &mut egui::Ui, url: &str) {
     if ui
         .add(
-            theme::primary("Ouvrir la page d'autorisation")
-                .min_size(egui::vec2(ui.available_width(), theme::TOUCH)),
+            theme::primary(tr!(
+                "Ouvrir la page d'autorisation",
+                "Open the authorization page"
+            ))
+            .min_size(egui::vec2(ui.available_width(), theme::TOUCH)),
         )
         .clicked()
     {
@@ -38,7 +42,10 @@ pub fn device_link(ui: &mut egui::Ui, url: &str) {
     }
     if let Some(code) = hytale::user_code(url) {
         ui.horizontal_wrapped(|ui| {
-            ui.label(theme::muted("code à vérifier sur la page :"));
+            ui.label(theme::muted(tr!(
+                "code à vérifier sur la page :",
+                "code to check on the page:"
+            )));
             ui.label(RichText::new(code).monospace().strong().size(18.0));
         });
     }
@@ -84,11 +91,17 @@ pub fn auth_banner(
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    RichText::new("🔑 Autorisation Hytale en attente")
-                        .strong()
-                        .color(theme::WARN),
+                    RichText::new(tr!(
+                        "🔑 Autorisation Hytale en attente",
+                        "🔑 Hytale authorization pending"
+                    ))
+                    .strong()
+                    .color(theme::WARN),
                 );
-                ui.label("Connecte-toi à ton compte Hytale et approuve (lien valable 15 min).");
+                ui.label(tr!(
+                    "Connecte-toi à ton compte Hytale et approuve (lien valable 15 min).",
+                    "Sign in to your Hytale account and approve (link valid 15 min)."
+                ));
                 device_link(ui, url);
             });
         ui.add_space(4.0);
@@ -97,31 +110,89 @@ pub fn auth_banner(
     if !(alive && authenticated) {
         return;
     }
+    status_row(
+        ui,
+        ops,
+        server,
+        admin,
+        detail.auth_status.unwrap_or_default(),
+    );
+    ui.add_space(4.0);
+}
+
+/// Explication sous le bouton « Authentifier le serveur ».
+fn login_hint(status: AuthStatus, admin: bool) -> &'static str {
+    match (status, admin) {
+        (_, false) => tr!(
+            "L'authentification du serveur est réservée aux codes Admin.",
+            "Server authentication is reserved to Admin codes."
+        ),
+        (AuthStatus::NeedsLogin, true) => {
+            tr!(
+                "Le serveur n'est pas authentifié : les joueurs ne peuvent pas se connecter.",
+                "The server is not authenticated: players cannot join."
+            )
+        }
+        (AuthStatus::Unknown | AuthStatus::Pending, true) => {
+            tr!(
+                "À faire une seule fois : les identifiants sont ensuite enregistrés.",
+                "Only needed once: the credentials are then saved."
+            )
+        }
+        // Exclus par le motif `status @ …` ci-dessus.
+        (AuthStatus::Saved | AuthStatus::MemoryOnly | AuthStatus::SaveFailed, true) => "",
+    }
+}
+
+/// État de l'authentification du serveur, avec le bouton adapté (Admin seulement).
+fn status_row(ui: &mut egui::Ui, ops: &mut Ops<'_>, server: &str, admin: bool, status: AuthStatus) {
     let login = |ops: &mut Ops<'_>| {
         ops.send(
             Request::HytaleLogin {
                 server: server.to_owned(),
             },
-            "Authentification demandée — le lien va s'afficher",
+            tr!(
+                "Authentification demandée — le lien va s'afficher",
+                "Authentication requested — the link will appear"
+            ),
             Refresh::State,
         );
     };
-    match detail.auth_status.unwrap_or_default() {
+    match status {
         AuthStatus::Saved => {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("✔ Serveur authentifié").color(theme::OK));
-                ui.label(theme::muted("identifiants enregistrés (auth.enc)"));
-                if admin && ui.add(theme::button("Se reconnecter")).clicked() {
+                ui.label(
+                    RichText::new(tr!("✔ Serveur authentifié", "✔ Server authenticated"))
+                        .color(theme::OK),
+                );
+                ui.label(theme::muted(tr!(
+                    "identifiants enregistrés (auth.enc)",
+                    "credentials saved (auth.enc)"
+                )));
+                if admin
+                    && ui
+                        .add(theme::button(tr!("Se reconnecter", "Sign in again")))
+                        .clicked()
+                {
                     login(ops);
                 }
             });
         }
         AuthStatus::MemoryOnly => {
-            ui.label(RichText::new("⚠ Authentifié, mais pas encore enregistré").color(theme::WARN));
+            ui.label(
+                RichText::new(tr!(
+                    "⚠ Authentifié, mais pas encore enregistré",
+                    "⚠ Authenticated, but not saved yet"
+                ))
+                .color(theme::WARN),
+            );
             // `auth persistence …` est une commande `auth` : réservée aux codes Admin.
             if admin
                 && ui
-                    .add(theme::button("Enregistrer les identifiants"))
+                    .add(theme::button(tr!(
+                        "Enregistrer les identifiants",
+                        "Save credentials"
+                    )))
                     .clicked()
             {
                 ops.send(
@@ -130,7 +201,7 @@ pub fn auth_banner(
                         command: hytale::PERSIST_COMMAND.to_owned(),
                         no_wait: true,
                     },
-                    "Enregistrement demandé",
+                    tr!("Enregistrement demandé", "Save requested"),
                     Refresh::State,
                 );
             }
@@ -138,33 +209,36 @@ pub fn auth_banner(
         AuthStatus::SaveFailed => {
             theme::error_card(
                 ui,
-                "Hytale n'arrive pas à enregistrer les identifiants",
-                "auth.enc est chiffré avec l'identifiant de la machine, introuvable. Sur l'hôte : \
+                tr!(
+                    "Hytale n'arrive pas à enregistrer les identifiants",
+                    "Hytale cannot save the credentials"
+                ),
+                tr!(
+                    "auth.enc est chiffré avec l'identifiant de la machine, introuvable. Sur l'hôte : \
                  vérifie /etc/machine-id (sinon sudo systemd-machine-id-setup), redémarre le \
                  serveur puis reconnecte-le une dernière fois.",
+                    "auth.enc is encrypted with the machine identifier, which cannot be found. On the host: \
+                 check /etc/machine-id (otherwise sudo systemd-machine-id-setup), restart the \
+                 server then sign it in one last time."
+                ),
             );
         }
         status @ (AuthStatus::Unknown | AuthStatus::NeedsLogin | AuthStatus::Pending) => {
             if ui
-                .add_enabled(admin, theme::primary("🔑 Authentifier le serveur"))
+                .add_enabled(
+                    admin,
+                    theme::primary(tr!(
+                        "🔑 Authentifier le serveur",
+                        "🔑 Authenticate the server"
+                    )),
+                )
                 .clicked()
             {
                 login(ops);
             }
-            ui.label(theme::muted(match (status, admin) {
-                (_, false) => "L'authentification du serveur est réservée aux codes Admin.",
-                (AuthStatus::NeedsLogin, true) => {
-                    "Le serveur n'est pas authentifié : les joueurs ne peuvent pas se connecter."
-                }
-                (AuthStatus::Unknown | AuthStatus::Pending, true) => {
-                    "À faire une seule fois : les identifiants sont ensuite enregistrés."
-                }
-                // Exclus par le motif `status @ …` ci-dessus.
-                (AuthStatus::Saved | AuthStatus::MemoryOnly | AuthStatus::SaveFailed, true) => "",
-            }));
+            ui.label(theme::muted(login_hint(status, admin)));
         }
     }
-    ui.add_space(4.0);
 }
 
 /// Options de lancement Hytale en cours d'édition.
@@ -206,32 +280,44 @@ pub fn config_card(
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new("Hytale").strong().color(theme::ACCENT));
-        ui.label("Port UDP (QUIC)");
+        ui.label(tr!("Port UDP (QUIC)", "UDP port (QUIC)"));
         ui.horizontal(|ui| {
             ui.add(egui::DragValue::new(&mut form.port).range(1..=65_535));
-            if form.port != HYTALE_DEFAULT_PORT && ui.add(theme::button("Défaut")).clicked() {
+            if form.port != HYTALE_DEFAULT_PORT
+                && ui.add(theme::button(tr!("Défaut", "Default"))).clicked()
+            {
                 form.port = HYTALE_DEFAULT_PORT;
             }
         });
-        ui.label(theme::muted("à ouvrir en UDP sur le pare-feu et la box"));
-        ui.label("Authentification des joueurs");
-        ui.radio_value(&mut form.auth, HytaleAuth::Authenticated, "Comptes Hytale");
+        ui.label(theme::muted(tr!(
+            "à ouvrir en UDP sur le pare-feu et la box",
+            "to open over UDP on the firewall and router"
+        )));
+        ui.label(tr!("Authentification des joueurs", "Player authentication"));
+        ui.radio_value(
+            &mut form.auth,
+            HytaleAuth::Authenticated,
+            tr!("Comptes Hytale", "Hytale accounts"),
+        );
         ui.radio_value(
             &mut form.auth,
             HytaleAuth::Offline,
-            "Hors ligne (LAN, tests)",
+            tr!("Hors ligne (LAN, tests)", "Offline (LAN, testing)"),
         );
-        ui.label("Sauvegardes intégrées");
+        ui.label(tr!("Sauvegardes intégrées", "Built-in backups"));
         ui.horizontal(|ui| {
             ui.add(
                 egui::DragValue::new(&mut form.backup_minutes)
                     .range(0..=1440)
                     .suffix(" min"),
             );
-            ui.label(theme::muted("0 = désactivées"));
+            ui.label(theme::muted(tr!("0 = désactivées", "0 = disabled")));
         });
         if ui
-            .add(theme::primary("Enregistrer les options Hytale"))
+            .add(theme::primary(tr!(
+                "Enregistrer les options Hytale",
+                "Save Hytale options"
+            )))
             .clicked()
         {
             ops.send(
@@ -241,28 +327,42 @@ pub fn config_card(
                     auth_mode: Some(form.auth),
                     backup_minutes: Some(form.backup_minutes),
                 },
-                "Options Hytale enregistrées (au prochain démarrage)",
+                tr!(
+                    "Options Hytale enregistrées (au prochain démarrage)",
+                    "Hytale options saved (applied on next start)"
+                ),
                 Refresh::Config,
             );
         }
-        let update = ui.add_enabled(!alive, theme::button("⬇ Mettre à jour Hytale"));
+        let update = ui.add_enabled(
+            !alive,
+            theme::button(tr!("⬇ Mettre à jour Hytale", "⬇ Update Hytale")),
+        );
         if update.clicked() {
             ops.send(
                 Request::UpdateHytale {
                     server: server.to_owned(),
                 },
-                "Hytale mis à jour",
+                tr!("Hytale mis à jour", "Hytale updated"),
                 Refresh::State,
             );
         }
         ui.label(theme::muted(if alive {
-            "Arrête le serveur pour le mettre à jour."
+            tr!(
+                "Arrête le serveur pour le mettre à jour.",
+                "Stop the server to update it."
+            )
         } else {
-            "Télécharge la dernière version du canal ; configs, mondes et mods sont conservés. \
-             Une autorisation peut être demandée (lien dans la barre des tâches en haut)."
+            tr!(
+                "Télécharge la dernière version du canal ; configs, mondes et mods sont conservés. \
+             Une autorisation peut être demandée (lien dans la barre des tâches en haut).",
+                "Downloads the latest version of the channel; configs, worlds and mods are kept. \
+             An authorization may be requested (link in the jobs bar at the top)."
+            )
         }));
-        ui.label(theme::muted(format!(
+        ui.label(theme::muted(trf!(
             "Java {HYTALE_JAVA} requis · réglages du jeu dans {} ci-dessous",
+            "Java {HYTALE_JAVA} required · game settings in {} below",
             hytale::CONFIG
         )));
     });

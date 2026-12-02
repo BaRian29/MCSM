@@ -4,6 +4,7 @@
 //! à l'application ouverte via le socket Unix ; si elle est fermée, les opérations qui ne
 //! touchent pas à un processus en cours sont exécutées localement.
 
+use mcsm_core::{tr, trf};
 use std::io::{BufRead, Write};
 use std::sync::Arc;
 
@@ -370,10 +371,16 @@ fn to_request(name: &str, arguments: Option<Value>) -> Result<Request, String> {
     let mut object = match arguments {
         Some(Value::Object(map)) => map,
         Some(Value::Null) | None => serde_json::Map::new(),
-        Some(other) => return Err(format!("arguments invalides : {other}")),
+        Some(other) => {
+            return Err(trf!(
+                "arguments invalides : {other}",
+                "invalid arguments: {other}"
+            ));
+        }
     };
     object.insert("op".into(), Value::String(name.to_owned()));
-    serde_json::from_value(Value::Object(object)).map_err(|e| format!("outil « {name} » : {e}"))
+    serde_json::from_value(Value::Object(object))
+        .map_err(|e| trf!("outil « {name} » : {e}", "tool “{name}”: {e}"))
 }
 
 /// Exécute les requêtes via l'hôte, ou localement si possible.
@@ -408,16 +415,21 @@ impl Router {
     /// d'écrire le masque (Claude ne voit que lui : il remplacerait le vrai secret).
     fn call(&mut self, req: &Request) -> Result<Value, String> {
         if self.locks.redact && writes_mask(req) {
-            return Err(format!(
+            return Err(trf!(
                 "refusé : le contenu contient le masque « {MASK} » d'un secret ; modifie seulement les \
-                 lignes voulues (edit_file) sans recopier les valeurs masquées"
+                 lignes voulues (edit_file) sans recopier les valeurs masquées",
+                "refused: the content contains the “{MASK}” mask of a secret; only modify the \
+                 lines you need (edit_file) without copying the masked values"
             ));
         }
         if let Some(path) = touched_config(req).filter(|_| self.locks.config) {
-            return Err(format!(
+            return Err(trf!(
                 "refusé : « {path} » règle l'accès au serveur ou ce qu'il exécute (propriétés, op, listes, \
                  datapacks, mods, plugins). L'utilisateur n'a pas autorisé les changements de configuration \
-                 (Paramètres → Configuration) : explique-lui quoi changer."
+                 (Paramètres → Configuration) : explique-lui quoi changer.",
+                "refused: “{path}” controls access to the server or what it runs (properties, op, lists, \
+                 datapacks, mods, plugins). The user has not allowed configuration changes \
+                 (Settings → Configuration): explain what to change."
             ));
         }
         let value = self.run(req).map_err(|e| e.to_string())?;
@@ -506,7 +518,7 @@ fn dispatch(router: &mut Router, msg: &Value) -> Option<Value> {
                 .iter()
                 .any(|t| t.get("name").and_then(Value::as_str) == Some(name));
             let outcome = if !known {
-                Err(format!("outil inconnu : {name}"))
+                Err(trf!("outil inconnu : {name}", "unknown tool: {name}"))
             } else if let Some(why) = router.locks.refusal(name) {
                 Err(why.to_owned())
             } else {
@@ -529,7 +541,7 @@ fn dispatch(router: &mut Router, msg: &Value) -> Option<Value> {
         other => {
             return Some(json!({
                 "jsonrpc": "2.0", "id": id,
-                "error": {"code": -32601, "message": format!("méthode inconnue : {other}")}
+                "error": {"code": -32601, "message": trf!("méthode inconnue : {other}", "unknown method: {other}")}
             }));
         }
     };
@@ -606,15 +618,19 @@ impl Locks {
     #[must_use]
     pub fn refusal(self, tool: &str) -> Option<&'static str> {
         if self.config && CONFIG_TOOLS.contains(&tool) {
-            Some(
+            Some(tr!(
                 "refusé : les changements de configuration ne sont pas autorisés ici (MCSM en mode protégé) ; \
                  explique à l'utilisateur quoi changer",
-            )
+                "refused: configuration changes are not allowed here (MCSM in protected mode); \
+                 explain to the user what to change"
+            ))
         } else if self.console && CONSOLE_TOOLS.contains(&tool) {
-            Some(
+            Some(tr!(
                 "refusé : les commandes console et l'arrêt des serveurs ne sont pas autorisés ici (MCSM en mode \
                  protégé) ; donne à l'utilisateur la commande à taper",
-            )
+                "refused: console commands and stopping servers are not allowed here (MCSM in protected \
+                 mode); give the user the command to type"
+            ))
         } else {
             None
         }
@@ -638,7 +654,10 @@ pub fn run(remote: Option<&str>, locks: Locks) -> anyhow::Result<()> {
         Some(name) => {
             let profiles = Profiles::load(&paths)?;
             let profile = profiles.get(name).cloned().ok_or_else(|| {
-                anyhow::anyhow!("hôte distant inconnu : {name} (voir `mcsm remote list`)")
+                anyhow::anyhow!(trf!(
+                    "hôte distant inconnu : {name} (voir `mcsm remote list`)",
+                    "unknown remote host: {name} (see `mcsm remote list`)"
+                ))
             })?;
             Some(Link::new(profile))
         }
@@ -661,7 +680,7 @@ pub fn run(remote: Option<&str>, locks: Locks) -> anyhow::Result<()> {
             Ok(msg) => dispatch(&mut router, &msg),
             Err(e) => Some(json!({
                 "jsonrpc": "2.0", "id": null,
-                "error": {"code": -32700, "message": format!("JSON invalide : {e}")}
+                "error": {"code": -32700, "message": trf!("JSON invalide : {e}", "invalid JSON: {e}")}
             })),
         };
         if let Some(resp) = response {

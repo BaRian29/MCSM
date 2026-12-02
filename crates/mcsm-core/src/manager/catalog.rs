@@ -1,5 +1,6 @@
 //! Création, import et suppression de serveurs.
 
+use crate::{tr, trf};
 use std::path::{Path, PathBuf};
 
 use super::{Manager, lock};
@@ -83,7 +84,7 @@ impl Manager {
     pub fn import_existing(&self, dir: &Path, name: Option<&str>) -> Result<ServerSummary> {
         let dir = dir.canonicalize().at(dir)?;
         let fallback = dir.file_name().map_or_else(
-            || "Serveur importé".to_owned(),
+            || tr!("Serveur importé", "Imported server").to_owned(),
             |n| n.to_string_lossy().into_owned(),
         );
         let found = registry::guess_existing(&dir, name.unwrap_or(&fallback))?;
@@ -136,8 +137,9 @@ fn sanitize_imported(mut config: ServerConfig, javas: &[PathBuf]) -> Result<Serv
         Launch::Hytale { jar, assets, .. } => vec![jar, assets],
     };
     if let Some(bad) = files.into_iter().find(|p| !crate::fsutil::is_contained(p)) {
-        return Err(Error::Invalid(format!(
+        return Err(Error::Invalid(trf!(
             "mcsm.toml : « {} » doit être un chemin relatif dans le dossier du serveur",
+            "mcsm.toml: “{}” must be a relative path inside the server folder",
             bad.display()
         )));
     }

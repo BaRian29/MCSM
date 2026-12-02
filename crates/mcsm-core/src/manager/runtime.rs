@@ -1,5 +1,6 @@
 //! État d'exécution d'un serveur (processus, console, joueurs, authentification Hytale).
 
+use crate::{tr, trf};
 use std::collections::{BTreeSet, VecDeque};
 use std::io::Write;
 use std::path::PathBuf;
@@ -93,7 +94,11 @@ impl Runtime {
                 if !expected {
                     self.push(
                         Stream::Mcsm,
-                        "⚠ Lien d'autorisation ignoré : aucune connexion n'a été demandée".into(),
+                        tr!(
+                            "⚠ Lien d'autorisation ignoré : aucune connexion n'a été demandée",
+                            "⚠ Authorization link ignored: no sign-in was requested"
+                        )
+                        .into(),
                     );
                     return;
                 }
@@ -105,7 +110,7 @@ impl Runtime {
             AuthSignal::Success if self.auth_status == AuthStatus::Saved => AuthStatus::Saved,
             AuthSignal::Success | AuthSignal::MemoryOnly => {
                 self.auth_url = None;
-                self.persist("enregistrement des identifiants");
+                self.persist(tr!("enregistrement des identifiants", "saving credentials"));
                 AuthStatus::MemoryOnly
             }
             AuthSignal::Saved => AuthStatus::Saved,
@@ -113,7 +118,10 @@ impl Runtime {
             AuthSignal::NeedsLogin => {
                 // Identifiants déjà enregistrés : passer en stockage chiffré les recharge.
                 if self.auth_file.as_ref().is_some_and(|f| f.is_file()) {
-                    self.persist("rechargement des identifiants enregistrés");
+                    self.persist(tr!(
+                        "rechargement des identifiants enregistrés",
+                        "reloading saved credentials"
+                    ));
                 }
                 AuthStatus::NeedsLogin
             }
@@ -155,12 +163,13 @@ impl Runtime {
         let stdin = self
             .stdin
             .as_mut()
-            .ok_or_else(|| std::io::Error::other("stdin fermé"))?;
+            .ok_or_else(|| std::io::Error::other(tr!("stdin fermé", "stdin closed")))?;
         // Défense en profondeur : jamais plus d'une ligne vers la console du serveur.
         if line.chars().any(super::process::is_forbidden_in_command) {
-            return Err(std::io::Error::other(
+            return Err(std::io::Error::other(tr!(
                 "commande sur plusieurs lignes refusée",
-            ));
+                "multi-line command refused"
+            )));
         }
         stdin.write_all(line.as_bytes())?;
         stdin.write_all(b"\n")?;
@@ -172,7 +181,14 @@ impl Runtime {
 pub(super) fn poll_exit(rt: &Mutex<Runtime>) -> Option<bool> {
     let mut guard = lock(rt);
     if guard.stop_deadline.is_some_and(|d| Instant::now() >= d) {
-        guard.push(Stream::Mcsm, "⚠ Arrêt trop long, processus tué".into());
+        guard.push(
+            Stream::Mcsm,
+            tr!(
+                "⚠ Arrêt trop long, processus tué",
+                "⚠ Stop took too long, process killed"
+            )
+            .into(),
+        );
         if let Some(child) = guard.child.as_mut() {
             // Ignoré volontairement : le processus a pu se terminer entre-temps.
             let _ = child.kill();
@@ -198,10 +214,11 @@ pub(super) fn poll_exit(rt: &Mutex<Runtime>) -> Option<bool> {
     guard.push(
         Stream::Mcsm,
         if clean {
-            "■ Serveur arrêté".into()
+            tr!("■ Serveur arrêté", "■ Server stopped").into()
         } else {
-            format!(
+            trf!(
                 "✖ Le serveur s'est arrêté brutalement ({})",
+                "✖ The server stopped abruptly ({})",
                 crate::error::exit_label(code)
             )
         },

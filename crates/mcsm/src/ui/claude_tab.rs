@@ -1,5 +1,6 @@
 //! Onglet Claude : conversation avec Claude Code, qui agit sur MCSM via le serveur MCP.
 
+use mcsm_core::{tr, trf};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -36,8 +37,9 @@ impl ClaudeTab {
     pub fn on_target_change(&mut self, label: &str) {
         self.session = None;
         if !self.items.is_empty() {
-            self.items.push(Item::Info(format!(
-                "Cible : {label} — nouvelle conversation."
+            self.items.push(Item::Info(trf!(
+                "Cible : {label} — nouvelle conversation.",
+                "Target: {label} — new conversation."
             )));
         }
     }
@@ -114,8 +116,8 @@ fn context_for(app: &App) -> String {
             .collect()
     };
     app.selected_summary().map_or_else(String::new, |s| {
-        format!(
-            "Serveur actuellement sélectionné dans l'app : id={} nom=« {} » type={} version={} état={}.",
+        trf!(
+            "Serveur actuellement sélectionné dans l'app : id={} nom=« {} » type={} version={} état={}.", "Server currently selected in the app: id={} name=“{}” type={} version={} state={}.",
             clean(&s.id.0),
             clean(&s.name),
             s.flavor,
@@ -141,7 +143,11 @@ fn send(app: &mut App, ctx: &egui::Context, prompt: String) {
         // Écrire dans une `String` ne peut pas échouer.
         let _ = write!(
             context,
-            " Les outils agissent sur l'hôte distant « {host} » (un autre PC), pas sur ce PC."
+            "{}",
+            trf!(
+                " Les outils agissent sur l'hôte distant « {host} » (un autre PC), pas sur ce PC.",
+                " The tools act on the remote host “{host}” (another PC), not on this PC."
+            )
         );
     }
     let opts = claude::Options {
@@ -170,10 +176,10 @@ fn send(app: &mut App, ctx: &egui::Context, prompt: String) {
             app.claude.items.push(Item::User(prompt));
             app.claude.run = Some(run);
         }
-        Err(e) => app
-            .claude
-            .items
-            .push(Item::Error(format!("Impossible de lancer claude : {e}"))),
+        Err(e) => app.claude.items.push(Item::Error(trf!(
+            "Impossible de lancer claude : {e}",
+            "Cannot start claude: {e}"
+        ))),
     }
 }
 
@@ -210,7 +216,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     if app.claude.run.is_some() {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label(RichText::new("Claude travaille…").color(theme::MUTED));
+                            ui.label(
+                                RichText::new(tr!("Claude travaille…", "Claude is working…"))
+                                    .color(theme::MUTED),
+                            );
                         });
                     }
                 });
@@ -238,17 +247,22 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
                 );
             }
             if let Some(run) = &app.claude.run {
-                if ui.add(theme::danger("■ Arrêter")).clicked() {
+                if ui.add(theme::danger(tr!("■ Arrêter", "■ Stop"))).clicked() {
                     run.cancel();
-                    app.claude.items.push(Item::Info("Interrompu.".into()));
+                    app.claude
+                        .items
+                        .push(Item::Info(tr!("Interrompu.", "Interrupted.").into()));
                 }
-            } else if ui.button("Nouvelle conversation").clicked() {
+            } else if ui
+                .button(tr!("Nouvelle conversation", "New conversation"))
+                .clicked()
+            {
                 app.claude.items.clear();
                 app.claude.session = None;
             }
             ui.checkbox(
                 &mut app.claude.include_server,
-                "Contexte : serveur sélectionné",
+                tr!("Contexte : serveur sélectionné", "Context: selected server"),
             );
         });
     });
@@ -259,14 +273,26 @@ fn missing(ui: &mut egui::Ui) {
         .stroke(Stroke::new(1.0, theme::WARN))
         .show(ui, |ui| {
             ui.label(
-                RichText::new("Claude Code n'est pas installé (commande `claude` introuvable).")
-                    .color(theme::WARN),
+                RichText::new(tr!(
+                    "Claude Code n'est pas installé (commande `claude` introuvable).",
+                    "Claude Code is not installed (`claude` command not found)."
+                ))
+                .color(theme::WARN),
             );
-            ui.label("Installe-le, puis relance MCSM :");
+            ui.label(tr!(
+                "Installe-le, puis relance MCSM :",
+                "Install it, then restart MCSM:"
+            ));
             ui.label(RichText::new("curl -fsSL https://claude.ai/install.sh | bash").monospace());
-            ui.label(RichText::new("ou : npm install -g @anthropic-ai/claude-code").monospace());
+            ui.label(
+                RichText::new(tr!(
+                    "ou : npm install -g @anthropic-ai/claude-code",
+                    "or: npm install -g @anthropic-ai/claude-code"
+                ))
+                .monospace(),
+            );
             ui.hyperlink_to(
-                "Documentation Claude Code",
+                tr!("Documentation Claude Code", "Claude Code documentation"),
                 "https://docs.claude.com/en/docs/claude-code/overview",
             );
         });
@@ -274,13 +300,19 @@ fn missing(ui: &mut egui::Ui) {
 
 fn suggestions(ui: &mut egui::Ui) -> Option<String> {
     ui.add_space(20.0);
-    ui.label(RichText::new("Demande à Claude de gérer tes serveurs :").color(theme::MUTED));
+    ui.label(
+        RichText::new(tr!(
+            "Demande à Claude de gérer tes serveurs :",
+            "Ask Claude to manage your servers:"
+        ))
+        .color(theme::MUTED),
+    );
     [
-        "Liste mes serveurs et leur état",
-        "Crée un serveur Fabric pour la dernière version avec Fabric API, Lithium et Chunky (j'accepte l'EULA)",
-        "Le serveur sélectionné a planté : analyse les logs et propose une correction",
-        "Fais une sauvegarde de tous mes serveurs",
-        "Passe le serveur sélectionné en difficulté hard, 20 joueurs max, et redémarre-le",
+        tr!("Liste mes serveurs et leur état", "List my servers and their state"),
+        tr!("Crée un serveur Fabric pour la dernière version avec Fabric API, Lithium et Chunky (j'accepte l'EULA)", "Create a Fabric server for the latest version with Fabric API, Lithium and Chunky (I accept the EULA)"),
+        tr!("Le serveur sélectionné a planté : analyse les logs et propose une correction", "The selected server crashed: analyze the logs and suggest a fix"),
+        tr!("Fais une sauvegarde de tous mes serveurs", "Back up all my servers"),
+        tr!("Passe le serveur sélectionné en difficulté hard, 20 joueurs max, et redémarre-le", "Set the selected server to hard difficulty, 20 max players, and restart it"),
     ]
     .into_iter()
     .find(|s| ui.add(egui::Button::new(RichText::new(*s).color(theme::ACCENT_2))).clicked())
@@ -289,7 +321,12 @@ fn suggestions(ui: &mut egui::Ui) -> Option<String> {
 
 fn bubble(ui: &mut egui::Ui, item: &Item) {
     let (fill, stroke, who, color) = match item {
-        Item::User(_) => (theme::SURFACE_HI, theme::ACCENT_2, "Toi", theme::ACCENT_2),
+        Item::User(_) => (
+            theme::SURFACE_HI,
+            theme::ACCENT_2,
+            tr!("Toi", "You"),
+            theme::ACCENT_2,
+        ),
         Item::Assistant(_) => (theme::PANEL, theme::ACCENT, "Claude", theme::ACCENT),
         Item::Tool {
             result: Some((true, _)),
@@ -353,13 +390,19 @@ fn composer(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
         let edit = ui.add_enabled(
             !busy,
             egui::TextEdit::multiline(&mut app.claude.input)
-                .hint_text("Écris à Claude… (Ctrl+Entrée pour envoyer)")
+                .hint_text(tr!(
+                    "Écris à Claude… (Ctrl+Entrée pour envoyer)",
+                    "Write to Claude… (Ctrl+Enter to send)"
+                ))
                 .desired_rows(3)
                 .desired_width(ui.available_width() - 110.0),
         );
         let ctrl_enter =
             edit.has_focus() && ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter));
-        fire = ctrl_enter || ui.add_enabled(!busy, theme::primary("Envoyer")).clicked();
+        fire = ctrl_enter
+            || ui
+                .add_enabled(!busy, theme::primary(tr!("Envoyer", "Send")))
+                .clicked();
     });
     if fire && !app.claude.input.trim().is_empty() {
         let prompt = std::mem::take(&mut app.claude.input).trim().to_owned();

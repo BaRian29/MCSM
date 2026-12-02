@@ -1,6 +1,7 @@
 //! Threads Java : rôle d'après le nom (y compris les noms abrégés par le noyau), vrais noms
 //! via `jcmd Thread.print`, et charge par monde Hytale.
 
+use crate::tr;
 use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -112,16 +113,16 @@ pub fn comm_matches(comm: &str, name: &str) -> bool {
 impl Activity {
     /// Libellé.
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Tick => "Boucle de tick",
+            Self::Tick => tr!("Boucle de tick", "Tick loop"),
             Self::Chunks => "Chunks / workers",
-            Self::Gc => "Ramasse-miettes (GC)",
-            Self::Jit => "Compilation JIT",
-            Self::Network => "Réseau",
-            Self::Io => "E/S disque",
-            Self::Parallel => "Pool parallèle",
-            Self::Other => "Autres",
+            Self::Gc => tr!("Ramasse-miettes (GC)", "Garbage collector (GC)"),
+            Self::Jit => tr!("Compilation JIT", "JIT compilation"),
+            Self::Network => tr!("Réseau", "Network"),
+            Self::Io => tr!("E/S disque", "Disk I/O"),
+            Self::Parallel => tr!("Pool parallèle", "Parallel pool"),
+            Self::Other => tr!("Autres", "Other"),
         }
     }
 

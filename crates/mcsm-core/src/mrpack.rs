@@ -1,5 +1,6 @@
 //! Import de modpacks Modrinth (`.mrpack`) en serveur.
 
+use crate::{tr, trf};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -70,7 +71,12 @@ fn read_index(archive: &mut zip::ZipArchive<std::fs::File>) -> Result<Index> {
     archive
         .by_name("modrinth.index.json")?
         .read_to_string(&mut text)
-        .map_err(|e| Error::Invalid(format!("modrinth.index.json illisible : {e}")))?;
+        .map_err(|e| {
+            Error::Invalid(trf!(
+                "modrinth.index.json illisible : {e}",
+                "unreadable modrinth.index.json: {e}"
+            ))
+        })?;
     serde_json::from_str(&text).map_err(|source| Error::Json {
         context: "modrinth.index.json".into(),
         source,
@@ -80,7 +86,11 @@ fn read_index(archive: &mut zip::ZipArchive<std::fs::File>) -> Result<Index> {
 fn flavor_of(deps: &BTreeMap<String, String>) -> Result<FlavorRequest> {
     if deps.contains_key("quilt-loader") {
         return Err(Error::Invalid(
-            "les modpacks Quilt ne sont pas encore supportés".into(),
+            tr!(
+                "les modpacks Quilt ne sont pas encore supportés",
+                "Quilt modpacks are not supported yet"
+            )
+            .into(),
         ));
     }
     let get = |key: &str| deps.get(key).cloned();
@@ -108,7 +118,15 @@ pub fn inspect(path: &Path) -> Result<PackInfo> {
             .dependencies
             .get("minecraft")
             .cloned()
-            .ok_or_else(|| Error::Invalid("modpack sans version de Minecraft".into()))?,
+            .ok_or_else(|| {
+                Error::Invalid(
+                    tr!(
+                        "modpack sans version de Minecraft",
+                        "modpack without a Minecraft version"
+                    )
+                    .into(),
+                )
+            })?,
         flavor: flavor_of(&index.dependencies)?,
         server_files: index.files.iter().filter(|f| wanted_on_server(f)).count(),
         name: index.name,
@@ -157,19 +175,19 @@ pub fn import(
             .iter()
             .find(|u| modrinth::allowed_download(u))
             .ok_or_else(|| {
-                Error::Invalid(format!(
-                    "{} : aucune URL autorisée (https vers cdn.modrinth.com, github.com, raw.githubusercontent.com ou gitlab.com)",
+                Error::Invalid(trf!(
+                    "{} : aucune URL autorisée (https vers cdn.modrinth.com, github.com, raw.githubusercontent.com ou gitlab.com)", "{}: no allowed URL (https to cdn.modrinth.com, github.com, raw.githubusercontent.com or gitlab.com)",
                     file.path
                 ))
             })?;
-        step(&format!(
-            "Mod {}/{total} : {}",
+        step(&trf!(
+            "Mod {}/{total} : {}", "Mod {}/{total}: {}",
             i.saturating_add(1),
             file.path
         ));
         http::download(url, &dest, Some(&file.hashes.best()), &|_, _| {})
     })?;
-    step("Application des overrides");
+    step(tr!("Application des overrides", "Applying overrides"));
     extract_overrides(&mut archive, &dir)?;
     Ok((dir, config))
 }
@@ -233,8 +251,9 @@ pub fn check_pack_file(rel: &str) -> Result<()> {
         || parts.len() < 2
         || !in_content_dir
     {
-        return Err(Error::UnsafePath(format!(
+        return Err(Error::UnsafePath(trf!(
             "{rel} (un modpack ne peut déposer des fichiers que dans {})",
+            "{rel} (a modpack can only place files in {})",
             PACK_FILE_DIRS.join("/, ")
         )));
     }
@@ -243,8 +262,9 @@ pub fn check_pack_file(rel: &str) -> Result<()> {
 
 fn extract_overrides(archive: &mut zip::ZipArchive<std::fs::File>, dir: &Path) -> Result<()> {
     let too_big = || {
-        Error::Invalid(format!(
+        Error::Invalid(trf!(
             "overrides du modpack trop volumineux (plus de {} Gio ou {MAX_OVERRIDES_FILES} fichiers)",
+            "modpack overrides too large (more than {} GiB or {MAX_OVERRIDES_FILES} files)",
             MAX_OVERRIDES_BYTES / 1024 / 1024 / 1024
         ))
     };
@@ -302,9 +322,13 @@ pub fn download_from_modrinth(
     let version = modrinth::best_version(project, &[], mc)?;
     let file = version
         .primary_file()
-        .ok_or_else(|| Error::NoVersion(format!("{} : aucun fichier", version.name)))?;
+        .ok_or_else(|| Error::NoVersion(trf!("{} : aucun fichier", "{}: no file", version.name)))?;
     let dest = safe_join(cache, &file.filename)?;
-    step(&format!("Téléchargement du modpack {}", file.filename));
+    step(&trf!(
+        "Téléchargement du modpack {}",
+        "Downloading modpack {}",
+        file.filename
+    ));
     http::download(&file.url, &dest, Some(&file.hashes.best()), &|_, _| {})?;
     Ok(dest)
 }

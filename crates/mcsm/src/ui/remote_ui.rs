@@ -1,5 +1,6 @@
 //! Cartes « Accès à distance » : ce PC comme hôte, et connexion à d'autres PC.
 
+use mcsm_core::{tr, trf};
 use std::net::UdpSocket;
 use std::sync::Arc;
 
@@ -53,18 +54,18 @@ pub fn host_card(app: &mut App, ui: &mut egui::Ui) {
     let mut action: Option<HostAction> = None;
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("⇄ Ce PC comme hôte").strong().color(theme::ACCENT));
+        ui.label(RichText::new(tr!("⇄ Ce PC comme hôte", "⇄ This PC as host")).strong().color(theme::ACCENT));
         ui.label(
-            "Autorise d'autres PC équipés de MCSM à gérer les serveurs d'ici. Connexion chiffrée (TLS) ; chaque PC reçoit son propre code, avec un rôle, et seul son hachage est conservé.",
+            tr!("Autorise d'autres PC équipés de MCSM à gérer les serveurs d'ici. Connexion chiffrée (TLS) ; chaque PC reçoit son propre code, avec un rôle, et seul son hachage est conservé.", "Lets other PCs running MCSM manage the servers here. Encrypted connection (TLS); each PC gets its own code, with a role, and only its hash is kept."),
         );
         let mut enabled = settings.enabled;
-        if ui.checkbox(&mut enabled, "Activer l'accès à distance").changed() {
+        if ui.checkbox(&mut enabled, tr!("Activer l'accès à distance", "Enable remote access")).changed() {
             action = Some(HostAction::Enable(enabled));
         }
         let mut files = settings.allow_files;
         if ui
-            .checkbox(&mut files, "Autoriser la modification des fichiers à distance (codes Admin)")
-            .on_hover_text("Configs de mods, server.properties, ops.json… Chaque version écrasée est gardée dans l'historique des sauvegardes.")
+            .checkbox(&mut files, tr!("Autoriser la modification des fichiers à distance (codes Admin)", "Allow remote file editing (Admin codes)"))
+            .on_hover_text(tr!("Configs de mods, server.properties, ops.json… Chaque version écrasée est gardée dans l'historique des sauvegardes.", "Mod configs, server.properties, ops.json… Every overwritten version is kept in the backup history."))
             .changed()
         {
             action = Some(HostAction::AllowFiles(files));
@@ -74,7 +75,7 @@ pub fn host_card(app: &mut App, ui: &mut egui::Ui) {
         codes_table(ui, &settings, &mut action);
         new_code_form(&mut app.settings.remote, ui, &mut action);
         ui.label(
-            RichText::new("Hors de ton réseau local, passe par un VPN (Tailscale, WireGuard) plutôt que d'ouvrir le port sur ta box.")
+            RichText::new(tr!("Hors de ton réseau local, passe par un VPN (Tailscale, WireGuard) plutôt que d'ouvrir le port sur ta box.", "Outside your local network, use a VPN (Tailscale, WireGuard) rather than opening the port on your router."))
                 .small()
                 .color(theme::MUTED),
         );
@@ -95,23 +96,24 @@ fn status_grid(
         .num_columns(2)
         .spacing([16.0, 8.0])
         .show(ui, |ui| {
-            ui.label("Écoute");
+            ui.label(tr!("Écoute", "Listen"));
             ui.horizontal(|ui| {
                 if let Some(bind) = app.settings.remote.bind.as_mut() {
                     ui.add(egui::TextEdit::singleline(bind).desired_width(180.0));
-                    if *bind != settings.bind && ui.button("Appliquer").clicked() {
+                    if *bind != settings.bind && ui.button(tr!("Appliquer", "Apply")).clicked() {
                         *action = Some(HostAction::Bind(bind.clone()));
                     }
                 }
             });
             ui.end_row();
-            ui.label("État");
+            ui.label(tr!("État", "Status"));
             match (&app.listener, &app.listener_error) {
                 (Some(l), _) => {
                     let ip = lan_ip().unwrap_or_else(|| "<IP de ce PC>".to_owned());
                     ui.label(
-                        RichText::new(format!(
+                        RichText::new(trf!(
                             "● en écoute — adresse à saisir sur l'autre PC : {ip}:{}",
+                            "● listening — address to enter on the other PC: {ip}:{}",
                             l.addr.port()
                         ))
                         .color(theme::OK),
@@ -121,11 +123,11 @@ fn status_grid(
                     ui.label(RichText::new(e).color(theme::ERR));
                 }
                 (None, None) => {
-                    ui.label(RichText::new("désactivé").color(theme::MUTED));
+                    ui.label(RichText::new(tr!("désactivé", "disabled")).color(theme::MUTED));
                 }
             }
             ui.end_row();
-            ui.label("Empreinte");
+            ui.label(tr!("Empreinte", "Fingerprint"));
             ui.label(
                 RichText::new(app.settings.remote.fingerprint.as_deref().unwrap_or("—"))
                     .monospace()
@@ -146,13 +148,25 @@ const fn role_color(role: Role) -> egui::Color32 {
 fn codes_table(ui: &mut egui::Ui, settings: &HostSettings, action: &mut Option<HostAction>) {
     let codes = settings.active_codes();
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("Codes d'accès ({})", codes.len())).strong());
-        if !codes.is_empty() && ui.add(theme::danger("Tout révoquer")).clicked() {
+        ui.label(
+            RichText::new(trf!("Codes d'accès ({})", "Access codes ({})", codes.len())).strong(),
+        );
+        if !codes.is_empty()
+            && ui
+                .add(theme::danger(tr!("Tout révoquer", "Revoke all")))
+                .clicked()
+        {
             *action = Some(HostAction::RevokeAll);
         }
     });
     if codes.is_empty() {
-        ui.label(RichText::new("Aucun code : personne ne peut se connecter.").color(theme::WARN));
+        ui.label(
+            RichText::new(tr!(
+                "Aucun code : personne ne peut se connecter.",
+                "No code: nobody can connect."
+            ))
+            .color(theme::WARN),
+        );
         return;
     }
     egui::Grid::new("codes")
@@ -176,7 +190,7 @@ fn codes_table(ui: &mut egui::Ui, settings: &HostSettings, action: &mut Option<H
                     *action = Some(HostAction::SetRole(c.id.clone(), role));
                 }
                 ui.label(RichText::new(&c.created).small().color(theme::MUTED));
-                if ui.small_button("Révoquer").clicked() {
+                if ui.small_button(tr!("Révoquer", "Revoke")).clicked() {
                     *action = Some(HostAction::Revoke(c.id.clone()));
                 }
                 ui.end_row();
@@ -186,10 +200,10 @@ fn codes_table(ui: &mut egui::Ui, settings: &HostSettings, action: &mut Option<H
 
 fn new_code_form(forms: &mut RemoteForms, ui: &mut egui::Ui, action: &mut Option<HostAction>) {
     ui.horizontal(|ui| {
-        ui.label("Nouveau code");
+        ui.label(tr!("Nouveau code", "New code"));
         ui.add(
             egui::TextEdit::singleline(&mut forms.new_label)
-                .hint_text("pour qui ? ex. PC de Léo")
+                .hint_text(tr!("pour qui ? ex. PC de Léo", "for whom? e.g. Leo's PC"))
                 .desired_width(170.0),
         );
         egui::ComboBox::from_id_salt("new_role")
@@ -202,7 +216,10 @@ fn new_code_form(forms: &mut RemoteForms, ui: &mut egui::Ui, action: &mut Option
                 }
             });
         let ready = !forms.new_label.trim().is_empty();
-        if ui.add_enabled(ready, theme::primary("Générer")).clicked() {
+        if ui
+            .add_enabled(ready, theme::primary(tr!("Générer", "Generate")))
+            .clicked()
+        {
             *action = Some(HostAction::NewCode(
                 std::mem::take(&mut forms.new_label),
                 forms.new_role,
@@ -280,14 +297,14 @@ fn code_dialog(app: &mut App, ctx: &egui::Context) {
     let (label, role, code) = (revealed.label.clone(), revealed.role, revealed.code.clone());
     let mut open = true;
     let mut close = false;
-    egui::Window::new("Code de connexion")
+    egui::Window::new(tr!("Code de connexion", "Access code"))
         .collapsible(false)
         .resizable(false)
         .open(&mut open)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(format!("Code pour « {label} » —"));
+                ui.label(trf!("Code pour « {label} » —", "Code for “{label}” —"));
                 theme::badge(ui, role.label(), role_color(role));
             });
             ui.label(
@@ -295,7 +312,10 @@ fn code_dialog(app: &mut App, ctx: &egui::Context) {
                     .small()
                     .color(theme::MUTED),
             );
-            ui.label("À saisir sur l'autre PC (Paramètres → Se connecter à un autre PC) :");
+            ui.label(tr!(
+                "À saisir sur l'autre PC (Paramètres → Se connecter à un autre PC) :",
+                "To enter on the other PC (Settings → Connect to another PC):"
+            ));
             ui.add_space(6.0);
             ui.label(
                 RichText::new(&code)
@@ -305,14 +325,20 @@ fn code_dialog(app: &mut App, ctx: &egui::Context) {
             );
             ui.add_space(6.0);
             ui.label(
-                RichText::new("⚠ Il ne sera plus jamais affiché : MCSM n'en garde qu'un hachage.")
-                    .color(theme::WARN),
+                RichText::new(tr!(
+                    "⚠ Il ne sera plus jamais affiché : MCSM n'en garde qu'un hachage.",
+                    "⚠ It will never be shown again: MCSM only keeps a hash of it."
+                ))
+                .color(theme::WARN),
             );
             ui.horizontal(|ui| {
-                if ui.button("Copier").clicked() {
+                if ui.button(tr!("Copier", "Copy")).clicked() {
                     ui.ctx().copy_text(code.clone());
                 }
-                if ui.add(theme::primary("C'est noté")).clicked() {
+                if ui
+                    .add(theme::primary(tr!("C'est noté", "Got it")))
+                    .clicked()
+                {
                     close = true;
                 }
             });
@@ -336,9 +362,12 @@ pub fn hosts_card(app: &mut App, ui: &mut egui::Ui) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(
-            RichText::new("🖥 Se connecter à un autre PC")
-                .strong()
-                .color(theme::ACCENT),
+            RichText::new(tr!(
+                "🖥 Se connecter à un autre PC",
+                "🖥 Connect to another PC"
+            ))
+            .strong()
+            .color(theme::ACCENT),
         );
         for p in &app.profiles.hosts {
             ui.horizontal(|ui| {
@@ -353,19 +382,21 @@ pub fn hosts_card(app: &mut App, ui: &mut egui::Ui) {
                         .color(theme::MUTED),
                 )
                 .on_hover_text(&p.fingerprint);
-                if ui.add(theme::primary("Gérer")).clicked() {
+                if ui.add(theme::primary(tr!("Gérer", "Manage"))).clicked() {
                     connect = Some(p.name.clone());
                 }
-                if ui.small_button("Oublier").clicked() {
+                if ui.small_button(tr!("Oublier", "Forget")).clicked() {
                     forget = Some(p.name.clone());
                 }
             });
         }
         if app.profiles.hosts.is_empty() {
-            ui.label(RichText::new("Aucun hôte mémorisé.").color(theme::MUTED));
+            ui.label(
+                RichText::new(tr!("Aucun hôte mémorisé.", "No saved host.")).color(theme::MUTED),
+            );
         }
         ui.separator();
-        ui.label(RichText::new("Ajouter un hôte").strong());
+        ui.label(RichText::new(tr!("Ajouter un hôte", "Add a host")).strong());
         add_host_form(&mut app.settings.remote, ui);
     });
     if let Some(profile) = paired {
@@ -373,8 +404,9 @@ pub fn hosts_card(app: &mut App, ui: &mut egui::Ui) {
         app.profiles.upsert(profile);
         app.settings.remote = RemoteForms::default();
         save_profiles(app);
-        app.toast(format!(
-            "Hôte « {name} » appairé — le code n'est pas conservé, seulement son jeton haché"
+        app.toast(trf!(
+            "Hôte « {name} » appairé — le code n'est pas conservé, seulement son jeton haché",
+            "Host “{name}” paired — the code is not kept, only its hashed token"
         ));
         connect = Some(name);
     }
@@ -391,17 +423,55 @@ pub fn hosts_card(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
+/// Empreinte annoncée par l'hôte, à comparer avant d'envoyer le code.
+fn fingerprint_check(forms: &mut RemoteForms, ui: &mut egui::Ui, host: &str, fp: &str) {
+    egui::Frame::new()
+        .stroke(Stroke::new(1.0, theme::WARN))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.label(trf!(
+                "Hôte « {host} » — empreinte :",
+                "Host “{host}” — fingerprint:"
+            ));
+            ui.label(RichText::new(fp).monospace().color(theme::WARN));
+            ui.label(
+                RichText::new(tr!(
+                    "Vérifie qu'elle est identique à celle affichée dans Paramètres sur l'hôte : \
+si elle diffère, quelqu'un s'intercale peut-être entre les deux PC.",
+                    "Check that it matches the one shown in Settings on the host: \
+if it differs, someone may be sitting between the two PCs."
+                ))
+                .small()
+                .color(theme::MUTED),
+            );
+            ui.checkbox(
+                &mut forms.fp_checked,
+                tr!(
+                    "J'ai comparé : l'empreinte est identique à celle de l'hôte",
+                    "I compared: the fingerprint matches the host's"
+                ),
+            );
+        });
+}
+
 fn add_host_form(forms: &mut RemoteForms, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
-        ui.label("Adresse");
+        ui.label(tr!("Adresse", "Address"));
         ui.add(
             egui::TextEdit::singleline(&mut forms.address)
-                .hint_text("192.168.1.20 ou pc-salon.local[:port]")
+                .hint_text(tr!(
+                    "192.168.1.20 ou pc-salon.local[:port]",
+                    "192.168.1.20 or livingroom-pc.local[:port]"
+                ))
                 .desired_width(260.0),
         );
         let can = !forms.address.trim().is_empty() && !forms.probe.is_loading();
         if ui
-            .add_enabled(can, egui::Button::new("1. Vérifier l'hôte"))
+            .add_enabled(
+                can,
+                egui::Button::new(tr!("1. Vérifier l'hôte", "1. Check the host")),
+            )
             .clicked()
         {
             let address = forms.address.trim().to_owned();
@@ -422,26 +492,9 @@ fn add_host_form(forms: &mut RemoteForms, ui: &mut egui::Ui) {
         Remote::Idle => {}
         Remote::Ready((host, fp)) => {
             let (host, fp) = (host.clone(), fp.clone());
-            egui::Frame::new()
-                .stroke(Stroke::new(1.0, theme::WARN))
-                .corner_radius(egui::CornerRadius::same(8))
-                .inner_margin(egui::Margin::same(10))
-                .show(ui, |ui| {
-                    ui.label(format!("Hôte « {host} » — empreinte :"));
-                    ui.label(RichText::new(&fp).monospace().color(theme::WARN));
-                    ui.label(
-                        RichText::new("Vérifie qu'elle est identique à celle affichée dans Paramètres sur l'hôte : \
-si elle diffère, quelqu'un s'intercale peut-être entre les deux PC.")
-                            .small()
-                            .color(theme::MUTED),
-                    );
-                    ui.checkbox(
-                        &mut forms.fp_checked,
-                        "J'ai comparé : l'empreinte est identique à celle de l'hôte",
-                    );
-                });
+            fingerprint_check(forms, ui, &host, &fp);
             ui.horizontal(|ui| {
-                ui.label("Nom");
+                ui.label(tr!("Nom", "Name"));
                 ui.add(
                     egui::TextEdit::singleline(&mut forms.name)
                         .hint_text(host.as_str())
@@ -458,7 +511,7 @@ si elle diffère, quelqu'un s'intercale peut-être entre les deux PC.")
                     && remote::normalize_code(&forms.code).len() == 16
                     && !forms.pairing.is_loading();
                 if ui
-                    .add_enabled(ready, theme::primary("2. Appairer"))
+                    .add_enabled(ready, theme::primary(tr!("2. Appairer", "2. Pair")))
                     .clicked()
                 {
                     let (name, address, code) = (
@@ -477,7 +530,10 @@ si elle diffère, quelqu'un s'intercale peut-être entre les deux PC.")
         Remote::Loading(_) => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Dérivation du jeton (Argon2id) et connexion…");
+                ui.label(tr!(
+                    "Dérivation du jeton (Argon2id) et connexion…",
+                    "Deriving the token (Argon2id) and connecting…"
+                ));
             });
         }
         Remote::Failed(e) => {

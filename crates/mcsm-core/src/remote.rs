@@ -10,6 +10,7 @@
 //! - chaque PC a son propre code et son rôle (Lecture, Opérateur, Admin), vérifiés à chaque
 //!   requête ; révoquer un code coupe immédiatement ce client, y compris sa session ouverte.
 
+use crate::{tr, trf};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -151,21 +152,30 @@ impl Role {
 
     /// Libellé.
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Viewer => "Lecture",
-            Self::Operator => "Opérateur",
+            Self::Viewer => tr!("Lecture", "Viewer"),
+            Self::Operator => tr!("Opérateur", "Operator"),
             Self::Admin => "Admin",
         }
     }
 
     /// Description courte.
     #[must_use]
-    pub const fn description(self) -> &'static str {
+    pub fn description(self) -> &'static str {
         match self {
-            Self::Viewer => "voir les serveurs, la console, la config et les fichiers",
-            Self::Operator => "+ démarrer/arrêter, commandes console, sauvegardes",
-            Self::Admin => "tout : création, configuration, mods, fichiers, JVM",
+            Self::Viewer => tr!(
+                "voir les serveurs, la console, la config et les fichiers",
+                "see servers, console, config and files"
+            ),
+            Self::Operator => tr!(
+                "+ démarrer/arrêter, commandes console, sauvegardes",
+                "+ start/stop, console commands, backups"
+            ),
+            Self::Admin => tr!(
+                "tout : création, configuration, mods, fichiers, JVM",
+                "everything: creation, configuration, mods, files, JVM"
+            ),
         }
     }
 
@@ -230,7 +240,7 @@ impl HostSettings {
     pub fn active_codes(&self) -> Vec<AccessCode> {
         let legacy = (!self.verifier.is_empty()).then(|| AccessCode {
             id: LEGACY_ID.to_owned(),
-            label: "Code initial".to_owned(),
+            label: tr!("Code initial", "Initial code").to_owned(),
             role: Role::Admin,
             verifier: self.verifier.clone(),
             created: String::new(),
@@ -249,7 +259,11 @@ impl HostSettings {
         let label = label.trim();
         if label.is_empty() {
             return Err(Error::Invalid(
-                "donne un nom au code (ex. « PC de Léo »)".into(),
+                tr!(
+                    "donne un nom au code (ex. « PC de Léo »)",
+                    "give the code a name (e.g. “Leo's PC”)"
+                )
+                .into(),
             ));
         }
         if self.salt.is_empty() {
@@ -292,7 +306,7 @@ impl HostSettings {
                 0,
                 AccessCode {
                     id: LEGACY_ID.to_owned(),
-                    label: "Code initial".to_owned(),
+                    label: tr!("Code initial", "Initial code").to_owned(),
                     role,
                     verifier: std::mem::take(&mut self.verifier),
                     created: String::new(),
@@ -338,7 +352,8 @@ impl HostSettings {
 
 fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     let mut buf = [0_u8; N];
-    getrandom::fill(&mut buf).map_err(|e| Error::Remote(format!("générateur aléatoire : {e}")))?;
+    getrandom::fill(&mut buf)
+        .map_err(|e| Error::Remote(trf!("générateur aléatoire : {e}", "random generator: {e}")))?;
     Ok(buf)
 }
 
@@ -380,8 +395,9 @@ pub fn normalize_code(input: &str) -> String {
 pub fn derive_token(code: &str, salt: &[u8]) -> Result<[u8; 32]> {
     let normalized = normalize_code(code);
     if normalized.len() != CODE_LEN {
-        return Err(Error::Invalid(format!(
-            "le code doit contenir {CODE_LEN} caractères (format XXXX-XXXX-XXXX-XXXX)"
+        return Err(Error::Invalid(trf!(
+            "le code doit contenir {CODE_LEN} caractères (format XXXX-XXXX-XXXX-XXXX)",
+            "the code must contain {CODE_LEN} characters (format XXXX-XXXX-XXXX-XXXX)"
         )));
     }
     let params =
@@ -406,7 +422,13 @@ pub fn verifier_of(token: &[u8]) -> String {
 pub fn from_hex(text: &str) -> Result<Vec<u8>> {
     let bytes = text.trim().as_bytes();
     if !bytes.len().is_multiple_of(2) {
-        return Err(Error::Invalid("hexadécimal de longueur impaire".into()));
+        return Err(Error::Invalid(
+            tr!(
+                "hexadécimal de longueur impaire",
+                "hexadecimal of odd length"
+            )
+            .into(),
+        ));
     }
     bytes
         .chunks(2)
@@ -414,7 +436,9 @@ pub fn from_hex(text: &str) -> Result<Vec<u8>> {
             std::str::from_utf8(pair)
                 .ok()
                 .and_then(|s| u8::from_str_radix(s, 16).ok())
-                .ok_or_else(|| Error::Invalid("hexadécimal invalide".into()))
+                .ok_or_else(|| {
+                    Error::Invalid(tr!("hexadécimal invalide", "invalid hexadecimal").into())
+                })
         })
         .collect()
 }
@@ -470,7 +494,7 @@ impl Identity {
         std::fs::create_dir_all(&dir).at(&dir)?;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).at(&dir)?;
         let generated = rcgen::generate_simple_self_signed(vec![TLS_NAME.to_owned()])
-            .map_err(|e| Error::Remote(format!("certificat : {e}")))?;
+            .map_err(|e| Error::Remote(trf!("certificat : {e}", "certificate: {e}")))?;
         let identity = Self {
             cert: generated.cert.der().to_vec(),
             key: generated.signing_key.serialize_der(),

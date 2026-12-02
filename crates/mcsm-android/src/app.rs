@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use egui::epaint::MarginF32;
 use egui::{Key, Modifiers, RichText, SafeAreaInsets};
-use mcsm_core::Paths;
+use mcsm_core::registry::GlobalConfig;
 use mcsm_core::remote::{Profile, Profiles};
+use mcsm_core::{Lang, Paths, i18n, trf};
 
 use crate::hosts::{self, Hosts};
 use crate::insets::{self, PxRect};
@@ -120,6 +121,8 @@ pub enum Nav {
     Forget(String),
     /// Revenir à la liste des hôtes.
     Back,
+    /// Changer la langue de l'interface (enregistrée sur le téléphone).
+    Language(Lang),
 }
 
 /// Application MCSM mobile.
@@ -129,6 +132,8 @@ pub struct App {
     profiles: Profiles,
     screen: Screen,
     toasts: Toasts,
+    /// Premier lancement : la langue n'a pas encore été choisie.
+    choose_language: bool,
 }
 
 impl App {
@@ -139,8 +144,14 @@ impl App {
         theme::apply(&cc.egui_ctx);
         let paths = Paths::rooted(data_dir);
         let mut toasts = Toasts::default();
+        // La langue d'abord : les messages qui suivent en dépendent.
+        let language = GlobalConfig::load(&paths).ok().and_then(|g| g.language);
+        i18n::set(language.unwrap_or_else(Lang::from_env));
         let profiles = Profiles::load(&paths).unwrap_or_else(|e| {
-            toasts.error(format!("hôtes mémorisés illisibles : {e}"));
+            toasts.error(trf!(
+                "hôtes mémorisés illisibles : {e}",
+                "saved hosts unreadable: {e}"
+            ));
             Profiles::default()
         });
         // Un seul hôte : on l'ouvre directement.
@@ -154,13 +165,31 @@ impl App {
             profiles,
             screen,
             toasts,
+            choose_language: language.is_none(),
+        }
+    }
+
+    /// Applique et enregistre une langue (`config.toml` du stockage privé).
+    fn set_language(&mut self, lang: Lang) {
+        i18n::set(lang);
+        let saved = GlobalConfig::load(&self.paths).and_then(|mut g| {
+            g.language = Some(lang);
+            g.save(&self.paths)
+        });
+        if let Err(e) = saved {
+            self.toasts.error(trf!(
+                "langue non enregistrée : {e}",
+                "language not saved: {e}"
+            ));
         }
     }
 
     fn save(&mut self) {
         if let Err(e) = self.profiles.save(&self.paths) {
-            self.toasts
-                .error(format!("impossible d'enregistrer les hôtes : {e}"));
+            self.toasts.error(trf!(
+                "impossible d'enregistrer les hôtes : {e}",
+                "cannot save hosts: {e}"
+            ));
         }
     }
 
@@ -169,7 +198,8 @@ impl App {
             Nav::Stay => {}
             Nav::Open(profile) => self.screen = Screen::Session(Box::new(Session::new(profile))),
             Nav::Paired(profile) => {
-                self.toasts.info(format!("« {} » appairé", profile.name));
+                self.toasts
+                    .info(trf!("« {} » appairé", "“{}” paired", profile.name));
                 self.profiles.upsert(profile.clone());
                 self.save();
                 self.screen = Screen::Session(Box::new(Session::new(profile)));
@@ -177,10 +207,12 @@ impl App {
             Nav::Forget(name) => {
                 self.profiles.hosts.retain(|p| p.name != name);
                 self.save();
-                self.toasts.info(format!("« {name} » oublié"));
+                self.toasts
+                    .info(trf!("« {name} » oublié", "“{name}” forgotten"));
                 self.screen = Screen::Hosts(Hosts::default());
             }
             Nav::Back => self.screen = Screen::Hosts(Hosts::default()),
+            Nav::Language(lang) => self.set_language(lang),
         }
     }
 }
@@ -216,6 +248,14 @@ impl eframe::App for App {
         // La racine egui couvre tout l'écran : l'interface est limitée à la zone sûre,
         // hors de la barre d'état et de la barre de navigation.
         let safe = egui::UiBuilder::new().max_rect(ctx.content_rect());
+        if self.choose_language {
+            let chosen = ui.scope_builder(safe, first_launch).inner;
+            if let Some(lang) = chosen {
+                self.set_language(lang);
+                self.choose_language = false;
+            }
+            return;
+        }
         let nav = ui
             .scope_builder(safe, |ui| match &mut self.screen {
                 Screen::Hosts(screen) => hosts::show(screen, ui, &self.profiles, back),
@@ -225,6 +265,41 @@ impl eframe::App for App {
         self.navigate(nav);
         self.toasts.show(&ctx);
     }
+}
+
+/// Premier lancement : choix de la langue, affiché dans les deux langues.
+fn first_launch(ui: &mut egui::Ui) -> Option<Lang> {
+    let mut chosen = None;
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(theme::BG))
+        .show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() / 2.0 - 160.0).max(24.0));
+                ui.label(
+                    RichText::new("MCSM")
+                        .size(36.0)
+                        .strong()
+                        .color(theme::ACCENT),
+                );
+                ui.add_space(8.0);
+                ui.label(RichText::new("Choose your language").size(20.0));
+                ui.label(theme::muted("Choisis ta langue"));
+                ui.add_space(24.0);
+                for lang in Lang::ALL {
+                    let button = egui::Button::new(RichText::new(lang.native_name()).size(18.0))
+                        .min_size(egui::vec2(240.0, 52.0));
+                    if ui.add(button).clicked() {
+                        chosen = Some(lang);
+                    }
+                    ui.add_space(10.0);
+                }
+                ui.add_space(12.0);
+                ui.label(theme::muted(
+                    "You can change it later (🌐) · Modifiable ensuite (🌐)",
+                ));
+            });
+        });
+    chosen
 }
 
 #[cfg(test)]

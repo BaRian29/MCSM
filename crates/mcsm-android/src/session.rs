@@ -1,5 +1,6 @@
 //! Session sur un hôte : liste des serveurs, tâches de fond, page d'un serveur.
 
+use mcsm_core::{tr, trf};
 use std::time::Duration;
 
 use egui::RichText;
@@ -102,9 +103,9 @@ pub fn show(s: &mut Session, ui: &mut egui::Ui, toasts: &mut Toasts, back: bool)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let label = if s.open.is_some() {
-                    "‹ Serveurs"
+                    tr!("‹ Serveurs", "‹ Servers")
                 } else {
-                    "‹ Hôtes"
+                    tr!("‹ Hôtes", "‹ Hosts")
                 };
                 if ui.add(theme::button(label)).clicked() {
                     if s.open.take().is_none() {
@@ -118,7 +119,7 @@ pub fn show(s: &mut Session, ui: &mut egui::Ui, toasts: &mut Toasts, back: bool)
                         theme::badge(ui, role.label(), theme::role_color(role));
                     }
                     None if s.grant.error().is_some() || s.servers.error().is_some() => {
-                        theme::badge(ui, "hors ligne", theme::ERR);
+                        theme::badge(ui, tr!("hors ligne", "offline"), theme::ERR);
                     }
                     None => {
                         ui.spinner();
@@ -165,16 +166,25 @@ fn rejected(ui: &mut egui::Ui, name: &str, reason: &str) -> Nav {
                 .inner_margin(egui::Margin::same(14)),
         )
         .show(ui, |ui| {
-            theme::error_card(ui, &format!("{name} a refusé l'accès"), reason);
-            ui.label(
+            theme::error_card(
+                ui,
+                &trf!("{name} a refusé l'accès", "{name} refused access"),
+                reason,
+            );
+            ui.label(tr!(
                 "Le code de ce téléphone a été révoqué (ou l'hôte a été réinitialisé). \
                  Oublie cet hôte, puis appaire-le de nouveau avec un nouveau code.",
-            );
+                "This phone's code was revoked (or the host was reset). \
+                 Forget this host, then pair it again with a new code."
+            ));
             ui.horizontal(|ui| {
-                if ui.add(theme::danger("Oublier cet hôte")).clicked() {
+                if ui
+                    .add(theme::danger(tr!("Oublier cet hôte", "Forget this host")))
+                    .clicked()
+                {
                     nav = Nav::Forget(name.to_owned());
                 }
-                if ui.add(theme::button("‹ Hôtes")).clicked() {
+                if ui.add(theme::button(tr!("‹ Hôtes", "‹ Hosts"))).clicked() {
                     nav = Nav::Back;
                 }
             });
@@ -203,9 +213,10 @@ fn jobs_bar(ui: &mut egui::Ui, s: &Session) {
         let admin = s.role().is_some_and(|r| r.allows_op("update_hytale"));
         match mcsm_core::hytale::device_url(step).filter(|_| admin) {
             Some(url) => {
-                ui.label(theme::muted(
+                ui.label(theme::muted(tr!(
                     "Autorisation Hytale requise pour le téléchargement :",
-                ));
+                    "Hytale authorization required for the download:"
+                )));
                 crate::hytale::device_link(ui, url);
             }
             None => {
@@ -234,20 +245,27 @@ fn server_list(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if let Some(e) = error {
-                        theme::error_card(ui, &format!("{address} injoignable"), e);
+                        theme::error_card(
+                            ui,
+                            &trf!("{address} injoignable", "{address} unreachable"),
+                            e,
+                        );
                         ui.add_space(6.0);
                     }
                     let Some(list) = servers else {
                         if error.is_none() {
                             ui.horizontal(|ui| {
                                 ui.spinner();
-                                ui.label("Connexion à l'hôte…");
+                                ui.label(tr!("Connexion à l'hôte…", "Connecting to the host…"));
                             });
                         }
                         return;
                     };
                     if list.is_empty() {
-                        ui.label("Aucun serveur sur cet hôte. Crée-en un depuis MCSM sur le PC.");
+                        ui.label(tr!(
+                            "Aucun serveur sur cet hôte. Crée-en un depuis MCSM sur le PC.",
+                            "No server on this host. Create one from MCSM on the PC."
+                        ));
                     }
                     // Toutes les cartes sont dessinées, puis on garde celle qui a été touchée.
                     let touched: Vec<String> = list
@@ -276,9 +294,9 @@ fn server_card(ui: &mut egui::Ui, s: &ServerSummary) -> bool {
                 theme::badge(ui, s.flavor.label(), theme::flavor_color(s.flavor));
                 theme::badge(ui, &s.mc_version, theme::ACCENT_2);
                 let players = match s.players.len() {
-                    0 => "aucun joueur".to_owned(),
-                    1 => "1 joueur".to_owned(),
-                    n => format!("{n} joueurs"),
+                    0 => tr!("aucun joueur", "no player").to_owned(),
+                    1 => tr!("1 joueur", "1 player").to_owned(),
+                    n => trf!("{n} joueurs", "{n} players"),
                 };
                 ui.label(theme::muted(players));
             });

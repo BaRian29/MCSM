@@ -1,5 +1,6 @@
 //! Manifeste officiel Mojang (versions, jar serveur vanilla, Java requis).
 
+use crate::trf;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -78,7 +79,12 @@ pub fn version(id: &str) -> Result<McVersion> {
         .versions
         .into_iter()
         .find(|v| v.id == id)
-        .ok_or_else(|| Error::NoVersion(format!("Minecraft {id} n'existe pas")))?;
+        .ok_or_else(|| {
+            Error::NoVersion(trf!(
+                "Minecraft {id} n'existe pas",
+                "Minecraft {id} does not exist"
+            ))
+        })?;
     let detail: VersionDetail = http::get_json(&entry.url)?;
     Ok(McVersion {
         id: entry.id,
@@ -97,9 +103,12 @@ pub fn download_server(
     dest: &Path,
     progress: &dyn Fn(u64, Option<u64>),
 ) -> Result<()> {
-    let (url, sha1) = version
-        .server
-        .as_ref()
-        .ok_or_else(|| Error::NoVersion(format!("pas de jar serveur pour {}", version.id)))?;
+    let (url, sha1) = version.server.as_ref().ok_or_else(|| {
+        Error::NoVersion(trf!(
+            "pas de jar serveur pour {}",
+            "no server jar for {}",
+            version.id
+        ))
+    })?;
     http::download(url, dest, Some(&Checksum::Sha1(sha1.clone())), progress)
 }

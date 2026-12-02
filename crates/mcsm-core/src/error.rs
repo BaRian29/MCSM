@@ -1,74 +1,163 @@
 //! Erreurs du cœur MCSM.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
+
+use crate::{tr, trf};
 
 /// Fin d'un processus, pour l'utilisateur : « code 1 », ou « interrompu par un signal »
 /// quand il n'y a pas de code de sortie.
 #[must_use]
 pub fn exit_label(code: Option<i32>) -> String {
     code.map_or_else(
-        || "interrompu par un signal".to_owned(),
+        || tr!("interrompu par un signal", "interrupted by a signal").to_owned(),
         |c| format!("code {c}"),
     )
 }
 
 /// Toutes les erreurs remontées par `mcsm-core`.
-#[derive(Debug, thiserror::Error)]
+///
+/// Le message suit la langue de l'interface ([`crate::i18n`]) : `Display` est donc écrit à la
+/// main plutôt que dérivé avec `thiserror`, dont les messages sont fixes.
+#[derive(Debug)]
 pub enum Error {
-    #[error("E/S sur {path} : {source}")]
     Io {
         path: PathBuf,
-        #[source]
         source: std::io::Error,
     },
-    #[error("requête HTTP vers {url} : {message}")]
-    Http { url: String, message: String },
-    #[error("JSON invalide ({context}) : {source}")]
+    Http {
+        url: String,
+        message: String,
+    },
     Json {
         context: String,
-        #[source]
         source: serde_json::Error,
     },
-    #[error("TOML invalide dans {path} : {source}")]
     TomlDe {
         path: PathBuf,
-        #[source]
         source: toml::de::Error,
     },
-    #[error("sérialisation TOML : {0}")]
-    TomlSer(#[from] toml::ser::Error),
-    #[error("archive zip : {0}")]
-    Zip(#[from] zip::result::ZipError),
-    #[error("serveur introuvable : {0}")]
+    TomlSer(toml::ser::Error),
+    Zip(zip::result::ZipError),
     UnknownServer(String),
-    #[error("le serveur « {0} » est déjà démarré")]
     AlreadyRunning(String),
-    #[error("le serveur « {0} » n'est pas démarré")]
     NotRunning(String),
-    #[error("{0}")]
     Invalid(String),
-    #[error("aucune version compatible : {0}")]
     NoVersion(String),
-    #[error(
-        "Java {0} introuvable — installe-le (ex. `sudo pacman -S jdk{0}-openjdk`, ou `jdk-openjdk` pour la plus récente)"
-    )]
     JavaMissing(u32),
-    #[error("somme de contrôle invalide pour {0}")]
     Checksum(String),
-    #[error("chemin dangereux refusé : {0}")]
     UnsafePath(String),
-    #[error("l'installeur a échoué ({}) :\n{tail}", exit_label(*.code))]
-    Installer { code: Option<i32>, tail: String },
-    #[error(
-        "cette action nécessite l'application MCSM ouverte (c'est elle qui fait tourner les serveurs) — lance `mcsm`"
-    )]
+    Installer {
+        code: Option<i32>,
+        tail: String,
+    },
     NeedsHost,
-    #[error("accès distant : {0}")]
     Remote(String),
-    #[error("l'hôte a refusé l'accès : {0} — ré-appaire-le (Paramètres) avec un nouveau code")]
     AuthRejected(String),
-    #[error("une autre instance de MCSM écoute déjà sur {0}")]
     HostAlreadyRunning(PathBuf),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Self::Io { path, source } => {
+                let path = path.display();
+                trf!("E/S sur {path} : {source}", "I/O on {path}: {source}")
+            }
+            Self::Http { url, message } => {
+                trf!("requête HTTP vers {url} : {message}", "HTTP request to {url}: {message}")
+            }
+            Self::Json { context, source } => {
+                trf!("JSON invalide ({context}) : {source}", "invalid JSON ({context}): {source}")
+            }
+            Self::TomlDe { path, source } => {
+                let path = path.display();
+                trf!("TOML invalide dans {path} : {source}", "invalid TOML in {path}: {source}")
+            }
+            Self::TomlSer(e) => trf!("sérialisation TOML : {e}", "TOML serialization: {e}"),
+            Self::Zip(e) => trf!("archive zip : {e}", "zip archive: {e}"),
+            Self::UnknownServer(s) => trf!("serveur introuvable : {s}", "server not found: {s}"),
+            Self::AlreadyRunning(s) => trf!(
+                "le serveur « {s} » est déjà démarré",
+                "server “{s}” is already running"
+            ),
+            Self::NotRunning(s) => trf!(
+                "le serveur « {s} » n'est pas démarré",
+                "server “{s}” is not running"
+            ),
+            Self::Invalid(s) => s.clone(),
+            Self::NoVersion(s) => trf!("aucune version compatible : {s}", "no compatible version: {s}"),
+            Self::JavaMissing(v) => trf!(
+                "Java {v} introuvable — installe-le (ex. `sudo pacman -S jdk{v}-openjdk`, ou `jdk-openjdk` pour la plus récente)",
+                "Java {v} not found — install it (e.g. `sudo pacman -S jdk{v}-openjdk`, or `jdk-openjdk` for the latest)"
+            ),
+            Self::Checksum(s) => trf!("somme de contrôle invalide pour {s}", "invalid checksum for {s}"),
+            Self::UnsafePath(s) => trf!("chemin dangereux refusé : {s}", "unsafe path refused: {s}"),
+            Self::Installer { code, tail } => {
+                let code = exit_label(*code);
+                trf!(
+                    "l'installeur a échoué ({code}) :\n{tail}",
+                    "the installer failed ({code}):\n{tail}"
+                )
+            }
+            Self::NeedsHost => tr!(
+                "cette action nécessite l'application MCSM ouverte (c'est elle qui fait tourner les serveurs) — lance `mcsm`",
+                "this action needs the MCSM application open (it is what runs the servers) — run `mcsm`"
+            )
+            .to_owned(),
+            Self::Remote(s) => trf!("accès distant : {s}", "remote access: {s}"),
+            Self::AuthRejected(s) => trf!(
+                "l'hôte a refusé l'accès : {s} — ré-appaire-le (Paramètres) avec un nouveau code",
+                "the host refused access: {s} — pair it again (Settings) with a new code"
+            ),
+            Self::HostAlreadyRunning(p) => {
+                let p = p.display();
+                trf!(
+                    "une autre instance de MCSM écoute déjà sur {p}",
+                    "another MCSM instance is already listening on {p}"
+                )
+            }
+        };
+        f.write_str(&text)
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            Self::Json { source, .. } => Some(source),
+            Self::TomlDe { source, .. } => Some(source),
+            Self::TomlSer(e) => Some(e),
+            Self::Zip(e) => Some(e),
+            Self::Http { .. }
+            | Self::UnknownServer(_)
+            | Self::AlreadyRunning(_)
+            | Self::NotRunning(_)
+            | Self::Invalid(_)
+            | Self::NoVersion(_)
+            | Self::JavaMissing(_)
+            | Self::Checksum(_)
+            | Self::UnsafePath(_)
+            | Self::Installer { .. }
+            | Self::NeedsHost
+            | Self::Remote(_)
+            | Self::AuthRejected(_)
+            | Self::HostAlreadyRunning(_) => None,
+        }
+    }
+}
+
+impl From<toml::ser::Error> for Error {
+    fn from(e: toml::ser::Error) -> Self {
+        Self::TomlSer(e)
+    }
+}
+
+impl From<zip::result::ZipError> for Error {
+    fn from(e: zip::result::ZipError) -> Self {
+        Self::Zip(e)
+    }
 }
 
 /// Alias de résultat du cœur.

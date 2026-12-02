@@ -1,5 +1,6 @@
 //! Onglet Configuration.
 
+use mcsm_core::{tr, trf};
 use std::path::PathBuf;
 
 use eframe::egui::{self, RichText, Stroke};
@@ -70,13 +71,13 @@ pub(super) fn config(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         if !eula {
             theme::card().stroke(Stroke::new(1.0, theme::WARN)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("⚠ EULA Minecraft non acceptée").color(theme::WARN).strong());
+                ui.label(RichText::new(tr!("⚠ EULA Minecraft non acceptée", "⚠ Minecraft EULA not accepted")).color(theme::WARN).strong());
                 ui.horizontal(|ui| {
-                    ui.label("Le serveur ne démarrera pas tant que l'EULA de Mojang n'est pas acceptée.");
-                    ui.hyperlink_to("Lire l'EULA", "https://aka.ms/MinecraftEULA");
+                    ui.label(tr!("Le serveur ne démarrera pas tant que l'EULA de Mojang n'est pas acceptée.", "The server will not start until Mojang's EULA is accepted."));
+                    ui.hyperlink_to(tr!("Lire l'EULA", "Read the EULA"), "https://aka.ms/MinecraftEULA");
                 });
                 if ui
-                    .add_enabled(admin, theme::primary("J'ai lu et j'accepte l'EULA"))
+                    .add_enabled(admin, theme::primary(tr!("J'ai lu et j'accepte l'EULA", "I have read and accept the EULA")))
                     .clicked()
                 {
                     actions.push(ConfigAction::AcceptEula);
@@ -85,7 +86,7 @@ pub(super) fn config(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             ui.add_space(8.0);
         }
         let Some(form) = app.server_view.config.as_mut() else {
-            ui.label("Configuration illisible.");
+            ui.label(tr!("Configuration illisible.", "Unreadable configuration."));
             return;
         };
         ui.add_enabled_ui(admin, |ui| launch_card(ui, form, &javas, java_major, &mut actions));
@@ -100,11 +101,11 @@ pub(super) fn config(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         ui.add_space(8.0);
         theme::card().stroke(Stroke::new(1.0, theme::ERR.gamma_multiply(0.5))).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Zone dangereuse").strong().color(theme::ERR));
+            ui.label(RichText::new(tr!("Zone dangereuse", "Danger zone")).strong().color(theme::ERR));
             if ui
                 .add_enabled(
                     !s.state.is_alive() && admin,
-                    theme::danger("Retirer / supprimer ce serveur…"),
+                    theme::danger(tr!("Retirer / supprimer ce serveur…", "Remove / delete this server…")),
                 )
                 .clicked()
             {
@@ -135,31 +136,35 @@ fn launch_card(
 ) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("Lancement").strong().color(theme::ACCENT));
+        ui.label(
+            RichText::new(tr!("Lancement", "Launch"))
+                .strong()
+                .color(theme::ACCENT),
+        );
         egui::Grid::new("launch")
             .num_columns(2)
             .spacing([16.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Mémoire min");
+                ui.label(tr!("Mémoire min", "Min memory"));
                 ui.add(
                     egui::DragValue::new(&mut form.min_mb)
                         .range(256..=65_536)
                         .speed(64)
-                        .suffix(" Mio"),
+                        .suffix(tr!(" Mio", " MiB")),
                 );
                 ui.end_row();
-                ui.label("Mémoire max");
+                ui.label(tr!("Mémoire max", "Max memory"));
                 ui.add(
                     egui::DragValue::new(&mut form.max_mb)
                         .range(512..=65_536)
                         .speed(64)
-                        .suffix(" Mio"),
+                        .suffix(tr!(" Mio", " MiB")),
                 );
                 ui.end_row();
                 ui.label("Java");
                 let auto = java_major.map_or_else(
-                    || "Automatique".to_owned(),
-                    |m| format!("Automatique (Java {m})"),
+                    || tr!("Automatique", "Automatic").to_owned(),
+                    |m| trf!("Automatique (Java {m})", "Automatic (Java {m})"),
                 );
                 let current = form
                     .java
@@ -179,21 +184,30 @@ fn launch_card(
                         }
                     });
                 ui.end_row();
-                ui.label("Arguments JVM");
+                ui.label(tr!("Arguments JVM", "JVM arguments"));
                 ui.add(
                     egui::TextEdit::singleline(&mut form.jvm_args)
                         .hint_text("-XX:+UseG1GC -XX:MaxGCPauseMillis=200")
                         .desired_width(420.0),
                 );
                 ui.end_row();
-                ui.label("Redémarrage auto");
+                ui.label(tr!("Redémarrage auto", "Auto restart"));
                 ui.checkbox(
                     &mut form.auto_restart,
-                    "Relancer après un crash (3 tentatives max)",
+                    tr!(
+                        "Relancer après un crash (3 tentatives max)",
+                        "Restart after a crash (3 attempts max)"
+                    ),
                 );
                 ui.end_row();
             });
-        if ui.add(theme::primary("Enregistrer le lancement")).clicked() {
+        if ui
+            .add(theme::primary(tr!(
+                "Enregistrer le lancement",
+                "Save launch settings"
+            )))
+            .clicked()
+        {
             actions.push(ConfigAction::SaveSettings);
         }
     });
@@ -211,12 +225,18 @@ fn properties_card(
             ui.label(RichText::new(title).strong().color(theme::ACCENT));
             ui.add(
                 egui::TextEdit::singleline(&mut form.filter)
-                    .hint_text("Filtrer…")
+                    .hint_text(tr!("Filtrer…", "Filter…"))
                     .desired_width(200.0),
             );
         });
         if form.props.is_empty() {
-            ui.label(RichText::new("Fichier généré au premier démarrage.").color(theme::MUTED));
+            ui.label(
+                RichText::new(tr!(
+                    "Fichier généré au premier démarrage.",
+                    "File generated on first start."
+                ))
+                .color(theme::MUTED),
+            );
         }
         let filter = form.filter.to_ascii_lowercase();
         egui::Grid::new("props")
@@ -243,18 +263,24 @@ fn properties_card(
             });
         ui.horizontal(|ui| {
             if ui
-                .add(theme::primary("Enregistrer les propriétés"))
+                .add(theme::primary(tr!(
+                    "Enregistrer les propriétés",
+                    "Save properties"
+                )))
                 .clicked()
             {
                 actions.push(ConfigAction::SaveProperties);
             }
-            if ui.button("Recharger").clicked() {
+            if ui.button(tr!("Recharger", "Reload")).clicked() {
                 actions.push(ConfigAction::Reload);
             }
             ui.label(
-                RichText::new("Appliqué au prochain redémarrage.")
-                    .small()
-                    .color(theme::MUTED),
+                RichText::new(tr!(
+                    "Appliqué au prochain redémarrage.",
+                    "Applied on next restart."
+                ))
+                .small()
+                .color(theme::MUTED),
             );
         });
     });
@@ -275,7 +301,7 @@ fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
         ConfigAction::AcceptEula => {
             let r = app.target.accept_eula(id);
             app.server_view.detail = None;
-            app.report("EULA acceptée", r);
+            app.report(tr!("EULA acceptée", "EULA accepted"), r);
         }
         ConfigAction::SaveSettings => {
             let Some(form) = app.server_view.config.as_ref() else {
@@ -299,7 +325,7 @@ fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
                     )
                 });
             app.server_view.detail = None;
-            app.report("Lancement enregistré", result);
+            app.report(tr!("Lancement enregistré", "Launch settings saved"), result);
         }
         ConfigAction::SaveProperties => {
             let props = app
@@ -309,7 +335,7 @@ fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
                 .map(|f| f.props.clone())
                 .unwrap_or_default();
             let r = app.target.set_properties(id, &props);
-            app.report("Propriétés enregistrées", r);
+            app.report(tr!("Propriétés enregistrées", "Properties saved"), r);
         }
         ConfigAction::Reload => app.server_view.config = None,
         ConfigAction::AskDelete => app.server_view.confirm_delete = Some(false),

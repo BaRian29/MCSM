@@ -7,6 +7,7 @@ use mcsm_core::control::Request;
 use mcsm_core::hytale::{self, AuthStatus};
 use mcsm_core::manager::ServerDetail;
 use mcsm_core::model::{HYTALE_DEFAULT_PORT, HytaleAuth, Launch, ServerSummary};
+use mcsm_core::{tr, trf};
 
 use super::{App, theme};
 
@@ -68,19 +69,26 @@ pub fn auth_banner(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, detail: 
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    RichText::new("🔑 Autorisation Hytale en attente")
-                        .strong()
-                        .color(theme::WARN),
+                    RichText::new(tr!(
+                        "🔑 Autorisation Hytale en attente",
+                        "🔑 Hytale authorization pending"
+                    ))
+                    .strong()
+                    .color(theme::WARN),
                 );
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(
+                    ui.label(tr!(
                         "Ouvre ce lien, connecte-toi à ton compte Hytale et approuve (15 min) :",
-                    );
+                        "Open this link, sign in to your Hytale account and approve (15 min):"
+                    ));
                     copied = super::device_link(ui, url);
                 });
             });
         if copied {
-            app.toast("Adresse d'autorisation copiée");
+            app.toast(tr!(
+                "Adresse d'autorisation copiée",
+                "Authorization address copied"
+            ));
         }
         ui.add_space(6.0);
     } else if alive && authenticated {
@@ -97,7 +105,13 @@ fn login(app: &mut App, s: &ServerSummary) {
         })
         .map(drop);
     app.server_view_invalidate();
-    app.report("Authentification demandée — le lien va s'afficher", r);
+    app.report(
+        tr!(
+            "Authentification demandée — le lien va s'afficher",
+            "Authentication requested — the link will appear"
+        ),
+        r,
+    );
 }
 
 /// Ligne d'état de l'authentification (serveur démarré, pas d'autorisation en cours).
@@ -107,11 +121,19 @@ fn status_row(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, status: AuthS
     match status {
         AuthStatus::Saved => {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("✔ Serveur authentifié").color(theme::OK));
-                ui.label(muted(
+                ui.label(
+                    RichText::new(tr!("✔ Serveur authentifié", "✔ Server authenticated"))
+                        .color(theme::OK),
+                );
+                ui.label(muted(tr!(
                     "identifiants enregistrés chiffrés (auth.enc), rien à refaire au redémarrage",
-                ));
-                if can_login && ui.small_button("Se reconnecter").clicked() {
+                    "credentials saved encrypted (auth.enc), nothing to redo on restart"
+                )));
+                if can_login
+                    && ui
+                        .small_button(tr!("Se reconnecter", "Sign in again"))
+                        .clicked()
+                {
                     login(app, s);
                 }
             });
@@ -119,13 +141,19 @@ fn status_row(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, status: AuthS
         AuthStatus::MemoryOnly => {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("⚠ Authentifié, mais pas encore enregistré").color(theme::WARN),
+                    RichText::new(tr!(
+                        "⚠ Authentifié, mais pas encore enregistré",
+                        "⚠ Authenticated, but not saved yet"
+                    ))
+                    .color(theme::WARN),
                 );
                 if app.can("send_command")
-                    && ui.small_button("Enregistrer les identifiants").clicked()
+                    && ui
+                        .small_button(tr!("Enregistrer les identifiants", "Save credentials"))
+                        .clicked()
                 {
                     let r = app.target.send_command(&s.id.0, hytale::PERSIST_COMMAND);
-                    app.report("Enregistrement demandé", r);
+                    app.report(tr!("Enregistrement demandé", "Save requested"), r);
                 }
             });
         }
@@ -135,37 +163,41 @@ fn status_row(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, status: AuthS
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(
-                        RichText::new("✖ Hytale n'arrive pas à enregistrer les identifiants")
+                        RichText::new(tr!("✖ Hytale n'arrive pas à enregistrer les identifiants", "✖ Hytale cannot save the credentials"))
                             .strong()
                             .color(theme::ERR),
                     );
                     ui.label(
-                        "Le serveur chiffre auth.enc avec un identifiant de la machine et n'en trouve pas \
+                        tr!("Le serveur chiffre auth.enc avec un identifiant de la machine et n'en trouve pas \
 (« Failed to get hardware UUID »). Le serveur reste authentifié jusqu'à son arrêt, mais il faudra \
-se reconnecter au prochain démarrage.",
+se reconnecter au prochain démarrage.", "The server encrypts auth.enc with a machine identifier and cannot find one \
+(“Failed to get hardware UUID”). The server stays authenticated until it stops, but you will have \
+to sign in again on next start."),
                     );
                     ui.label(muted(
-                        "Vérifie que /etc/machine-id existe et n'est pas vide (sinon : sudo systemd-machine-id-setup), \
-puis redémarre le serveur et reconnecte-le une dernière fois.",
+                        tr!("Vérifie que /etc/machine-id existe et n'est pas vide (sinon : sudo systemd-machine-id-setup), \
+puis redémarre le serveur et reconnecte-le une dernière fois.", "Check that /etc/machine-id exists and is not empty (otherwise: sudo systemd-machine-id-setup), \
+then restart the server and sign it in one last time."),
                     ));
                 });
         }
         AuthStatus::Unknown | AuthStatus::NeedsLogin | AuthStatus::Pending => {
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(can_login, egui::Button::new("🔑 Authentifier le serveur"))
+                    .add_enabled(can_login, egui::Button::new(tr!("🔑 Authentifier le serveur", "🔑 Authenticate the server")))
                     .on_hover_text(
-                        "Envoie « auth login device » ; une fois l'autorisation accordée, MCSM envoie \
-« auth persistence Encrypted » pour que le serveur s'en souvienne.",
+                        tr!("Envoie « auth login device » ; une fois l'autorisation accordée, MCSM envoie \
+« auth persistence Encrypted » pour que le serveur s'en souvienne.", "Sends “auth login device”; once authorization is granted, MCSM sends \
+“auth persistence Encrypted” so the server remembers it."),
                     )
                     .clicked()
                 {
                     login(app, s);
                 }
                 let hint = if status == AuthStatus::NeedsLogin {
-                    "Le serveur n'est pas authentifié : les joueurs ne peuvent pas se connecter."
+                    tr!("Le serveur n'est pas authentifié : les joueurs ne peuvent pas se connecter.", "The server is not authenticated: players cannot join.")
                 } else {
-                    "À faire une seule fois : les identifiants sont ensuite enregistrés."
+                    tr!("À faire une seule fois : les identifiants sont ensuite enregistrés.", "Only needed once: the credentials are then saved.")
                 };
                 ui.label(muted(hint));
             });
@@ -187,26 +219,26 @@ pub fn config_card(
             .num_columns(2)
             .spacing([16.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Port UDP (QUIC)");
+                ui.label(tr!("Port UDP (QUIC)", "UDP port (QUIC)"));
                 ui.horizontal(|ui| {
                     ui.add(egui::DragValue::new(&mut form.port).range(1..=65535));
-                    if form.port != HYTALE_DEFAULT_PORT && ui.small_button("défaut").clicked() {
+                    if form.port != HYTALE_DEFAULT_PORT && ui.small_button(tr!("défaut", "default")).clicked() {
                         form.port = HYTALE_DEFAULT_PORT;
                     }
                     ui.label(
-                        RichText::new("à ouvrir en UDP sur le pare-feu / la box")
+                        RichText::new(tr!("à ouvrir en UDP sur le pare-feu / la box", "to open over UDP on the firewall / router"))
                             .small()
                             .color(theme::MUTED),
                     );
                 });
                 ui.end_row();
-                ui.label("Authentification");
+                ui.label(tr!("Authentification", "Authentication"));
                 ui.horizontal(|ui| {
-                    ui.radio_value(&mut form.auth, HytaleAuth::Authenticated, "Comptes Hytale");
-                    ui.radio_value(&mut form.auth, HytaleAuth::Offline, "Hors ligne (LAN / tests)");
+                    ui.radio_value(&mut form.auth, HytaleAuth::Authenticated, tr!("Comptes Hytale", "Hytale accounts"));
+                    ui.radio_value(&mut form.auth, HytaleAuth::Offline, tr!("Hors ligne (LAN / tests)", "Offline (LAN / testing)"));
                 });
                 ui.end_row();
-                ui.label("Sauvegardes intégrées");
+                ui.label(tr!("Sauvegardes intégrées", "Built-in backups"));
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::DragValue::new(&mut form.backup_minutes)
@@ -214,7 +246,7 @@ pub fn config_card(
                             .suffix(" min"),
                     );
                     ui.label(
-                        RichText::new("0 = désactivées (dossier hytale-backups/)")
+                        RichText::new(tr!("0 = désactivées (dossier hytale-backups/)", "0 = disabled (hytale-backups/ folder)"))
                             .small()
                             .color(theme::MUTED),
                     );
@@ -222,21 +254,21 @@ pub fn config_card(
                 ui.end_row();
             });
         ui.horizontal(|ui| {
-            if ui.add(theme::primary("Enregistrer")).clicked() {
+            if ui.add(theme::primary(tr!("Enregistrer", "Save"))).clicked() {
                 actions.push(HytaleAction::Save);
             }
             if ui
-                .add_enabled(!alive, egui::Button::new("⬇ Mettre à jour Hytale"))
-                .on_hover_text("Télécharge la dernière version du canal (serveur arrêté). Configs, mondes et mods sont conservés.")
-                .on_disabled_hover_text("Arrête le serveur d'abord")
+                .add_enabled(!alive, egui::Button::new(tr!("⬇ Mettre à jour Hytale", "⬇ Update Hytale")))
+                .on_hover_text(tr!("Télécharge la dernière version du canal (serveur arrêté). Configs, mondes et mods sont conservés.", "Downloads the latest version of the channel (server stopped). Configs, worlds and mods are kept."))
+                .on_disabled_hover_text(tr!("Arrête le serveur d'abord", "Stop the server first"))
                 .clicked()
             {
                 actions.push(HytaleAction::Update);
             }
         });
         ui.label(
-            RichText::new(format!(
-                "Java 25 requis · réglages du jeu dans {} ci-dessous · mondes : universe/worlds/<monde>/config.json",
+            RichText::new(trf!(
+                "Java 25 requis · réglages du jeu dans {} ci-dessous · mondes : universe/worlds/<monde>/config.json", "Java 25 required · game settings in {} below · worlds: universe/worlds/<world>/config.json",
                 hytale::CONFIG
             ))
             .small()
@@ -261,13 +293,20 @@ pub fn apply(app: &mut App, s: &ServerSummary, form: Option<&HytaleForm>, action
                 })
                 .map(drop);
             app.server_view_invalidate();
-            app.report("Options Hytale enregistrées (au prochain démarrage)", r);
+            app.report(
+                tr!(
+                    "Options Hytale enregistrées (au prochain démarrage)",
+                    "Hytale options saved (applied on next start)"
+                ),
+                r,
+            );
         }
         HytaleAction::Update => {
             app.target.spawn(Request::UpdateHytale { server });
-            app.toast(
+            app.toast(tr!(
                 "Mise à jour lancée — suis la tâche en bas (une autorisation peut être demandée)",
-            );
+                "Update started — follow the job at the bottom (an authorization may be requested)"
+            ));
         }
     }
 }
@@ -277,9 +316,12 @@ pub fn add_files_button(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
     if !ui
         .add_enabled(
             app.can("add_content_file"),
-            egui::Button::new("+ Ajouter un fichier…"),
+            egui::Button::new(tr!("+ Ajouter un fichier…", "+ Add a file…")),
         )
-        .on_hover_text("Mods Hytale (.zip/.jar, ex. CurseForge) ou mods/plugins Minecraft (.jar)")
+        .on_hover_text(tr!(
+            "Mods Hytale (.zip/.jar, ex. CurseForge) ou mods/plugins Minecraft (.jar)",
+            "Hytale mods (.zip/.jar, e.g. CurseForge) or Minecraft mods/plugins (.jar)"
+        ))
         .clicked()
     {
         return;
@@ -307,11 +349,14 @@ pub fn add_files_button(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
                 });
                 sent = sent.saturating_add(1);
             }
-            Err(e) => app.toast_error(format!("{file} : {e}")),
+            Err(e) => app.toast_error(trf!("{file} : {e}", "{file}: {e}")),
         }
     }
     if sent > 0 {
         app.server_view_invalidate();
-        app.toast(format!("{sent} fichier(s) en cours d'ajout"));
+        app.toast(trf!(
+            "{sent} fichier(s) en cours d'ajout",
+            "{sent} file(s) being added"
+        ));
     }
 }

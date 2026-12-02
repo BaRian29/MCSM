@@ -1,5 +1,6 @@
 //! Modèle de données : un serveur, sa saveur (vanilla / moddé) et son état.
 
+use crate::{tr, trf};
 use std::fmt;
 use std::path::PathBuf;
 
@@ -73,10 +74,10 @@ impl Patchline {
 
     /// Nom lisible.
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Release => "Release",
-            Self::PreRelease => "Pré-release",
+            Self::PreRelease => tr!("Pré-release", "Pre-release"),
         }
     }
 }
@@ -210,7 +211,7 @@ impl FlavorKind {
 
     /// Nom lisible.
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Vanilla => "Vanilla",
             Self::Paper => "Paper",
@@ -218,7 +219,7 @@ impl FlavorKind {
             Self::Forge => "Forge",
             Self::NeoForge => "NeoForge",
             Self::Hytale => "Hytale",
-            Self::Custom => "Personnalisé",
+            Self::Custom => tr!("Personnalisé", "Custom"),
         }
     }
 
@@ -332,11 +333,15 @@ impl Memory {
     /// Refuse `min > max` et les valeurs < 512 Mio.
     pub fn new(min_mb: u32, max_mb: u32) -> Result<Self, String> {
         if max_mb < 512 {
-            Err(format!(
-                "mémoire max trop faible ({max_mb} Mio, minimum 512)"
+            Err(trf!(
+                "mémoire max trop faible ({max_mb} Mio, minimum 512)",
+                "max memory too low ({max_mb} MiB, minimum 512)"
             ))
         } else if min_mb > max_mb {
-            Err(format!("mémoire min ({min_mb}) > max ({max_mb})"))
+            Err(trf!(
+                "mémoire min ({min_mb}) > max ({max_mb})",
+                "min memory ({min_mb}) > max ({max_mb})"
+            ))
         } else {
             Ok(Self { min_mb, max_mb })
         }
@@ -460,13 +465,13 @@ impl RunState {
 
     /// Libellé court.
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Stopped => "Arrêté",
-            Self::Starting => "Démarrage…",
-            Self::Running => "En ligne",
-            Self::Stopping => "Arrêt…",
-            Self::Crashed { .. } => "Planté",
+            Self::Stopped => tr!("Arrêté", "Stopped"),
+            Self::Starting => tr!("Démarrage…", "Starting…"),
+            Self::Running => tr!("En ligne", "Online"),
+            Self::Stopping => tr!("Arrêt…", "Stopping…"),
+            Self::Crashed { .. } => tr!("Planté", "Crashed"),
         }
     }
 }

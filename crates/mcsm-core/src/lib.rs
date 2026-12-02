@@ -12,6 +12,7 @@ pub mod files;
 pub mod fsutil;
 pub mod http;
 pub mod hytale;
+pub mod i18n;
 pub mod install;
 pub mod java;
 pub mod jvmargs;
@@ -29,5 +30,6 @@ pub mod sync;
 pub mod topology;
 
 pub use error::{Error, Result};
+pub use i18n::Lang;
 pub use manager::Manager;
 pub use paths::Paths;

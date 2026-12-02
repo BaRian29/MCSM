@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 use crate::hytale;
 use crate::model::{HytaleAuth, Launch, ServerConfig, ServerId, Stream};
 use crate::registry::{self, Entry};
+use crate::{tr, trf};
 
 impl Manager {
     // ---------------------------------------------------------------- Hytale
@@ -14,8 +15,9 @@ impl Manager {
         if is_hytale(&entry) {
             Ok((id, entry))
         } else {
-            Err(Error::Invalid(format!(
+            Err(Error::Invalid(trf!(
                 "« {} » n'est pas un serveur Hytale",
+                "“{}” is not a Hytale server",
                 entry.config.name
             )))
         }
@@ -36,7 +38,7 @@ impl Manager {
         }
         guard.push(
             Stream::Mcsm,
-            "🔑 Authentification Hytale demandée — les identifiants seront enregistrés chiffrés dès l'autorisation".into(),
+            tr!("🔑 Authentification Hytale demandée — les identifiants seront enregistrés chiffrés dès l'autorisation", "🔑 Hytale authentication requested — the credentials will be saved encrypted as soon as it is authorized").into(),
         );
         guard.push(Stream::Mcsm, "> auth login device".into());
         guard.persist_sent = false;
@@ -73,7 +75,9 @@ impl Manager {
         {
             if let Some(p) = new_port {
                 if p == 0 {
-                    return Err(Error::Invalid("port 0 invalide".into()));
+                    return Err(Error::Invalid(
+                        tr!("port 0 invalide", "port 0 is invalid").into(),
+                    ));
                 }
                 *port = p;
             }

@@ -4,6 +4,7 @@ use eframe::egui::{self, RichText};
 
 use super::{App, Remote, theme};
 use crate::claude;
+use mcsm_core::{Lang, i18n, tr};
 
 /// État de la page.
 #[derive(Default)]
@@ -31,6 +32,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    language_card(app, ui);
+                    ui.add_space(10.0);
                     super::remote_ui::hosts_card(app, ui);
                     ui.add_space(10.0);
                     super::remote_ui::host_card(app, ui);
@@ -44,16 +47,98 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
 }
 
+/// Applique et enregistre une langue.
+fn set_language(app: &mut App, lang: Lang) {
+    i18n::set(lang);
+    if let Err(e) = app.manager.update_global(|g| g.language = Some(lang)) {
+        app.toast_error(e.to_string());
+    }
+    if let Some(shell) = &app.shell {
+        shell.refresh_menu();
+    }
+}
+
+/// Premier lancement : choix de la langue avant tout le reste. Les deux langues sont
+/// affichées, puisque l'utilisateur n'a encore rien choisi.
+pub fn first_launch(app: &mut App, ui: &mut egui::Ui) {
+    let suggested = Lang::from_env();
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(theme::BG))
+        .show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() / 2.0 - 140.0).max(20.0));
+                ui.label(RichText::new("MCSM").size(36.0).strong().color(theme::ACCENT));
+                ui.add_space(8.0);
+                ui.label(RichText::new("Choose your language").size(20.0));
+                ui.label(RichText::new("Choisis ta langue").size(20.0).color(theme::MUTED));
+                ui.add_space(24.0);
+                for lang in Lang::ALL {
+                    let mut text = RichText::new(lang.native_name()).size(18.0);
+                    if lang == suggested {
+                        text = text.strong();
+                    }
+                    let button = egui::Button::new(text).min_size(egui::vec2(240.0, 44.0));
+                    if ui.add(button).clicked() {
+                        set_language(app, lang);
+                        app.choose_language = false;
+                    }
+                    ui.add_space(8.0);
+                }
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new(
+                        "You can change it later in Settings · Modifiable ensuite dans les Paramètres",
+                    )
+                    .small()
+                    .color(theme::MUTED),
+                );
+            });
+        });
+}
+
+fn language_card(app: &mut App, ui: &mut egui::Ui) {
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(
+            RichText::new(tr!("🌐 Langue", "🌐 Language"))
+                .strong()
+                .color(theme::ACCENT),
+        );
+        let current = i18n::current();
+        ui.horizontal(|ui| {
+            for lang in Lang::ALL {
+                if ui
+                    .selectable_label(current == lang, lang.native_name())
+                    .clicked()
+                    && current != lang
+                {
+                    set_language(app, lang);
+                }
+            }
+        });
+        ui.label(
+            RichText::new(tr!(
+                "Les messages venant d'un hôte distant restent dans la langue de cet hôte.",
+                "Messages coming from a remote host stay in that host's language."
+            ))
+            .small()
+            .color(theme::MUTED),
+        );
+    });
+}
+
 /// Enregistrement de `mcsm mcp` dans Claude Code (version protégée par défaut).
 fn register_row(app: &mut App, ui: &mut egui::Ui) {
     ui.checkbox(
         &mut app.settings.register_full,
-        "Version complète (sans protections) : configuration, mods, console, secrets visibles",
+        tr!("Version complète (sans protections) : configuration, mods, console, secrets visibles", "Full version (no protections): configuration, mods, console, visible secrets"),
     )
     .on_hover_text(
-        "Par défaut, MCSM s'enregistre en version protégée : une consigne glissée dans le chat d'un \
+        tr!("Par défaut, MCSM s'enregistre en version protégée : une consigne glissée dans le chat d'un \
          joueur (lue dans les journaux) ne peut rien y changer d'important. La version complète convient \
-         à une session où tu valides chaque action, pas à une session sans permissions.",
+         à une session où tu valides chaque action, pas à une session sans permissions.", "By default, MCSM registers the protected version: an instruction slipped into a player's \
+         chat (read in the logs) cannot change anything important. The full version suits \
+         a session where you approve each action, not a session without permissions."),
     );
     let flags = if app.settings.register_full {
         String::new()
@@ -63,14 +148,20 @@ fn register_row(app: &mut App, ui: &mut egui::Ui) {
     let command = format!("claude mcp add --scope user mcsm -- {} mcp{flags}", exe());
     ui.horizontal(|ui| {
         ui.label(RichText::new(&command).monospace().color(theme::ACCENT_2));
-        if ui.small_button("Copier").clicked() {
+        if ui.small_button(tr!("Copier", "Copy")).clicked() {
             ui.ctx().copy_text(command.clone());
         }
     });
     ui.horizontal(|ui| {
         let can = app.claude_binary().is_some() && !app.settings.register.is_loading();
         if ui
-            .add_enabled(can, theme::primary("Enregistrer dans Claude Code"))
+            .add_enabled(
+                can,
+                theme::primary(tr!(
+                    "Enregistrer dans Claude Code",
+                    "Register in Claude Code"
+                )),
+            )
             .clicked()
             && let Some(binary) = app.claude_binary()
         {
@@ -98,46 +189,48 @@ fn register_row(app: &mut App, ui: &mut egui::Ui) {
 fn claude_card(app: &mut App, ui: &mut egui::Ui) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("✦ Intégration Claude Code").strong().color(theme::ACCENT));
+        ui.label(RichText::new(tr!("✦ Intégration Claude Code", "✦ Claude Code integration")).strong().color(theme::ACCENT));
         ui.label(
-            "MCSM embarque un serveur MCP (`mcsm mcp`). Enregistre-le pour que `claude` dans ton terminal puisse lister, créer, démarrer, configurer et modder tes serveurs.",
+            tr!("MCSM embarque un serveur MCP (`mcsm mcp`). Enregistre-le pour que `claude` dans ton terminal puisse lister, créer, démarrer, configurer et modder tes serveurs.", "MCSM ships an MCP server (`mcsm mcp`). Register it so that `claude` in your terminal can list, create, start, configure and mod your servers."),
         );
         register_row(app, ui);
         ui.add_space(6.0);
         let mut global = app.manager.global();
         let before = global.clone();
         egui::Grid::new("claude_opts").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-            ui.label("Modèle (onglet Claude)");
+            ui.label(tr!("Modèle (onglet Claude)", "Model (Claude tab)"));
             ui.add(
                 egui::TextEdit::singleline(&mut global.claude_model)
-                    .hint_text("défaut de Claude Code (ex. opus, sonnet)")
+                    .hint_text(tr!("défaut de Claude Code (ex. opus, sonnet)", "Claude Code default (e.g. opus, sonnet)"))
                     .desired_width(260.0),
             );
             ui.end_row();
-            ui.label("Fichiers");
+            ui.label(tr!("Fichiers", "Files"));
             ui.checkbox(
                 &mut global.claude_file_access,
-                "Autoriser Claude à modifier les fichiers des serveurs (ce PC et hôtes distants, versions précédentes historisées)",
+                tr!("Autoriser Claude à modifier les fichiers des serveurs (ce PC et hôtes distants, versions précédentes historisées)", "Allow Claude to modify server files (this PC and remote hosts, previous versions kept)"),
             );
             ui.end_row();
             ui.label("Console");
             ui.checkbox(
                 &mut global.claude_console_access,
-                "Autoriser Claude à envoyer des commandes console (say, op…) et à arrêter ou redémarrer les serveurs",
+                tr!("Autoriser Claude à envoyer des commandes console (say, op…) et à arrêter ou redémarrer les serveurs", "Allow Claude to send console commands (say, op…) and to stop or restart servers"),
             )
             .on_hover_text(
-                "Une consigne cachée dans le chat pourrait s'en servir pour faire répéter le contenu d'un fichier \
-                 à tous les joueurs : coche seulement si tu en as besoin.",
+                tr!("Une consigne cachée dans le chat pourrait s'en servir pour faire répéter le contenu d'un fichier \
+                 à tous les joueurs : coche seulement si tu en as besoin.", "An instruction hidden in the chat could use it to make a file's content repeated \
+                 to all players: only tick it if you need it."),
             );
             ui.end_row();
             ui.label("Configuration");
             ui.checkbox(
                 &mut global.claude_config_access,
-                "Autoriser Claude à changer la configuration (propriétés, réglages, mods, EULA, cœurs, création…)",
+                tr!("Autoriser Claude à changer la configuration (propriétés, réglages, mods, EULA, cœurs, création…)", "Allow Claude to change the configuration (properties, settings, mods, EULA, cores, creation…)"),
             )
             .on_hover_text(
-                "Une consigne cachée dans le chat pourrait par exemple faire passer online-mode=false \
-                 (n'importe qui se connecte alors sous le pseudo d'un op) : coche seulement si tu en as besoin.",
+                tr!("Une consigne cachée dans le chat pourrait par exemple faire passer online-mode=false \
+                 (n'importe qui se connecte alors sous le pseudo d'un op) : coche seulement si tu en as besoin.", "An instruction hidden in the chat could for example set online-mode=false \
+                 (anyone could then join under an op's name): only tick it if you need it."),
             );
             ui.end_row();
         });
@@ -148,7 +241,7 @@ fn claude_card(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         ui.label(
-            RichText::new("Les actions dans le terminal passent par cette fenêtre : garde MCSM ouvert (ou `mcsm headless`) pour démarrer/arrêter les serveurs.")
+            RichText::new(tr!("Les actions dans le terminal passent par cette fenêtre : garde MCSM ouvert (ou `mcsm headless`) pour démarrer/arrêter les serveurs.", "Terminal actions go through this window: keep MCSM open (or `mcsm headless`) to start/stop servers."))
                 .small()
                 .color(theme::MUTED),
         );
@@ -159,14 +252,14 @@ fn java_card(app: &App, ui: &mut egui::Ui) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(RichText::new("☕ Java détecté sur ce PC").strong().color(theme::ACCENT));
+            ui.label(RichText::new(tr!("☕ Java détecté sur ce PC", "☕ Java detected on this PC")).strong().color(theme::ACCENT));
             if ui.small_button("⟳").clicked() {
                 app.manager.rescan();
             }
         });
         let javas = app.manager.javas();
         if javas.is_empty() {
-            ui.label(RichText::new("Aucune JVM trouvée dans /usr/lib/jvm.").color(theme::WARN));
+            ui.label(RichText::new(tr!("Aucune JVM trouvée dans /usr/lib/jvm.", "No JVM found in /usr/lib/jvm.")).color(theme::WARN));
         }
         for j in &javas {
             ui.horizontal(|ui| {
@@ -175,7 +268,7 @@ fn java_card(app: &App, ui: &mut egui::Ui) {
             });
         }
         ui.label(
-            RichText::new("Minecraft 1.20.5+ → Java 21 (26.x : voir le manifeste Mojang), 1.18–1.20.4 → Java 17, ≤ 1.16 → Java 8. MCSM choisit automatiquement.")
+            RichText::new(tr!("Minecraft 1.20.5+ → Java 21 (26.x : voir le manifeste Mojang), 1.18–1.20.4 → Java 17, ≤ 1.16 → Java 8. MCSM choisit automatiquement.", "Minecraft 1.20.5+ → Java 21 (26.x: see the Mojang manifest), 1.18–1.20.4 → Java 17, ≤ 1.16 → Java 8. MCSM picks automatically."))
                 .small()
                 .color(theme::MUTED),
         );
@@ -188,7 +281,7 @@ fn paths_card(app: &App, ui: &mut egui::Ui) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(
-            RichText::new("📁 Emplacements")
+            RichText::new(tr!("📁 Emplacements", "📁 Locations"))
                 .strong()
                 .color(theme::ACCENT),
         );
@@ -197,14 +290,14 @@ fn paths_card(app: &App, ui: &mut egui::Ui) {
             .spacing([16.0, 6.0])
             .show(ui, |ui| {
                 for (label, path) in [
-                    ("Serveurs", &paths.servers_dir),
-                    ("Sauvegardes", &paths.backups_dir),
+                    (tr!("Serveurs", "Servers"), &paths.servers_dir),
+                    (tr!("Sauvegardes", "Backups"), &paths.backups_dir),
                     ("Configuration", &paths.config_dir),
-                    ("Socket de contrôle", &paths.socket),
+                    (tr!("Socket de contrôle", "Control socket"), &paths.socket),
                 ] {
                     ui.label(label);
                     ui.label(RichText::new(path.display().to_string()).monospace());
-                    if path.is_dir() && ui.small_button("Ouvrir").clicked() {
+                    if path.is_dir() && ui.small_button(tr!("Ouvrir", "Open")).clicked() {
                         super::open_folder(path);
                     }
                     ui.end_row();
