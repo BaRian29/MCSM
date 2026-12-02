@@ -83,7 +83,20 @@ fn lib_openjdks() -> impl Iterator<Item = PathBuf> {
         })
 }
 
-/// Liste les JVM du système (`/usr/lib/jvm`, `/usr/lib64/jvm`, `/opt`, SDKMAN, `$JAVA_HOME`…)
+/// Dossier du JDK du `java` trouvé dans le `PATH` (NixOS : `/run/current-system/sw/bin/java`
+/// → `/nix/store/…-openjdk-21…/lib/openjdk`), liens symboliques résolus.
+fn path_java_home() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let bin = std::env::split_paths(&path)
+        .map(|dir| dir.join("java"))
+        .find(|candidate| candidate.is_file())?
+        .canonicalize()
+        .ok()?;
+    // …/bin/java → …
+    bin.parent()?.parent().map(Path::to_path_buf)
+}
+
+/// Liste les JVM du système (`/usr/lib/jvm`, `/usr/lib64/jvm`, `/opt`, SDKMAN, `$JAVA_HOME`, `PATH`…)
 /// et celles installées par MCSM dans `managed` (un dossier par version, ex. `21/`), triées
 /// par version.
 #[must_use]
@@ -94,6 +107,7 @@ pub fn detect(managed: &Path) -> Vec<JavaInstall> {
         .flat_map(|root| subdirs(&root).collect::<Vec<_>>())
         .chain(lib_openjdks())
         .chain(java_home)
+        .chain(path_java_home())
         .filter(|home| !home.is_symlink())
         .filter_map(|home| {
             let bin = home.join("bin/java");

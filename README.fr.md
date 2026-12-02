@@ -16,43 +16,52 @@ Application Rust (egui) pour gérer les serveurs Minecraft et Hytale installés 
 - **Accès à distance** : depuis un autre PC équipé de MCSM, on gère les serveurs de l'hôte (console, configuration, mods, sauvegardes, création). La connexion est chiffrée en TLS et protégée par un code de connexion qui n'est jamais stocké en clair.
 - **Application Android** : le même accès distant depuis un smartphone (console, démarrer/arrêter, ressources et diagnostic du lag, configuration, mods, sauvegardes, authentification et mise à jour Hytale). Voir [Application Android](#application-android).
 
-## Installation (Arch Linux)
+## Installation
+
+Des paquets prêts à installer sont joints à chaque [release GitHub](https://github.com/BaRian29/MCSM/releases/latest) (à partir de la version 1.0) : prends celui de ton système.
+
+| Système | Fichier | Installation |
+|---|---|---|
+| Debian 12+, Ubuntu 22.04+, Mint, Pop!_OS… | `mcsm_<version>_amd64.deb` | `sudo apt install ./mcsm_<version>_amd64.deb` |
+| Arch Linux et dérivées | `mcsm-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U mcsm-<version>-1-x86_64.pkg.tar.zst` |
+| NixOS (ou Nix ailleurs) | le flake de ce dépôt | voir [NixOS](#nixos) |
+| Autres distributions glibc (Fedora, openSUSE…) | `mcsm-<version>-linux-x86_64.tar.gz` | décompresse-la, puis `./install.sh` (dans `~/.local`, sans root) |
+| Android 8+ (ARM 64 bits) | `mcsm-<version>.apk` | ouvre-la sur le téléphone (autorise l'installation depuis cette source) |
+
+Le `.deb`, le paquet Arch et l'archive contiennent le même binaire, compilé sur Ubuntu 22.04 pour un processeur x86-64 générique (glibc 2.35 ou plus récente). Ils installent la commande `mcsm`, une entrée de menu, l'icône et le service systemd utilisateur `mcsm-headless`. Java est facultatif : MCSM télécharge la version dont un serveur a besoin (voir [Java](#java)).
+
+**Mise à jour** : installe le nouveau paquet de la même façon. Si MCSM tourne dans la zone de notification, l'ancienne version reste en mémoire : quitte-la (clic droit sur l'icône → « Quitter ») puis relance-la.
+
+### NixOS
 
 ```bash
-# Facultatif : Java du système (sinon MCSM télécharge la version nécessaire, voir « Java » plus bas)
-sudo pacman -S jdk21-openjdk jdk17-openjdk   # + jdk8-openjdk pour les vieux Forge, jdk-openjdk pour 26.x / Hytale
-
-# Paquet local (binaire, entrée de menu, icône, service systemd utilisateur), construit puis installé
-cd packaging && makepkg -si
-
-# ou simplement (-p mcsm : seule l'application PC, sans l'aperçu Android)
-cargo build --release -p mcsm && ./target/release/mcsm
+nix run github:BaRian29/MCSM                 # l'essayer sans l'installer
+nix profile install github:BaRian29/MCSM     # l'installer pour ton utilisateur
 ```
 
-Pour construire le paquet sans l'installer (pour le tester, ou le copier sur un autre PC), puis l'installer :
+Ou dans une configuration NixOS en flake : ajoute l'entrée `mcsm.url = "github:BaRian29/MCSM";`, puis `mcsm.packages.${pkgs.system}.default` à `environment.systemPackages` (ou utilise `mcsm.overlays.default`). Le paquet enveloppe `mcsm` avec les bibliothèques graphiques et les outils qu'il appelle.
+
+Sur NixOS, **installe Java avec Nix** (`programs.java.enable = true;` ou `pkgs.jdk21`, `pkgs.temurin-bin-25`…) : MCSM le trouve par le `PATH` ou `$JAVA_HOME`. Le JDK Temurin téléchargé chez Adoptium et le `hytale-downloader` officiel sont des binaires Linux génériques que NixOS ne sait pas lancer tels quels (sauf avec `programs.nix-ld.enable = true;`).
+
+### Depuis les sources
 
 ```bash
-cd packaging && makepkg -f          # → packaging/mcsm-<version>-1-x86_64.pkg.tar.zst (les tests tournent pendant la construction)
-sudo pacman -U packaging/mcsm-*.pkg.tar.zst
+cargo build --release -p mcsm && ./target/release/mcsm     # -p mcsm : seule l'application PC
+
+cd packaging && makepkg -si                                 # Arch : construire et installer le paquet
+cd packaging && makepkg -f                                  # … ou seulement le construire (les tests tournent pendant la construction)
 ```
 
-**Mise à jour** : si MCSM tourne dans la zone de notification, l'ancienne version reste en mémoire après `pacman -U`. Quitte-la (clic droit sur l'icône → « Quitter ») puis relance-la. Quand le numéro de version n'a pas changé, pacman annonce une « réinstallation » : c'est normal, le nouveau binaire est bien installé.
+Un paquet construit avec `makepkg` sur ton propre PC n'est **pas** portable : il exige une glibc aussi récente que la tienne et, si `makepkg.conf` règle `target-cpu=native` (comme sur certaines distributions basées sur Arch), un processeur comme le tien. Les paquets des releases n'ont pas cette limite.
 
-## Autres distributions Linux
+### Ce qui dépend du système
 
-MCSM fonctionne sur toute distribution Linux **glibc** (Debian, Ubuntu, Fedora, openSUSE, Mint, Pop!_OS, Arch…) avec un bureau Wayland ou X11. L'**archive portable** est compilée par GitHub Actions sur Ubuntu 22.04 pour un processeur x86-64 générique : elle démarre donc sur toute distribution de 2022 ou plus récente.
-
-1. **Actions → Linux → artefact `mcsm-linux-x86_64`** (ou compile-le toi-même : `cargo build --release -p mcsm`) ;
-2. décompresse-la et lance `./install.sh` : binaire dans `~/.local/bin`, entrée de menu, icône et service systemd utilisateur, sans droits administrateur (`./install.sh --uninstall` pour les retirer).
-
-Un paquet construit avec `makepkg` sur ton propre PC n'est **pas** portable : il exige une glibc aussi récente que la tienne et, si `makepkg.conf` règle `target-cpu=native` (comme sur certaines distributions basées sur Arch), un processeur comme le tien.
-
-Ce qui dépend du système :
+MCSM fonctionne sur toute distribution Linux **glibc** avec un bureau Wayland ou X11.
 
 | Besoin | Fourni par | S'il manque |
 |---|---|---|
-| Java | les paquets OpenJDK de la distribution, SDKMAN, IntelliJ… (détectés dans `/usr/lib/jvm`, `/usr/lib64/jvm`, `/opt`, `~/.sdkman`, `~/.jdks`, `$JAVA_HOME`) | MCSM le télécharge chez Adoptium |
-| `tar`, `taskset`, `xdg-open` | les paquets `tar`, `util-linux` et `xdg-utils`, présents presque partout | pas de téléchargement de Java / pas d'épinglage des cœurs / dossiers et liens ne s'ouvrent pas |
+| Java | les paquets OpenJDK de la distribution, SDKMAN, IntelliJ, Nix… (détectés dans `/usr/lib/jvm`, `/usr/lib64/jvm`, `/opt`, `~/.sdkman`, `~/.jdks`, `$JAVA_HOME`, `PATH`) | MCSM le télécharge chez Adoptium (pas sur NixOS) |
+| `tar`, `taskset`, `xdg-open` | les paquets `tar`, `util-linux` et `xdg-utils`, présents presque partout (dépendances des paquets) | pas de téléchargement de Java / pas d'épinglage des cœurs / dossiers et liens ne s'ouvrent pas |
 | Boîtes « Parcourir… » | `xdg-desktop-portal` (tous les grands bureaux) | saisir le chemin à la main (i3, sway nus…) |
 | Icône de notification | StatusNotifierItem : KDE, Xfce, Cinnamon, Budgie ; GNOME avec *AppIndicator* | fermer la fenêtre quitte MCSM |
 | Service `mcsm-headless` | systemd | lancer `mcsm headless` soi-même (OpenRC, runit…) |
@@ -314,6 +323,7 @@ cargo run -p mcsm-android --example desktop  # aperçu de l'appli Android sur PC
 - Chaque texte affiché est écrit dans les deux langues, là où il est utilisé : `tr!("Démarrer", "Start")` pour un texte fixe, `trf!("{n} joueurs", "{n} players")` pour un texte formaté (`mcsm_core::i18n`). Un nouveau texte sans sa traduction ne compile pas.
 - Une nouvelle `Request` du protocole doit être classée dans les `match` exhaustifs de `control.rs`, `remote/host.rs` et `remote/redact.rs` (le compilateur les signale), et dans `CONFIG_TOOLS`/`CONSOLE_TOOLS` de `mcp.rs` si elle change la configuration ou touche un processus.
 - Version : changer ensemble `version` dans `Cargo.toml` (`[workspace.package]`) et `pkgver` dans `packaging/PKGBUILD`.
+- Release : `git tag v<version> && git push origin v<version>` lance le workflow **Release** : clippy et tests, `.deb` (réellement installé sur Debian 12/13 et Ubuntu 22.04/24.04), paquet Arch (construit et installé dans un conteneur Arch), archive portable, construction du flake Nix ; il crée ensuite un **brouillon** de release avec ces fichiers. Ajoute l'APK signée avec ta clé (`crates/mcsm-android/build-apk.sh`, puis `gh release upload v<version> mcsm-<version>.apk`) et publie le brouillon. *Actions → Release → Run workflow* fait les mêmes vérifications sans rien publier.
 - `makepkg` laisse `packaging/pkg/`, `packaging/src/` et le `.pkg.tar.zst` : ils sont ignorés par Git.
 
 ## Architecture

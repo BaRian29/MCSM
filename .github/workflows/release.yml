@@ -1,0 +1,171 @@
+# Paquets d'installation et release GitHub.
+#
+# - lancement manuel (Actions → Release → Run workflow) : construit et teste tout, sans publier ;
+# - tag `v*` (ex. `git tag v1.0.0 && git push origin v1.0.0`) : idem, puis crée un brouillon de
+#   release avec les paquets. L'APK, signée avec la clé du développeur, y est ajoutée à la main
+#   (`crates/mcsm-android/build-apk.sh` puis `gh release upload`) avant publication.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Binaire portable (glibc 2.35, x86-64 générique), archive .tar.gz et paquet .deb.
+  linux:
+    runs-on: ubuntu-22.04
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-linux-${{ hashFiles('Cargo.lock') }}
+
+      - name: Clippy et tests
+        run: |
+          cargo clippy -p mcsm -p mcsm-core --all-targets -- -D warnings
+          cargo test -p mcsm -p mcsm-core --locked
+
+      - name: Compilation
+        run: cargo build --release --locked -p mcsm
+
+      - name: Archive portable
+        run: |
+          ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          dir=mcsm-$ver-linux-x86_64
+          mkdir -p dist "$dir"
+          cp target/release/mcsm "$dir/"
+          cp packaging/install.sh packaging/mcsm.desktop packaging/mcsm.svg \
+             packaging/mcsm-headless.service LICENSE README.md README.fr.md "$dir/"
+          tar -czf "dist/$dir.tar.gz" "$dir"
+
+      - name: Paquet Debian / Ubuntu
+        run: |
+          ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          root=deb/mcsm_${ver}_amd64
+          install -Dm755 target/release/mcsm "$root/usr/bin/mcsm"
+          install -Dm644 packaging/mcsm.desktop "$root/usr/share/applications/mcsm.desktop"
+          install -Dm644 packaging/mcsm.svg "$root/usr/share/icons/hicolor/scalable/apps/mcsm.svg"
+          install -Dm644 packaging/mcsm-headless.service "$root/usr/lib/systemd/user/mcsm-headless.service"
+          install -Dm644 LICENSE "$root/usr/share/doc/mcsm/copyright"
+          install -d "$root/DEBIAN"
+          size=$(du -sk "$root/usr" | cut -f1)
+          cat > "$root/DEBIAN/control" <<EOF
+          Package: mcsm
+          Version: $ver
+          Architecture: amd64
+          Maintainer: BaRian29 <BaRian29@users.noreply.github.com>
+          Installed-Size: $size
+          Depends: libc6 (>= 2.35), libgcc-s1, tar, util-linux, xdg-utils
+          Recommends: xdg-desktop-portal
+          Suggests: openjdk-21-jre-headless, openjdk-17-jre-headless
+          Section: games
+          Priority: optional
+          Homepage: https://github.com/BaRian29/MCSM
+          Description: Minecraft & Hytale server manager
+           Graphical manager for Minecraft (vanilla, Paper, Fabric, Forge, NeoForge,
+           Modrinth modpacks) and Hytale dedicated servers: live console, configuration,
+           mods, backups, resource and lag diagnosis, remote access and Claude Code
+           integration. Interface in English and French.
+          EOF
+          dpkg-deb --build --root-owner-group "$root" "dist/mcsm_${ver}_amd64.deb"
+          dpkg-deb --info "dist/mcsm_${ver}_amd64.deb"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  # Installation réelle du .deb sur les distributions visées.
+  deb-test:
+    needs: linux
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        image: ["debian:12", "debian:13", "ubuntu:22.04", "ubuntu:24.04"]
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+      - name: apt install
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q ./mcsm_*_amd64.deb
+          mcsm --version
+          MCSM_HOME=/tmp/mcsm-test mcsm list
+
+  # Paquet Arch, construit dans un conteneur Arch avec le makepkg.conf par défaut (x86-64 générique).
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+      - name: makepkg
+        run: |
+          pacman -Syu --noconfirm --needed rust
+          useradd -m builder
+          chown -R builder "$GITHUB_WORKSPACE"
+          su builder -c "cd '$GITHUB_WORKSPACE/packaging' && makepkg -f --noconfirm"
+          pacman -U --noconfirm packaging/mcsm-*.pkg.tar.zst
+          mcsm --version
+          mkdir dist && cp packaging/mcsm-*.pkg.tar.zst dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch
+          path: dist/*
+
+  # Le flake NixOS se construit et le programme démarre.
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: nix build
+        run: |
+          nix flake lock
+          nix build .#mcsm -L
+          ./result/bin/mcsm --version
+          ls -R result/share result/lib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flake-lock
+          path: flake.lock
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, deb-test, arch, nix]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Brouillon de release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -f dist/flake.lock
+          ls -la dist
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --title "MCSM ${GITHUB_REF_NAME#v}" \
+            --notes "Paquets construits par le workflow Release."
