@@ -1,0 +1,78 @@
+# Vérification des pull requests, et fusion automatique des mises à jour Dependabot.
+#
+# - toute pull request : clippy (profil du workspace) et tests ;
+# - pull request de Dependabot, mise à jour mineure ou corrective : fusionnée (squash) dès que
+#   les vérifications passent. Les mises à jour majeures restent ouvertes pour relecture.
+#
+# `pull_request` (et non `pull_request_target`) : le code de la pull request tourne sans aucun
+# secret du dépôt. Pour Dependabot, GitHub n'accorde l'écriture qu'aux droits déclarés ci-dessous.
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ci-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ci-
+
+      - name: Formatage
+        run: cargo fmt --all --check
+
+      - name: Clippy (tout le workspace, avertissements interdits)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+  automerge:
+    needs: check
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Type de mise à jour
+        id: meta
+        uses: dependabot/fetch-metadata@v2
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Fusion (mineure ou corrective)
+        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge "$PR" --squash --delete-branch
+
+      - name: "Mise à jour majeure : relecture nécessaire"
+        if: steps.meta.outputs.update-type == 'version-update:semver-major'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.html_url }}
+        run: |
+          gh pr comment "$PR" --body "Mise à jour majeure : les tests passent, mais elle n'est pas fusionnée automatiquement. À relire avant de fusionner."

@@ -1,0 +1,34 @@
+# Mises à jour automatiques des dépendances (pull requests ouvertes par Dependabot).
+# Les mises à jour mineures et correctives sont fusionnées toutes seules par .github/workflows/ci.yml
+# quand clippy et les tests passent ; les mises à jour majeures attendent une relecture.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    # Chaîne d'approvisionnement : une version n'est proposée qu'après 7 jours de publication
+    # (le temps qu'une version piégée soit repérée et retirée de crates.io).
+    cooldown:
+      default-days: 7
+    groups:
+      # Une seule pull request pour toutes les mises à jour mineures et correctives.
+      cargo-minor-patch:
+        update-types: [minor, patch]
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci"
