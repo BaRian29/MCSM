@@ -62,17 +62,35 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Fusion (mineure ou corrective)
-        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+      - name: Décision
+        id: decide
+        env:
+          DEPS: ${{ steps.meta.outputs.updated-dependencies-json }}
+        # Fusion seulement si chaque dépendance passe à une version corrective, ou mineure d'une
+        # version ≥ 1.0 : pour une crate 0.x, passer de 0.22 à 0.23 change l'API, comme une majeure.
+        run: |
+          safe=$(jq -r 'length > 0 and all(.[];
+            .updateType == "version-update:semver-patch"
+            or (.updateType == "version-update:semver-minor"
+                and ((.prevVersion // "0.") | test("^0\\.") | not)))' <<< "$DEPS")
+          echo "safe=$safe" >> "$GITHUB_OUTPUT"
+          echo "fusion automatique : $safe"
+
+      - name: Fusion (corrective, ou mineure d'une version ≥ 1.0)
+        if: steps.decide.outputs.safe == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.html_url }}
         run: gh pr merge "$PR" --squash --delete-branch
 
-      - name: "Mise à jour majeure : relecture nécessaire"
-        if: steps.meta.outputs.update-type == 'version-update:semver-major'
+      - name: "À relire : majeure ou crate 0.x"
+        if: steps.decide.outputs.safe != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.html_url }}
+          NOTE: "Mise à jour majeure (ou d'une crate 0.x) : les tests passent, mais elle n'est pas fusionnée automatiquement. À relire avant de fusionner."
+        # Un seul commentaire, même si Dependabot relance la pull request.
         run: |
-          gh pr comment "$PR" --body "Mise à jour majeure : les tests passent, mais elle n'est pas fusionnée automatiquement. À relire avant de fusionner."
+          if ! gh pr view "$PR" --json comments --jq '.comments[].body' | grep -qF "$NOTE"; then
+            gh pr comment "$PR" --body "$NOTE"
+          fi

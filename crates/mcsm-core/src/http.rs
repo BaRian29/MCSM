@@ -224,6 +224,30 @@ pub fn human_bytes(bytes: u64) -> String {
 mod tests {
     use super::*;
 
+    /// Vecteurs connus (« abc ») : une mise à jour de `sha1`/`sha2` ne doit jamais changer les
+    /// empreintes (vérification des téléchargements, codes d'accès, empreinte TLS).
+    #[test]
+    fn hashes_match_known_vectors() {
+        let check = |sum: Checksum| {
+            let mut h = Hasher::new(Some(&sum));
+            h.update(b"abc");
+            assert!(h.matches(Some(&sum)), "{sum:?}");
+        };
+        check(Checksum::Sha1(
+            "a9993e364706816aba3e25717850c26c9cd0d89d".into(),
+        ));
+        check(Checksum::Sha256(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+        ));
+        check(Checksum::Sha512(
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f".into(),
+        ));
+        assert_eq!(
+            to_hex(&<sha2::Sha256 as sha2::Digest>::digest(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
     #[test]
     fn encodes_query() {
         assert_eq!(urlencode("[\"a b\"]"), "%5B%22a%20b%22%5D");
