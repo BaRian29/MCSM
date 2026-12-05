@@ -12,7 +12,7 @@ A Rust (egui) application to manage the Minecraft and Hytale servers installed o
 - **Configuration**: editable `server.properties` (booleans become checkboxes), JVM memory, Java selection (automatic detection in `/usr/lib/jvm` based on the Java version required by the Mojang manifest), JVM arguments, automatic restart after a crash.
 - **One port per server**: two servers never share a port. A new server gets the first free port (from 25565 for Minecraft, 5520 for Hytale) unless you choose one; a port already used by another server is refused (creation, `server-port`, Hytale options), and a server will not start while a running server holds its port.
 - **Automatic Java**: when creating a server, MCSM downloads the exact Java version it needs (Eclipse Temurin from Adoptium) if it is missing, without a password. See [Java](#java).
-- **Mods / plugins**: Modrinth search filtered on the server's loader and version. Required dependencies are installed too, with SHA-1 verification. A mod can be enabled or disabled (`.jar.disabled`) or removed.
+- **Mods / plugins**: Modrinth search filtered on the server's loader and version. Required dependencies are installed too, each file checked against its published hash (SHA-512, or SHA-1). A mod can be enabled or disabled (`.jar.disabled`) or removed.
 - **Per-server resources**, measured against what is **allocated** to the server (see below): CPU, RAM, disk, lag diagnosis, and choice of the server's CPU cores.
 - **Zip backups**: world, configuration and mods. If a Minecraft server is running, `save-off` then `save-all flush` are sent before copying. Re-downloadable files (libraries, `Assets.zip` and Hytale binaries) are excluded, and already-compressed archives are stored as is.
 - **Claude**: a built-in chat tab, plus an MCP server so that `claude` in your terminal can drive the application.
@@ -78,7 +78,7 @@ Each Minecraft version requires a given Java (manifest from Mojang: 1.20.5+ → 
 - **Configuration tab of a server**: if its Java is missing, a “⬇ Download Java N” button appears (also on Android and from a remote PC with an Admin code).
 - Command line: `mcsm call '{"op":"install_java","major":21}'`; for Claude, the `install_java` tool.
 
-The JDK (Eclipse Temurin, ~200 MB) comes from the Adoptium API: the archive is downloaded over HTTPS from `github.com/adoptium`, checked against the SHA-256 published by Adoptium, extracted with `tar` into a temporary folder, checked again (`bin/java`, version), then put in place in `~/.local/share/mcsm/java/<version>/`. No administrator rights are needed, and these JDKs are not updated by `pacman`: use the “Update” button.
+The JDK (Eclipse Temurin, ~200 MB) comes from the Adoptium API: the archive is downloaded over HTTPS from `github.com/adoptium`, checked against the SHA-256 published by Adoptium, extracted with `tar` into a temporary folder, checked again (`bin/java`, version), then put in place in `~/.local/share/mcsm/java/<version>/`. No administrator rights are needed, and these JDKs are not updated by your package manager: use the “Update” button.
 
 ## Language
 
@@ -189,14 +189,14 @@ Actions that touch a process (start, stop, console) go through the `$XDG_RUNTIME
 ## Remote access
 
 ### On the host PC (the one running the servers)
-In **“Settings → This PC as host”** (settings → this PC as host): tick “Enable remote access”, then create **one code per person or per PC**. For each code, choose a name and a role, then click “Generate”.
+In **Settings → This PC as host**: tick “Enable remote access”, then create **one code per person or per PC**. For each code, choose a name and a role, then click “Generate”.
 
 Each `XXXX-XXXX-XXXX-XXXX` code (80 bits) is **shown only once**. The screen also shows the address to enter and the host's **TLS fingerprint**.
 
 ### Roles
 | Role | Can do |
 |---|---|
-| **Viewer** | see servers, their state, the console, `server.properties`, mods, backups, read files |
+| **Viewer** | see servers, their state, the console, resources and lag diagnosis, `server.properties`, mods, backups, read files |
 | **Operator** | everything Viewer does, plus start, stop, restart and kill a server, send console commands, make backups |
 | **Admin** | everything: create servers, configure (properties, memory, Java, JVM arguments), mods, files, EULA, deletion |
 
@@ -215,7 +215,7 @@ mcsm host enable --bind 0.0.0.0:47820 && mcsm headless
 ```
 
 ### On the client PC
-In **“Settings → Connect to another PC”** (settings → connect to another PC):
+In **Settings → Connect to another PC**:
 1. Enter the host address and click “1. Check the host”. Compare the displayed fingerprint with the host's.
 2. Choose a name, enter the code and click “2. Pair”.
 
@@ -238,7 +238,7 @@ mcsm --remote livingroom register-claude      # adds "mcsm-livingroom" to Claude
 | Client (`~/.config/mcsm/remotes.toml`, mode 600) | `Argon2id(code, salt)` token + pinned TLS fingerprint |
 
 - Argon2id (64 MiB, 3 passes) makes a stolen host file useless: one would have to recover an 80-bit code.
-- **TLS 1.2/1.3** with a self-signed certificate generated on the host (`~/.config/mcsm/remote/`, mode 600). The fingerprint is pinned at pairing: impersonation is detected and refused.
+- **TLS 1.3** with a self-signed certificate generated on the host (`~/.config/mcsm/remote/`, mode 600). The fingerprint is pinned at pairing: impersonation is detected and refused.
 - **Pairing**: the fingerprint must be **compared** with the host's before the code is sent (checkbox in the interface; on the command line, a "oui" (yes) confirmation or `--fingerprint "…"`). Without this comparison, a man-in-the-middle on the network could relay the pairing and steal the token.
 - **Exposed to the Internet without a VPN**: you can open port 47820 on your router. Encryption is TLS 1.3 only, and an **Admin** code is only accepted from the local network or a VPN (private addresses, Tailscale `100.64.0.0/10`, IPv6 ULA and link-local): a leaked Admin code is not enough to take over from the Internet. Viewer and Operator codes work everywhere. The "Accept Admin codes from the Internet" checkbox lifts this limit (not recommended). A VPN is still safer, since it hides the port entirely.
 - **Connection log**: successful connections, failures, blocks and refusals are written to `remote-access.log` (data folder, 0600, 1 MiB then rotation), shown in Settings → This PC as host and in `mcsm host status`.
@@ -267,10 +267,10 @@ Logs (player chat), mod files and Modrinth descriptions are written by others. M
 
 **Features**: pairing (address → fingerprint to compare → code), multiple hosts, server list (state, players), live console with command input and quick commands, start / stop / restart / kill, resources and lag diagnosis (core selection for Admin codes), EULA, memory and automatic restart, `server.properties` (only changed keys are sent), mods and plugins (enable, remove, install from Modrinth), backups, running jobs, and for Hytale: server authentication, port and launch mode, update (Admin codes). Buttons not allowed by the code's role are greyed out, and a revoked code offers to forget the host. The interface stays clear of the status bar and navigation bar: the visible area is read from Android on every frame (rotation, keyboard), with default margins (40 pt top, 48 pt bottom) if the phone displays the app edge to edge.
 
-### Building the APK on Arch Linux
+### Building the APK
 
 ```bash
-sudo pacman -S rustup jdk21-openjdk unzip    # if needed
+sudo pacman -S rustup jdk21-openjdk unzip    # if needed (Arch; use your distribution's packages elsewhere)
 crates/mcsm-android/build-apk.sh             # → target/release/apk/mcsm.apk
 crates/mcsm-android/build-apk.sh --install   # … and installs it via adb (USB debugging enabled)
 ```
@@ -317,6 +317,7 @@ mcsm headless        # host without interface (see systemctl --user enable --now
 | Socket | `$XDG_RUNTIME_DIR/mcsm.sock` |
 | Paired remote hosts | `~/.config/mcsm/remotes.toml` (mode 600) |
 | Host TLS certificate | `~/.config/mcsm/remote/` (mode 600) |
+| Remote connection log (host) | `~/.local/share/mcsm/remote-access.log` (mode 600) |
 | JDKs installed by MCSM | `~/.local/share/mcsm/java/<version>/` |
 | Interface language | `language = "en"` or `"fr"` in `~/.config/mcsm/config.toml` |
 | Android app (on the phone) | its private storage: paired hosts, language |
@@ -338,7 +339,7 @@ cargo run -p mcsm-android --example desktop  # Android app preview on PC
 - A new protocol `Request` must be classified in the exhaustive `match`es of `control.rs`, `remote/host.rs` and `remote/redact.rs` (the compiler points them out), and in `CONFIG_TOOLS`/`CONSOLE_TOOLS` of `mcp.rs` if it changes the configuration or touches a process.
 - Dependencies: **Dependabot** opens a pull request every Monday for Rust crates and GitHub Actions, only for versions published at least 7 days ago. The **CI** workflow runs formatting, Clippy and the tests on every pull request; Dependabot's minor and patch updates are merged automatically when they pass, major updates wait for a review. The **Audit** workflow checks `Cargo.lock` against the RustSec advisory database on every change, on every push and every Monday.
 - Version: bump `version` in `Cargo.toml` (`[workspace.package]`) and `pkgver` in `packaging/PKGBUILD` together.
-- Release: `git tag v<version> && git push origin v<version>` runs the **Release** workflow: clippy and tests, `.deb` (installed for real on Debian 12/13 and Ubuntu 22.04/24.04), Arch package (built and installed in an Arch container), portable archive, Nix flake build; it then creates a **draft** release with these files. Add the APK signed with your key (`crates/mcsm-android/build-apk.sh`, then `gh release upload v<version> mcsm-<version>.apk`) and publish the draft. *Actions → Release → Run workflow* runs the same checks without publishing anything.
+- Release: `git tag v<version> && git push origin v<version>` runs the **Release** workflow: clippy and tests, `.deb` (installed for real on Debian 12/13 and Ubuntu 22.04/24.04), Arch package (built and installed in an Arch container), portable archive, Nix flake build; it then creates a **draft** release with these files. Add the APK signed with your key (the `mcsm-apk` artifact of the tag's **Android** run once the signing secrets are set, or `crates/mcsm-android/build-apk.sh`), renamed `mcsm-<version>.apk` (`gh release upload v<version> mcsm-<version>.apk`), then publish the draft. *Actions → Release → Run workflow* runs the same checks without publishing anything.
 - `makepkg` leaves `packaging/pkg/`, `packaging/src/` and the `.pkg.tar.zst` behind: they are ignored by Git.
 
 ## Architecture

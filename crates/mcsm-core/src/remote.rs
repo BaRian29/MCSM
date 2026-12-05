@@ -144,7 +144,7 @@ pub enum Role {
 }
 
 /// Opérations de consultation.
-const VIEW_OPS: [&str; 16] = [
+const VIEW_OPS: [&str; 18] = [
     "list_servers",
     "server_info",
     "get_logs",
@@ -161,6 +161,9 @@ const VIEW_OPS: [&str; 16] = [
     "read_file",
     "wait_until_ready",
     "who_am_i",
+    // Mesures et diagnostic du lag (lecture seule) ; choisir les cœurs reste Admin.
+    "get_metrics",
+    "cpu_topology",
 ];
 
 /// Opérations d'exploitation (en plus de la consultation).
@@ -614,6 +617,9 @@ mod tests {
         assert!(Role::Operator.allows(&start) && !Role::Operator.allows(&write));
         assert!(Role::Admin.allows(&write));
         assert!(Role::Viewer.allows(&Request::WhoAmI));
+        // Ressources et diagnostic du lag pour tous ; choisir les cœurs : Admin seulement.
+        assert!(Role::Viewer.allows_op("get_metrics") && Role::Viewer.allows_op("cpu_topology"));
+        assert!(!Role::Operator.allows_op("set_cpu_cores"));
     }
 
     #[test]
