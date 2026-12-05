@@ -175,11 +175,27 @@ pub fn import(
         install_java: false,
     };
     let (dir, config) = install::create(&paths.servers_dir, &paths.cache_dir, javas, &spec, step)?;
+    // Mods ou overrides refusés (chemin interdit, trop volumineux, téléchargement échoué) :
+    // le serveur à moitié créé est retiré, sinon il apparaîtrait dans la liste.
+    let filled = fill(&mut archive, &index, &dir, step);
+    if filled.is_err() {
+        crate::fsutil::remove_leftover_dir(&dir);
+    }
+    filled.map(|()| (dir, config))
+}
+
+/// Mods téléchargés puis `overrides` extraits dans le dossier du serveur.
+fn fill(
+    archive: &mut zip::ZipArchive<std::fs::File>,
+    index: &Index,
+    dir: &Path,
+    step: &dyn Fn(&str),
+) -> Result<()> {
     let files: Vec<&PackFile> = index.files.iter().filter(|f| wanted_on_server(f)).collect();
     let total = files.len();
     files.iter().enumerate().try_for_each(|(i, file)| {
         check_pack_file(&file.path)?;
-        let dest = safe_join(&dir, &file.path)?;
+        let dest = safe_join(dir, &file.path)?;
         let url = file
             .downloads
             .iter()
@@ -198,8 +214,7 @@ pub fn import(
         http::download(url, &dest, Some(&file.hashes.best()), &|_, _| {})
     })?;
     step(tr!("Application des overrides", "Applying overrides"));
-    extract_overrides(&mut archive, &dir)?;
-    Ok((dir, config))
+    extract_overrides(archive, dir)
 }
 
 /// Taille totale maximale des `overrides` d'un modpack (protège d'une « zip bomb »).

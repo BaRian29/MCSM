@@ -1,7 +1,7 @@
 //! Fichiers des serveurs et sauvegardes.
 
 use crate::{tr, trf};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{Manager, is_hytale, lock};
@@ -51,6 +51,32 @@ impl Manager {
         Ok((entry.dir, self.backup_dir(&id).join("history")))
     }
 
+    /// Refuse d'écrire, modifier ou supprimer un fichier que MCSM exécute au démarrage (jar,
+    /// fichier d'arguments Java, fichiers Hytale) : le réécrire contournerait le filtrage des
+    /// arguments JVM et le mode protégé, jusqu'à exécuter du code sur l'hôte.
+    fn guard_launch_file(&self, key: &str, path: &str) -> Result<()> {
+        let (_, entry) = self.entry(key)?;
+        let rel = files::check_relative(path)?;
+        let target = crate::fsutil::normal_parts(&rel);
+        let launch: Vec<&Path> = match &entry.config.launch {
+            crate::model::Launch::Jar { jar } => vec![jar],
+            crate::model::Launch::ArgsFile { args_file } => vec![args_file],
+            crate::model::Launch::Hytale { jar, assets, .. } => {
+                vec![jar, assets, Path::new(crate::hytale::AOT_CACHE)]
+            }
+        };
+        if launch
+            .into_iter()
+            .any(|f| crate::fsutil::normal_parts(f) == target)
+        {
+            return Err(Error::Invalid(trf!(
+                "{path} est lancé par MCSM au démarrage du serveur : il ne peut pas être modifié par les outils de fichiers",
+                "{path} is run by MCSM when the server starts: it cannot be changed with the file tools"
+            )));
+        }
+        Ok(())
+    }
+
     /// Liste les fichiers d'un serveur.
     ///
     /// # Errors
@@ -62,7 +88,7 @@ impl Manager {
         recursive: bool,
     ) -> Result<Vec<files::FileEntry>> {
         let (root, _) = self.file_roots(key)?;
-        files::list(&root, path, recursive)
+        hide_paths(path.unwrap_or("."), files::list(&root, path, recursive))
     }
 
     /// Lit un fichier texte d'un serveur.
@@ -71,7 +97,7 @@ impl Manager {
     /// Voir [`files::read`].
     pub fn read_file(&self, key: &str, path: &str) -> Result<files::FileText> {
         let (root, _) = self.file_roots(key)?;
-        files::read(&root, path)
+        hide_paths(path, files::read(&root, path))
     }
 
     /// Écrit un fichier texte d'un serveur (ancienne version historisée).
@@ -79,8 +105,9 @@ impl Manager {
     /// # Errors
     /// Voir [`files::write`].
     pub fn write_file(&self, key: &str, path: &str, content: &str) -> Result<files::Written> {
+        self.guard_launch_file(key, path)?;
         let (root, history) = self.file_roots(key)?;
-        let written = files::write(&root, &history, path, content)?;
+        let written = hide_paths(path, files::write(&root, &history, path, content))?;
         self.notify();
         Ok(written)
     }
@@ -90,8 +117,9 @@ impl Manager {
     /// # Errors
     /// Voir [`files::edit`].
     pub fn edit_file(&self, key: &str, path: &str, old: &str, new: &str) -> Result<files::Written> {
+        self.guard_launch_file(key, path)?;
         let (root, history) = self.file_roots(key)?;
-        let written = files::edit(&root, &history, path, old, new)?;
+        let written = hide_paths(path, files::edit(&root, &history, path, old, new))?;
         self.notify();
         Ok(written)
     }
@@ -101,8 +129,9 @@ impl Manager {
     /// # Errors
     /// Voir [`files::delete`].
     pub fn delete_file(&self, key: &str, path: &str) -> Result<Option<PathBuf>> {
+        self.guard_launch_file(key, path)?;
         let (root, history) = self.file_roots(key)?;
-        let saved = files::delete(&root, &history, path)?;
+        let saved = hide_paths(path, files::delete(&root, &history, path))?;
         self.notify();
         Ok(saved)
     }
@@ -168,4 +197,13 @@ impl Manager {
         let (id, _) = self.entry(key)?;
         Ok(backup::list(&self.backup_dir(&id)))
     }
+}
+
+/// Erreur d'E/S d'un outil de fichiers, nommée par le chemin relatif demandé : le chemin complet
+/// dévoilerait l'arborescence de l'hôte (nom d'utilisateur…) à un client distant.
+fn hide_paths<T>(rel: &str, result: Result<T>) -> Result<T> {
+    result.map_err(|e| match e {
+        Error::Io { source, .. } => Error::Invalid(trf!("{rel} : {source}", "{rel}: {source}")),
+        other => other,
+    })
 }

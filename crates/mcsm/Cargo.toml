@@ -23,6 +23,8 @@ egui.workspace = true
 rfd.workspace = true
 dirs.workspace = true
 base64.workspace = true
+# Arrêt propre des serveurs quand MCSM reçoit SIGTERM / SIGINT / SIGHUP.
+signal-hook = "0.3"
 
 [lints]
 workspace = true

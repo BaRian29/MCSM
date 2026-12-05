@@ -65,13 +65,16 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         .try_for_each(|entry| {
             let path = entry.path();
             let skip = path.strip_prefix(root).is_ok_and(skipped);
-            if skip || path.is_symlink() {
-                Ok(())
-            } else if path.is_dir() {
-                walk(&path, root, out)
-            } else {
-                out.push(path);
-                Ok(())
+            // Type de l'entrée elle-même (liens non suivis). Seuls les fichiers ordinaires sont
+            // copiés : ouvrir un tube nommé bloquerait la sauvegarde indéfiniment, et un lien
+            // pourrait faire archiver tout le disque.
+            match entry.file_type() {
+                Ok(t) if !skip && t.is_dir() => walk(&path, root, out),
+                Ok(t) if !skip && t.is_file() => {
+                    out.push(path);
+                    Ok(())
+                }
+                Ok(_) | Err(_) => Ok(()),
             }
         })
 }
@@ -87,6 +90,15 @@ pub fn create(server_dir: &Path, dest_dir: &Path, id: &str) -> Result<PathBuf> {
     let mut files = Vec::new();
     walk(server_dir, server_dir, &mut files)?;
     let file = std::fs::File::create(&dest).at(&dest)?;
+    let written = write_zip(file, server_dir, &files, &dest);
+    if written.is_err() {
+        // Archive inachevée : inutilisable, elle ne doit pas passer pour une sauvegarde.
+        crate::fsutil::remove_leftover(&dest);
+    }
+    written.map(|()| dest)
+}
+
+fn write_zip(file: std::fs::File, server_dir: &Path, files: &[PathBuf], dest: &Path) -> Result<()> {
     // Tampon : l'archive s'écrit en nombreux petits morceaux (en-têtes, blocs compressés).
     let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
     let options = SimpleFileOptions::default().large_file(true);
@@ -102,8 +114,8 @@ pub fn create(server_dir: &Path, dest_dir: &Path, id: &str) -> Result<PathBuf> {
         }
         Ok(())
     })?;
-    zip.finish()?.flush().at(&dest)?;
-    Ok(dest)
+    zip.finish()?.flush().at(dest)?;
+    Ok(())
 }
 
 /// Liste les sauvegardes d'un serveur, les plus récentes d'abord.

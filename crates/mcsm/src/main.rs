@@ -3,6 +3,7 @@
 mod claude;
 mod cli;
 mod mcp;
+mod signals;
 mod target;
 mod ui;
 
@@ -208,6 +209,7 @@ fn arg(m: &ArgMatches, name: &str) -> String {
 
 fn headless(paths: Paths) -> anyhow::Result<()> {
     let manager = Manager::open(paths)?;
+    signals::stop_servers_on_signal(&manager);
     control::serve(&manager)?;
     eprintln!(
         "MCSM headless — socket {}",

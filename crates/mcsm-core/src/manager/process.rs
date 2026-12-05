@@ -13,6 +13,62 @@ use crate::hytale;
 use crate::model::{Launch, LogLine, RunState, ServerId, Stream};
 use crate::topology;
 
+/// Longueur maximale d'une ligne de console gardée : un serveur (ou un mod) qui écrit des
+/// centaines de Mio sans retour à la ligne ne doit pas faire exploser la mémoire de MCSM.
+const MAX_LINE: usize = 32 * 1024;
+
+/// Lit une ligne dans `buf`, en n'en gardant que `max` octets (le reste est lu puis jeté).
+/// `Ok(None)` : fin du flux ; `Ok(Some(true))` : ligne tronquée.
+fn read_capped(
+    reader: &mut impl BufRead,
+    buf: &mut Vec<u8>,
+    max: usize,
+) -> std::io::Result<Option<bool>> {
+    let mut truncated = false;
+    let mut any = false;
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            return Ok(any.then_some(truncated));
+        }
+        any = true;
+        let (take, end) = chunk
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or((chunk.len(), false), |i| (i.saturating_add(1), true));
+        let keep = take.min(max.saturating_sub(buf.len()));
+        buf.extend_from_slice(chunk.get(..keep).unwrap_or_default());
+        truncated |= keep < take;
+        reader.consume(take);
+        if end {
+            return Ok(Some(truncated));
+        }
+    }
+}
+
+/// Processus (hors MCSM) dont le dossier de travail est `dir` : un serveur lancé par une
+/// instance de MCSM arrêtée brutalement, que cette instance-ci ne connaît pas.
+fn process_running_in(dir: &std::path::Path) -> Option<u32> {
+    let dir = dir.canonicalize().ok()?;
+    let me = std::process::id();
+    std::fs::read_dir("/proc")
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| *pid != me)
+        .find(|pid| {
+            let proc_dir = std::path::Path::new("/proc").join(pid.to_string());
+            let is_mcsm = std::fs::read_link(proc_dir.join("exe"))
+                .ok()
+                .and_then(|exe| {
+                    exe.file_name()
+                        .map(|n| n.to_string_lossy().starts_with("mcsm"))
+                })
+                .unwrap_or(false);
+            !is_mcsm && std::fs::read_link(proc_dir.join("cwd")).is_ok_and(|cwd| cwd == dir)
+        })
+}
+
 impl Manager {
     // ---------------------------------------------------------------- processus
 
@@ -34,6 +90,13 @@ impl Manager {
             )));
         }
         self.ensure_port_available_to_start(&id, &entry)?;
+        if let Some(pid) = process_running_in(&entry.dir) {
+            return Err(Error::Invalid(trf!(
+                "un programme (PID {pid}) tourne déjà dans le dossier de « {} », sans doute un serveur resté actif après un arrêt brutal de MCSM : arrête-le (kill {pid}) avant de le redémarrer, sinon deux serveurs écriraient le même monde",
+                "a program (PID {pid}) is already running in the folder of “{}”, probably a server left running after MCSM was killed: stop it (kill {pid}) before starting again, otherwise two servers would write the same world",
+                entry.config.name
+            )));
+        }
         let java = self.java_for(&entry.config)?;
         let rt = self.runtime(&id);
         let mut guard = lock(&rt);
@@ -124,11 +187,14 @@ impl Manager {
         std::thread::spawn(move || {
             let mut reader = BufReader::new(pipe);
             let mut buf = Vec::new();
-            while reader.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
+            while let Ok(Some(truncated)) = read_capped(&mut reader, &mut buf, MAX_LINE) {
                 // Couleurs de la console retirées avant toute analyse (lien d'autorisation…).
-                let line = crate::ansi::strip(&String::from_utf8_lossy(&buf))
+                let mut line = crate::ansi::strip(&String::from_utf8_lossy(&buf))
                     .trim_end()
                     .to_owned();
+                if truncated {
+                    line.push_str(tr!(" … [tronquée]", " … [truncated]"));
+                }
                 buf.clear();
                 {
                     let mut guard = lock(&rt);
@@ -405,4 +471,36 @@ fn tail(file: &std::path::Path, max: u64) -> Result<String> {
 #[must_use]
 pub fn is_forbidden_in_command(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{85}')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_lines_are_capped() {
+        let data = [vec![b'A'; 100_000], b"\nok\n".to_vec(), vec![b'B'; 10]].concat();
+        let mut reader = std::io::BufReader::with_capacity(4096, data.as_slice());
+        let mut buf = Vec::new();
+        assert_eq!(
+            read_capped(&mut reader, &mut buf, 1024).unwrap(),
+            Some(true)
+        );
+        assert_eq!(buf.len(), 1024);
+        buf.clear();
+        assert_eq!(
+            read_capped(&mut reader, &mut buf, 1024).unwrap(),
+            Some(false)
+        );
+        assert_eq!(buf, b"ok\n");
+        buf.clear();
+        // Dernière ligne sans retour à la ligne, puis fin du flux.
+        assert_eq!(
+            read_capped(&mut reader, &mut buf, 1024).unwrap(),
+            Some(false)
+        );
+        assert_eq!(buf, b"BBBBBBBBBB");
+        buf.clear();
+        assert_eq!(read_capped(&mut reader, &mut buf, 1024).unwrap(), None);
+    }
 }

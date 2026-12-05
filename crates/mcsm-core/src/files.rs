@@ -364,10 +364,24 @@ const CODE_DIRS: [&str; 6] = [
 
 /// Extensions de code, de scripts ou d'archives chargés par le serveur (`KubeJS`, `CraftTweaker`,
 /// `ComputerCraft`, scripts Groovy/Python/shell…).
-const CODE_EXTENSIONS: [&str; 13] = [
+const CODE_EXTENSIONS: [&str; 26] = [
     "jar",
     "zip",
     "class",
+    // Code source exécutable tel quel (Java 11+ : `java Fichier.java`), JVM et scripts.
+    "java",
+    "jsh",
+    "kt",
+    "kts",
+    "scala",
+    "clj",
+    "rb",
+    "pl",
+    "php",
+    "bash",
+    "bat",
+    "cmd",
+    "ps1",
     "mcfunction",
     "js",
     "mjs",
@@ -422,6 +436,9 @@ pub fn is_config_path(rel: &Path) -> bool {
             .windows(2)
             .any(|w| matches!(w, [world, dir] if world.starts_with("world") && dir == "serverconfig"))
         || CODE_EXTENSIONS.contains(&ext.as_str())
+        // Fichiers d'arguments Java (`@user_jvm_args.txt`, `unix_args.txt`, `jvm.options`).
+        || (ext == "txt" && name.contains("args"))
+        || name == "jvm.options"
 }
 
 #[cfg(test)]
@@ -522,6 +539,13 @@ mod tests {
             "config/a.zs",
             "tools/run.sh",
             "web/app.mjs",
+            // Code exécutable tel quel et arguments Java (contournement du mode protégé).
+            "Evil.java",
+            "scripts/x.kts",
+            "x.ps1",
+            "user_jvm_args.txt",
+            "args.txt",
+            "jvm.options",
         ] {
             assert!(is_config_path(Path::new(rel)), "{rel}");
         }

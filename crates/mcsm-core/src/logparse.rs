@@ -14,6 +14,16 @@ fn message(line: &str) -> &str {
     line.rsplit_once("]: ").map_or(line, |(_, msg)| msg).trim()
 }
 
+/// Pseudo plausible (Java : 3–16 caractères ; Bedrock via Geyser : préfixe `.` ou `*`) :
+/// une ligne de chat ou de mod ne fait pas apparaître de faux joueurs.
+fn is_player_name(name: &str) -> bool {
+    let core = name.trim_start_matches(['.', '*']);
+    (1..=32).contains(&core.chars().count())
+        && core
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+}
+
 /// Détecte un événement dans une ligne.
 #[must_use]
 pub fn parse(line: &str) -> Option<Event> {
@@ -24,7 +34,7 @@ pub fn parse(line: &str) -> Option<Event> {
     }
     let player = |suffix: &str| {
         msg.strip_suffix(suffix)
-            .filter(|name| !name.contains(' ') && !name.is_empty())
+            .filter(|name| is_player_name(name))
             .map(str::to_owned)
     };
     player(" joined the game")
@@ -95,6 +105,15 @@ mod tests {
         assert_eq!(
             parse("[12:00:04] [Server thread/INFO]: <Steve> I joined the game"),
             None
+        );
+        // Chat ou mod qui imite une connexion : pas un pseudo plausible.
+        assert_eq!(
+            parse("[12:00:05] [Server thread/INFO]: <Bob> joined the game"),
+            None
+        );
+        assert_eq!(
+            parse("[12:00:05] [Server thread/INFO]: .BedrockGuy joined the game"),
+            Some(Event::Joined(".BedrockGuy".into()))
         );
     }
 

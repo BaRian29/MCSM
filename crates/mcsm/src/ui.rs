@@ -721,6 +721,7 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
         single::Claim::Unavailable => None,
     };
     let manager = Manager::open(paths)?;
+    crate::signals::stop_servers_on_signal(&manager);
     let shell = tray::Shell::start(&manager);
     // Fenêtre courante, pour la mettre au premier plan sans icône de notification.
     let window: Arc<Mutex<Option<egui::Context>>> = Arc::default();

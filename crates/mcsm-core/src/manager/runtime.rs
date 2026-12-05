@@ -15,6 +15,8 @@ use super::{LOG_CAPACITY, MAX_AUTO_RESTARTS, lock};
 use crate::hytale;
 use crate::logparse::{self, Event};
 use crate::model::{LogLine, RunState, Stream};
+/// Joueurs connectés suivis au plus (bien au-delà d'un vrai serveur).
+const MAX_PLAYERS: usize = 10_000;
 
 /// État d'exécution d'un serveur.
 #[derive(Debug)]
@@ -149,13 +151,14 @@ impl Runtime {
                 self.state = RunState::Running;
                 self.restarts = 0;
             }
-            Some(Event::Joined(name)) => {
+            // Plafond : une console inondée de « X joined the game » ne remplit pas la mémoire.
+            Some(Event::Joined(name)) if self.players.len() < MAX_PLAYERS => {
                 self.players.insert(name);
             }
             Some(Event::Left(name)) => {
                 self.players.remove(&name);
             }
-            Some(Event::Ready) | None => {}
+            Some(Event::Ready | Event::Joined(_)) | None => {}
         }
     }
 
