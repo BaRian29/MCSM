@@ -2053,7 +2053,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mcsm"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "base64",
@@ -2071,7 +2071,7 @@ dependencies = [
 
 [[package]]
 name = "mcsm-android"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "eframe",
  "egui",
@@ -2084,7 +2084,7 @@ dependencies = [
 
 [[package]]
 name = "mcsm-core"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "argon2",
  "base64",
