@@ -21,7 +21,7 @@ Only the latest release receives security fixes.
 
 ## Recommendations for users
 
-- Do not open the remote access port (47820) on your router: use a VPN (Tailscale, WireGuard).
+- A VPN (Tailscale, WireGuard) is the safest way to reach the host from outside. Opening port 47820 on your router is supported: Admin codes are then refused from the Internet (unless you allow it), failed attempts are blocked progressively and every connection is logged. Give Viewer or Operator codes to people outside your home.
 - Give **Admin** codes only to machines you trust: a mod is code run by the server.
 - Keep the “protected version” of the Claude Code integration unless you approve each action.
 
@@ -48,6 +48,6 @@ Seule la dernière release reçoit les correctifs de sécurité.
 
 ### Recommandations aux utilisateurs
 
-- N'ouvre pas le port de l'accès distant (47820) sur ta box : passe par un VPN (Tailscale, WireGuard).
+- Un VPN (Tailscale, WireGuard) reste le moyen le plus sûr de joindre l'hôte de l'extérieur. Ouvrir le port 47820 sur ta box est possible : les codes Admin sont alors refusés depuis Internet (sauf si tu l'autorises), les essais ratés sont bloqués de plus en plus longtemps et chaque connexion est journalisée. Donne des codes Lecture ou Opérateur aux personnes hors de chez toi.
 - Ne donne de code **Admin** qu'à des machines de confiance : un mod est du code exécuté par le serveur.
 - Garde la « version protégée » de l'intégration Claude Code, sauf si tu valides chaque action.

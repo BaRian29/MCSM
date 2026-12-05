@@ -4,6 +4,7 @@ use crate::{tr, trf};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
@@ -29,26 +30,84 @@ type Table = Mutex<(usize, HashMap<IpAddr, usize>)>;
 /// dispose du sien.
 #[derive(Debug, Default)]
 pub struct Limits {
-    failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+    failures: Mutex<HashMap<IpAddr, Strikes>>,
+    /// Nouvelles connexions par adresse dans la minute en cours.
+    rate: Mutex<HashMap<IpAddr, (u32, Instant)>>,
     sessions: Table,
     pending: Table,
 }
 
+/// Échecs d'une adresse : blocage de 15 min, puis double à chaque récidive (jusqu'à 24 h).
+#[derive(Debug, Clone, Copy)]
+struct Strikes {
+    /// Échecs depuis `since` (fenêtre de 15 min).
+    count: u32,
+    since: Instant,
+    /// Blocages déjà subis (mémoire de 24 h).
+    lockouts: u32,
+    until: Option<Instant>,
+}
+
+/// Durée du blocage après `lockouts` blocages : 15 min, 30 min, 1 h… plafonnée à 24 h.
+fn lockout_duration(lockouts: u32) -> Duration {
+    let factor = 1_u32 << lockouts.saturating_sub(1).min(7);
+    FAILURE_WINDOW.saturating_mul(factor).min(MAX_LOCKOUT)
+}
+
+/// Blocage le plus long, et durée pendant laquelle une récidive est retenue.
+const MAX_LOCKOUT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Nouvelles connexions acceptées par adresse et par minute (avant même TLS) : un client
+/// légitime en ouvre quelques-unes, un scanner ou une inondation bien plus.
+const MAX_CONNECTIONS_PER_MINUTE: u32 = 20;
+
 impl Limits {
     fn locked_out(&self, ip: IpAddr) -> bool {
         let mut map = lock(&self.failures);
-        map.retain(|_, (_, since)| since.elapsed() < FAILURE_WINDOW);
+        map.retain(|_, s| {
+            s.since.elapsed() < MAX_LOCKOUT || s.until.is_some_and(|u| u > Instant::now())
+        });
         map.get(&failure_key(ip))
-            .is_some_and(|(n, _)| *n >= MAX_FAILURES)
+            .and_then(|s| s.until)
+            .is_some_and(|until| until > Instant::now())
     }
 
-    fn record_failure(&self, ip: IpAddr) {
+    /// Compte un échec ; renvoie la durée du blocage s'il vient d'être déclenché.
+    fn record_failure(&self, ip: IpAddr) -> Option<Duration> {
+        let now = Instant::now();
         let mut map = lock(&self.failures);
-        let entry = map
-            .entry(failure_key(ip))
-            .or_insert_with(|| (0, Instant::now()));
-        entry.0 = entry.0.saturating_add(1);
+        let s = map.entry(failure_key(ip)).or_insert(Strikes {
+            count: 0,
+            since: now,
+            lockouts: 0,
+            until: None,
+        });
+        if s.since.elapsed() >= FAILURE_WINDOW {
+            s.count = 0;
+            s.since = now;
+        }
+        s.count = s.count.saturating_add(1);
+        let blocked = (s.count >= MAX_FAILURES).then(|| {
+            s.lockouts = s.lockouts.saturating_add(1);
+            s.count = 0;
+            let duration = lockout_duration(s.lockouts);
+            s.until = now.checked_add(duration);
+            duration
+        });
         drop(map);
+        blocked
+    }
+
+    /// Nouvelle connexion de `ip` : `false` au-delà du plafond par minute.
+    fn connection_allowed(&self, ip: IpAddr) -> bool {
+        let now = Instant::now();
+        let mut map = lock(&self.rate);
+        map.retain(|_, (_, since)| since.elapsed() < Duration::from_secs(60));
+        let entry = map.entry(failure_key(ip)).or_insert((0, now));
+        entry.0 = entry.0.saturating_add(1);
+        let allowed = entry.0 <= MAX_CONNECTIONS_PER_MINUTE;
+        drop(map);
+        allowed
     }
 
     const fn table(&self, pool: Pool) -> &Table {
@@ -85,6 +144,122 @@ fn hostname() -> String {
 /// révoque aussitôt les sessions de l'hôte en cours d'exécution.
 fn current_settings(m: &Manager) -> HostSettings {
     crate::registry::GlobalConfig::load(m.paths()).map_or_else(|_| m.global().remote, |g| g.remote)
+}
+
+/// Code Admin accepté depuis cette adresse ? Hors du réseau local ou d'un VPN, seulement si
+/// l'hôte l'autorise explicitement.
+fn admin_allowed(settings: &HostSettings, role: Role, ip: IpAddr) -> bool {
+    role != Role::Admin || settings.admin_from_internet || super::is_local_network(ip)
+}
+
+fn admin_refusal() -> &'static str {
+    tr!(
+        "les codes Admin ne sont acceptés que depuis le réseau local ou un VPN (Tailscale, WireGuard) ; l'hôte peut les autoriser depuis Internet dans Paramètres → Ce PC comme hôte",
+        "Admin codes are only accepted from the local network or a VPN (Tailscale, WireGuard); the host can allow them from the Internet in Settings → This PC as host"
+    )
+}
+
+/// Code valide : accepté d'ici ? (Code Admin depuis Internet sans autorisation : refusé.)
+/// La connexion est notée dans le journal dans les deux cas.
+fn admit(
+    stream: &mut BufReader<TlsServer>,
+    settings: &HostSettings,
+    grant: &Grant,
+    ip: IpAddr,
+    journal: &Journal,
+) -> bool {
+    if !admin_allowed(settings, grant.role, ip) {
+        journal.write(
+            ip,
+            &trf!(
+                "code Admin « {} » refusé : utilisé depuis Internet",
+                "Admin code “{}” refused: used from the Internet",
+                grant.label
+            ),
+        );
+        // Au mieux : le refus vaut avec ou sans message.
+        let _ = send_line(stream, &json!({"ok": false, "error": admin_refusal()}));
+        return false;
+    }
+    journal.write(
+        ip,
+        &trf!(
+            "connexion avec le code « {} » ({})",
+            "signed in with code “{}” ({})",
+            grant.label,
+            grant.role.label()
+        ),
+    );
+    true
+}
+
+/// Journal des connexions distantes (`remote-access.log`, privé), lisible dans les Paramètres :
+/// connexions, échecs, blocages, refus. Limité à 1 Mio (l'ancien est gardé en `.1`).
+#[derive(Debug, Clone)]
+pub struct Journal {
+    path: std::path::PathBuf,
+}
+
+/// Taille au-delà de laquelle le journal est renouvelé.
+const JOURNAL_MAX: u64 = 1024 * 1024;
+
+impl Journal {
+    fn new(m: &Manager) -> Self {
+        Self {
+            path: journal_path(m.paths()),
+        }
+    }
+
+    fn write(&self, ip: IpAddr, event: &str) {
+        use std::io::Write as _;
+        if std::fs::metadata(&self.path).is_ok_and(|meta| meta.len() > JOURNAL_MAX) {
+            // Au mieux : sans renommage, le journal continue simplement de grandir un peu.
+            let _ = std::fs::rename(&self.path, self.path.with_extension("log.1"));
+        }
+        let line = format!(
+            "{}  {:<39}  {event}\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            ip
+        );
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&self.path);
+        // Au mieux : un journal impossible à écrire ne doit pas empêcher la connexion.
+        if let Ok(mut f) = file {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+
+    fn blocked(&self, ip: IpAddr, duration: Duration) {
+        let minutes = duration.as_secs() / 60;
+        self.write(
+            ip,
+            &trf!(
+                "adresse bloquée {minutes} min (échecs répétés)",
+                "address blocked for {minutes} min (repeated failures)"
+            ),
+        );
+    }
+}
+
+/// Emplacement du journal des connexions distantes.
+#[must_use]
+pub fn journal_path(paths: &crate::paths::Paths) -> std::path::PathBuf {
+    paths.data_dir.join("remote-access.log")
+}
+
+/// Dernières lignes du journal des connexions (les plus récentes en dernier).
+#[must_use]
+pub fn journal_tail(paths: &crate::paths::Paths, lines: usize) -> Vec<String> {
+    let text = std::fs::read_to_string(journal_path(paths)).unwrap_or_default();
+    let all: Vec<&str> = text.lines().collect();
+    all.get(all.len().saturating_sub(lines)..)
+        .unwrap_or_default()
+        .iter()
+        .map(|l| (*l).to_owned())
+        .collect()
 }
 
 /// Motif de refus d'une requête distante, le cas échéant.
@@ -312,6 +487,7 @@ fn auth_deadline(
     ip: IpAddr,
     deadline: Duration,
     limits: Arc<Limits>,
+    journal: Option<Journal>,
 ) -> Option<mpsc::Sender<()>> {
     let watch = tcp.try_clone().ok()?;
     let (disarm, armed) = mpsc::channel::<()>();
@@ -323,7 +499,19 @@ fn auth_deadline(
                 Err(mpsc::RecvTimeoutError::Timeout)
             ) {
                 // Compté comme un échec : à force, l'adresse est bloquée dès l'acceptation.
-                limits.record_failure(ip);
+                let blocked = limits.record_failure(ip);
+                if let Some(journal) = &journal {
+                    journal.write(
+                        ip,
+                        tr!(
+                            "délai d'authentification dépassé",
+                            "authentication deadline exceeded"
+                        ),
+                    );
+                    if let Some(d) = blocked {
+                        journal.blocked(ip, d);
+                    }
+                }
                 // Ignoré volontairement : le client a pu fermer la connexion de lui-même.
                 let _ = watch.shutdown(Shutdown::Both);
             }
@@ -349,6 +537,7 @@ fn authenticate(
     ip: IpAddr,
     settings: &HostSettings,
     limits: &Limits,
+    journal: &Journal,
 ) -> Option<Grant> {
     // Pas de ligne d'authentification (simple vérification d'empreinte) : pas un échec.
     let auth_line = read_line(stream, MAX_AUTH_LINE)?;
@@ -365,7 +554,16 @@ fn authenticate(
         .and_then(|a| from_hex(&a.token).ok())
         .and_then(|token| settings.grant_for(&token));
     if grant.is_none() {
-        limits.record_failure(ip);
+        journal.write(
+            ip,
+            tr!(
+                "échec d'authentification (code invalide ou révoqué)",
+                "authentication failed (invalid or revoked code)"
+            ),
+        );
+        if let Some(d) = limits.record_failure(ip) {
+            journal.blocked(ip, d);
+        }
         std::thread::sleep(Duration::from_secs(1));
         // Au mieux : le refus vaut avec ou sans message.
         let _ = send_line(
@@ -395,16 +593,23 @@ fn session(
     }
     // Coupe la connexion si elle n'est pas authentifiée à temps, quel que soit le rythme
     // auquel le client envoie ses octets (poignée de main TLS comprise).
-    let Some(deadline) = auth_deadline(&tcp, ip, AUTH_DEADLINE, Arc::clone(&limits)) else {
+    let Some(m) = manager.upgrade() else { return };
+    let settings = current_settings(&m);
+    let journal = Journal::new(&m);
+    drop(m);
+    let Some(deadline) = auth_deadline(
+        &tcp,
+        ip,
+        AUTH_DEADLINE,
+        Arc::clone(&limits),
+        Some(journal.clone()),
+    ) else {
         return;
     };
     let Ok(conn) = ServerConnection::new(config) else {
         return;
     };
     let mut stream = BufReader::new(StreamOwned::new(conn, tcp));
-    let Some(m) = manager.upgrade() else { return };
-    let settings = current_settings(&m);
-    drop(m);
     // Avant authentification, rien qui identifie la machine ou la version de MCSM : le
     // sel suffit au client. Les champs restent présents et non vides pour les clients
     // existants (dont l'appli Android), qui les exigent.
@@ -412,9 +617,12 @@ fn session(
     if send_line(&mut stream, &hello).is_err() {
         return;
     }
-    let Some(grant) = authenticate(&mut stream, ip, &settings, &limits) else {
+    let Some(grant) = authenticate(&mut stream, ip, &settings, &limits, &journal) else {
         return;
     };
+    if !admit(&mut stream, &settings, &grant, ip, &journal) {
+        return;
+    }
     // Version et nom de machine : seulement pour un client authentifié (champs ignorés par
     // les anciens clients).
     let welcome = json!({
@@ -449,6 +657,12 @@ fn session(
             return;
         };
         role = grant.role;
+        // Code passé en Admin pendant la session : même règle qu'à la connexion.
+        if !admin_allowed(&current, role, ip) {
+            // Au mieux : la session est fermée dans tous les cas.
+            let _ = send_line(&mut stream, &json!({"ok": false, "error": admin_refusal()}));
+            return;
+        }
         let response = match serde_json::from_str::<Request>(&line) {
             Ok(Request::WhoAmI) => json!({"ok": true, "data": grant}),
             Ok(req) if !grant.role.allows(&req) => json!({
@@ -548,9 +762,12 @@ pub fn serve(manager: &Arc<Manager>) -> Result<Listener> {
         while !flag.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((tcp, peer)) => {
+                    // En écoute sur `[::]`, une connexion IPv4 arrive sous la forme
+                    // `::ffff:a.b.c.d` : on la ramène à `a.b.c.d` (blocages, journal).
+                    let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
                     // Adresse bloquée (échecs répétés, délais d'authentification dépassés) ou
                     // trop de connexions ouvertes : fermeture immédiate, avant même TLS.
-                    if limits.locked_out(peer.ip()) {
+                    if limits.locked_out(peer.ip()) || !limits.connection_allowed(peer.ip()) {
                         continue;
                     }
                     let Some(slot) = Slot::session(&limits, peer.ip()) else {
@@ -621,6 +838,7 @@ mod tests {
             test_ip,
             Duration::from_millis(200),
             Arc::clone(&limits),
+            None,
         );
         assert!(guard.is_some());
         slow.set_read_timeout(Some(Duration::from_secs(5)))
@@ -631,7 +849,7 @@ mod tests {
         assert!(closed && start.elapsed() < Duration::from_secs(3));
         drop(guard);
         // Le délai dépassé compte comme un échec pour l'adresse.
-        let count = lock(&limits.failures).get(&test_ip).map_or(0, |(n, _)| *n);
+        let count = lock(&limits.failures).get(&test_ip).map_or(0, |s| s.count);
         assert_eq!(count, 1);
 
         // Client authentifié à temps : la garde levée ne coupe rien.
@@ -642,6 +860,7 @@ mod tests {
             test_ip,
             Duration::from_millis(200),
             Arc::clone(&limits),
+            None,
         ));
         std::thread::sleep(Duration::from_millis(400));
         (&server_side).write_all(b"ok\n").expect("écriture");
@@ -654,10 +873,74 @@ mod tests {
     }
 
     #[test]
+    fn internet_exposure_rules() {
+        // Réseau local, machine, VPN (Tailscale : 100.64/10, fd7a::/16) : codes Admin acceptés.
+        for local in [
+            "127.0.0.1",
+            "192.168.1.20",
+            "10.0.0.5",
+            "172.16.3.4",
+            "100.101.102.103",
+            "169.254.1.1",
+            "::1",
+            "fd7a:115c:a1e0::1",
+            "fe80::1",
+            "::ffff:192.168.1.2",
+        ] {
+            assert!(
+                super::super::is_local_network(local.parse().expect("ip")),
+                "{local}"
+            );
+        }
+        for public in [
+            "203.0.113.7",
+            "8.8.8.8",
+            "100.128.0.1",
+            "2001:db8::1",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(
+                !super::super::is_local_network(public.parse().expect("ip")),
+                "{public}"
+            );
+        }
+        let mut settings = HostSettings::default();
+        let internet: IpAddr = "203.0.113.7".parse().expect("ip");
+        let home: IpAddr = "192.168.1.20".parse().expect("ip");
+        assert!(!admin_allowed(&settings, Role::Admin, internet));
+        assert!(admin_allowed(&settings, Role::Admin, home));
+        assert!(admin_allowed(&settings, Role::Operator, internet));
+        settings.admin_from_internet = true;
+        assert!(admin_allowed(&settings, Role::Admin, internet));
+    }
+
+    #[test]
+    fn lockouts_grow_and_connections_are_rate_limited() {
+        assert_eq!(lockout_duration(1), Duration::from_secs(15 * 60));
+        assert_eq!(lockout_duration(2), Duration::from_secs(30 * 60));
+        assert_eq!(lockout_duration(3), Duration::from_secs(60 * 60));
+        assert_eq!(lockout_duration(30), MAX_LOCKOUT);
+        let limits = Limits::default();
+        let ip: IpAddr = "198.51.100.9".parse().expect("ip");
+        let accepted = (0..30).filter(|_| limits.connection_allowed(ip)).count();
+        assert_eq!(
+            accepted,
+            usize::try_from(MAX_CONNECTIONS_PER_MINUTE).expect("u32")
+        );
+        // Un blocage déclenché renvoie sa durée.
+        let blocked: Vec<_> = (0..MAX_FAILURES)
+            .filter_map(|_| limits.record_failure(ip))
+            .collect();
+        assert_eq!(blocked, [Duration::from_secs(15 * 60)]);
+    }
+
+    #[test]
     fn lockout_after_repeated_failures_is_per_instance() {
         let limits = Limits::default();
         let ip: IpAddr = "192.0.2.10".parse().expect("ip");
-        (0..MAX_FAILURES).for_each(|_| limits.record_failure(ip));
+        for _ in 0..MAX_FAILURES {
+            let _blocked = limits.record_failure(ip);
+        }
         assert!(limits.locked_out(ip));
         // Un autre état (autre gestionnaire, autre test) n'est pas touché.
         assert!(!Limits::default().locked_out(ip));

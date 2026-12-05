@@ -421,6 +421,28 @@ pub fn host_status(paths: &Paths) -> anyhow::Result<()> {
             identity.fingerprint()
         )
     );
+    println!(
+        "{}",
+        trf!(
+            "Codes Admin  : {}",
+            "Admin codes  : {}",
+            if settings.admin_from_internet {
+                tr!("acceptés depuis Internet", "accepted from the Internet")
+            } else {
+                tr!(
+                    "réseau local et VPN seulement",
+                    "local network and VPN only"
+                )
+            }
+        )
+    );
+    let journal = mcsm_core::remote::journal_tail(paths, 10);
+    if !journal.is_empty() {
+        println!("\n{}", tr!("Dernières connexions :", "Recent connections:"));
+        for line in journal {
+            println!("  {}", terminal_safe(&line));
+        }
+    }
     Ok(())
 }
 

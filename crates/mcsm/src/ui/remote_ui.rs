@@ -70,12 +70,30 @@ pub fn host_card(app: &mut App, ui: &mut egui::Ui) {
         {
             action = Some(HostAction::AllowFiles(files));
         }
+        let mut admin_internet = settings.admin_from_internet;
+        if ui
+            .checkbox(
+                &mut admin_internet,
+                tr!(
+                    "Accepter les codes Admin depuis Internet (déconseillé)",
+                    "Accept Admin codes from the Internet (not recommended)"
+                ),
+            )
+            .on_hover_text(tr!(
+                "Désactivé : un code Admin ne fonctionne que depuis le réseau local ou un VPN (Tailscale, WireGuard). Un code Admin divulgué ne suffit alors pas à prendre le contrôle de ce PC depuis Internet. Les codes Lecture et Opérateur fonctionnent partout.",
+                "Disabled: an Admin code only works from the local network or a VPN (Tailscale, WireGuard), so a leaked Admin code is not enough to take control of this PC from the Internet. Viewer and Operator codes work everywhere."
+            ))
+            .changed()
+        {
+            action = Some(HostAction::AdminFromInternet(admin_internet));
+        }
         status_grid(app, ui, &settings, &mut action);
         ui.separator();
         codes_table(ui, &settings, &mut action);
         new_code_form(&mut app.settings.remote, ui, &mut action);
+        journal(app, ui);
         ui.label(
-            RichText::new(tr!("Hors de ton réseau local, passe par un VPN (Tailscale, WireGuard) plutôt que d'ouvrir le port sur ta box.", "Outside your local network, use a VPN (Tailscale, WireGuard) rather than opening the port on your router."))
+            RichText::new(tr!("Ouvrir le port sur ta box est possible : connexion chiffrée en TLS 1.3, blocage progressif des adresses qui se trompent, et les codes Admin restent limités au réseau local et aux VPN. Donne aux amis des codes Lecture ou Opérateur, et surveille le journal des connexions.", "Opening the port on your router is possible: TLS 1.3 encryption, progressive blocking of addresses that guess wrong, and Admin codes stay limited to the local network and VPNs. Give friends Viewer or Operator codes, and keep an eye on the connection log."))
                 .small()
                 .color(theme::MUTED),
         );
@@ -240,6 +258,7 @@ fn new_code_form(forms: &mut RemoteForms, ui: &mut egui::Ui, action: &mut Option
 enum HostAction {
     Enable(bool),
     AllowFiles(bool),
+    AdminFromInternet(bool),
     Bind(String),
     NewCode(String, Role),
     SetRole(String, Role),
@@ -260,6 +279,10 @@ fn apply_host(app: &mut App, action: HostAction) {
         }
         HostAction::AllowFiles(on) => {
             settings.allow_files = on;
+            Ok(())
+        }
+        HostAction::AdminFromInternet(on) => {
+            settings.admin_from_internet = on;
             Ok(())
         }
         HostAction::Bind(bind) => {
@@ -547,4 +570,51 @@ fn save_profiles(app: &mut App) {
     if let Err(e) = app.profiles.save(app.manager.paths()) {
         app.toast_error(e.to_string());
     }
+}
+
+/// Dernières connexions distantes (réussites, échecs, blocages, refus).
+fn journal(app: &App, ui: &mut egui::Ui) {
+    let lines = remote::journal_tail(app.manager.paths(), 12);
+    egui::CollapsingHeader::new(tr!("Journal des connexions", "Connection log"))
+        .id_salt("remote_journal")
+        .show(ui, |ui| {
+            if lines.is_empty() {
+                ui.label(
+                    RichText::new(tr!(
+                        "Aucune connexion pour l'instant.",
+                        "No connection yet."
+                    ))
+                    .small()
+                    .color(theme::MUTED),
+                );
+            }
+            for line in lines.iter().rev() {
+                let alert = [
+                    "échec",
+                    "bloquée",
+                    "refusé",
+                    "dépassé",
+                    "failed",
+                    "blocked",
+                    "refused",
+                    "exceeded",
+                ]
+                .iter()
+                .any(|w| line.contains(w));
+                ui.label(RichText::new(line).monospace().small().color(if alert {
+                    theme::WARN
+                } else {
+                    theme::MUTED
+                }));
+            }
+            ui.label(
+                RichText::new(
+                    remote::journal_path(app.manager.paths())
+                        .display()
+                        .to_string(),
+                )
+                .small()
+                .color(theme::MUTED),
+            );
+        });
 }

@@ -31,7 +31,7 @@ mod host;
 pub mod redact;
 
 pub use client::{Client, Link, Profile, Profiles, with_default_port};
-pub use host::{Limits, Listener, serve};
+pub use host::{Limits, Listener, journal_path, journal_tail, serve};
 
 /// Port TCP par défaut de l'accès distant.
 pub const DEFAULT_PORT: u16 = 47820;
@@ -57,6 +57,29 @@ struct Auth {
     token: String,
 }
 
+/// Adresse du réseau local, de la machine elle-même ou d'un VPN : privée (RFC 1918), CGNAT
+/// `100.64.0.0/10` (Tailscale), lien local, IPv6 locale unique `fc00::/7` (Tailscale, `WireGuard`).
+#[must_use]
+pub fn is_local_network(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (a == 100 && (64..128).contains(&b))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_local_network(IpAddr::V4(v4));
+            }
+            let first = v6.segments().first().copied().unwrap_or(0);
+            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
 /// Réglages côté hôte, stockés dans `config.toml` (section `[remote]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostSettings {
@@ -76,6 +99,11 @@ pub struct HostSettings {
     /// Les clients distants (et leur Claude) peuvent-ils lire/modifier les fichiers des serveurs ?
     #[serde(default = "yes")]
     pub allow_files: bool,
+    /// Codes Admin acceptés depuis Internet (désactivé : seulement depuis le réseau local ou un
+    /// VPN). Un code Admin donne le contrôle complet de l'hôte : divulgué, il ne doit pas
+    /// suffire depuis n'importe où.
+    #[serde(default)]
+    pub admin_from_internet: bool,
 }
 
 const fn yes() -> bool {
@@ -95,6 +123,7 @@ impl Default for HostSettings {
             verifier: String::new(),
             codes: Vec::new(),
             allow_files: true,
+            admin_from_internet: false,
         }
     }
 }
@@ -512,8 +541,10 @@ impl Identity {
 
     fn server_config(&self) -> Result<Arc<rustls::ServerConfig>> {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key.clone()));
+        // TLS 1.3 seulement : moins d'algorithmes négociables, pas de renégociation (tous les
+        // clients MCSM, PC comme Android, le parlent).
         let config = rustls::ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|e| tls_err(&e))?
             .with_no_client_auth()
             .with_single_cert(vec![CertificateDer::from(self.cert.clone())], key)
