@@ -84,7 +84,15 @@ impl GlobalConfig {
     /// # Errors
     /// Erreur d'écriture.
     pub fn save(&self, paths: &Paths) -> Result<()> {
+        use std::os::unix::fs::DirBuilderExt as _;
         let file = paths.config_file();
+        // Premier enregistrement sans `Paths::ensure` (appli Android) : le dossier, privé
+        // lui aussi, est créé au besoin.
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&paths.config_dir)
+            .at(&paths.config_dir)?;
         // Privé (0600) : le fichier contient les vérificateurs des codes d'accès.
         crate::fsutil::write_atomic(&file, toml::to_string_pretty(self)?.as_bytes(), 0o600)
     }
@@ -274,6 +282,24 @@ pub fn guess_existing(dir: &Path, name: &str) -> Result<ServerConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn global_config_saves_without_existing_dir() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = std::env::temp_dir().join(format!("mcsm-fresh-{}", std::process::id()));
+        let paths = Paths::rooted(&root);
+        assert!(!paths.config_dir.exists());
+        GlobalConfig::default()
+            .save(&paths)
+            .expect("enregistrement");
+        assert!(paths.config_file().exists());
+        let mode = std::fs::metadata(&paths.config_dir)
+            .expect("méta")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn unreadable_config_is_set_aside() {
