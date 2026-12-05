@@ -74,7 +74,13 @@ fn agent() -> &'static ureq::Agent {
             .user_agent(USER_AGENT)
             // Jamais de HTTP en clair, y compris après une redirection.
             .https_only(true)
+            .timeout_resolve(Some(Duration::from_secs(15)))
             .timeout_connect(Some(Duration::from_secs(15)))
+            // Serveur muet (ou malveillant) : sans ces délais, un téléchargement resterait
+            // bloqué indéfiniment, avec sa tâche. Délai par lecture : un gros fichier lent
+            // mais qui avance n'est jamais coupé.
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            .timeout_per_read(Some(Duration::from_secs(60)))
             .tls_config(
                 ureq::tls::TlsConfig::builder()
                     .root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -152,7 +158,9 @@ pub fn download(
     }
     let mut reader = response.body_mut().as_reader();
     let part = dest.with_extension("part");
-    let mut file = std::fs::File::create(&part).at(&part)?;
+    // Jamais à travers un lien : un `.part` remplacé par un lien symbolique (vers
+    // `~/.bashrc`…) ferait écrire le téléchargement ailleurs que dans le dossier prévu.
+    let mut file = crate::fsutil::create_fresh(&part).at(&part)?;
     let mut hasher = Hasher::new(checksum);
     let mut buf = vec![0_u8; 64 * 1024];
     let mut received: u64 = 0;

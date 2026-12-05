@@ -320,7 +320,7 @@ fn extract_overrides(archive: &mut zip::ZipArchive<std::fs::File>, dir: &Path) -
             }
             // Taille réelle limitée pendant la copie (l'en-tête du zip peut mentir).
             let left = MAX_OVERRIDES_BYTES.saturating_sub(written);
-            let mut out = std::fs::File::create(&dest).at(&dest)?;
+            let mut out = crate::fsutil::create_fresh(&dest).at(&dest)?;
             let copied =
                 std::io::copy(&mut entry.take(left.saturating_add(1)), &mut out).at(&dest)?;
             if copied > left {

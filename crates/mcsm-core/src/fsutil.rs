@@ -49,6 +49,19 @@ pub fn remove_leftover_dir(path: &Path) {
     let _ = std::fs::remove_dir_all(path);
 }
 
+/// Crée `path` comme un nouveau fichier ordinaire, sans jamais suivre un lien : un fichier ou
+/// un lien symbolique déjà présent à cet endroit est d'abord supprimé (le lien, pas sa cible).
+///
+/// # Errors
+/// Création impossible.
+pub fn create_fresh(path: &Path) -> std::io::Result<std::fs::File> {
+    remove_leftover(path);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
 /// Écrit `bytes` dans `path` de façon atomique.
 ///
 /// Fichier temporaire voisin, `fsync`, puis renommage : une coupure en cours d'écriture

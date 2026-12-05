@@ -604,7 +604,7 @@ pub fn extract_game(archive_path: &Path, dir: &Path, keep_configs: bool) -> Resu
             std::fs::create_dir_all(parent).at(parent)?;
         }
         let part = dest.with_extension("mcsm-part");
-        let mut out = std::fs::File::create(&part).at(&part)?;
+        let mut out = crate::fsutil::create_fresh(&part).at(&part)?;
         std::io::copy(&mut entry, &mut out).at(&part)?;
         drop(out);
         std::fs::rename(&part, &dest).at(&dest)?;

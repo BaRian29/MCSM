@@ -33,6 +33,8 @@ pub struct Limits {
     failures: Mutex<HashMap<IpAddr, Strikes>>,
     /// Nouvelles connexions par adresse dans la minute en cours.
     rate: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+    /// Dernier nettoyage des deux tables ci-dessus (au plus une fois par seconde).
+    pruned: Mutex<Option<Instant>>,
     sessions: Table,
     pending: Table,
 }
@@ -61,12 +63,29 @@ const MAX_LOCKOUT: Duration = Duration::from_secs(24 * 60 * 60);
 /// légitime en ouvre quelques-unes, un scanner ou une inondation bien plus.
 const MAX_CONNECTIONS_PER_MINUTE: u32 = 20;
 
+/// Adresses (ou préfixes /64) suivies au plus par table : un attaquant qui dispose de
+/// nombreux préfixes IPv6 ne peut pas faire grossir la mémoire ni ralentir l'acceptation.
+const MAX_TRACKED: usize = 50_000;
+
 impl Limits {
+    /// Nettoyage des entrées périmées, au plus une fois par seconde : le parcourir à chaque
+    /// connexion coûterait cher avec des tables pleines.
+    fn prune(&self) {
+        let mut pruned = lock(&self.pruned);
+        if pruned.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        *pruned = Some(Instant::now());
+        drop(pruned);
+        let now = Instant::now();
+        lock(&self.failures)
+            .retain(|_, s| s.since.elapsed() < MAX_LOCKOUT || s.until.is_some_and(|u| u > now));
+        lock(&self.rate).retain(|_, (_, since)| since.elapsed() < Duration::from_secs(60));
+    }
+
     fn locked_out(&self, ip: IpAddr) -> bool {
-        let mut map = lock(&self.failures);
-        map.retain(|_, s| {
-            s.since.elapsed() < MAX_LOCKOUT || s.until.is_some_and(|u| u > Instant::now())
-        });
+        self.prune();
+        let map = lock(&self.failures);
         map.get(&failure_key(ip))
             .and_then(|s| s.until)
             .is_some_and(|until| until > Instant::now())
@@ -75,8 +94,16 @@ impl Limits {
     /// Compte un échec ; renvoie la durée du blocage s'il vient d'être déclenché.
     fn record_failure(&self, ip: IpAddr) -> Option<Duration> {
         let now = Instant::now();
+        let key = failure_key(ip);
         let mut map = lock(&self.failures);
-        let s = map.entry(failure_key(ip)).or_insert(Strikes {
+        if map.len() >= MAX_TRACKED && !map.contains_key(&key) {
+            // Table pleine : seuls les blocages en cours sont gardés.
+            map.retain(|_, s| s.until.is_some_and(|u| u > now));
+            if map.len() >= MAX_TRACKED {
+                return None;
+            }
+        }
+        let s = map.entry(key).or_insert(Strikes {
             count: 0,
             since: now,
             lockouts: 0,
@@ -101,9 +128,18 @@ impl Limits {
     /// Nouvelle connexion de `ip` : `false` au-delà du plafond par minute.
     fn connection_allowed(&self, ip: IpAddr) -> bool {
         let now = Instant::now();
+        self.prune();
         let mut map = lock(&self.rate);
-        map.retain(|_, (_, since)| since.elapsed() < Duration::from_secs(60));
-        let entry = map.entry(failure_key(ip)).or_insert((0, now));
+        let key = failure_key(ip);
+        // Inondation depuis un très grand nombre d'adresses : les nouvelles sont refusées.
+        if map.len() >= MAX_TRACKED && !map.contains_key(&key) {
+            return false;
+        }
+        let entry = map.entry(key).or_insert((0, now));
+        // Minute écoulée (entrée pas encore nettoyée) : nouvelle fenêtre.
+        if entry.1.elapsed() >= Duration::from_secs(60) {
+            *entry = (0, now);
+        }
         entry.0 = entry.0.saturating_add(1);
         let allowed = entry.0 <= MAX_CONNECTIONS_PER_MINUTE;
         drop(map);
@@ -299,6 +335,12 @@ fn refused_remotely(
                 "“auth” commands (the server's Hytale account) are reserved to Admin codes"
             ))
         }
+        // Un code Opérateur divulgué pourrait sinon enchaîner les sauvegardes jusqu'à remplir
+        // le disque (la limite des 2 Gio libres protège le système, pas le reste du disque).
+        Request::Backup { server } if role != Role::Admin && recent_backup(m, server) => Some(tr!(
+            "une sauvegarde de ce serveur date de moins de 10 minutes : réessaie plus tard (sans limite pour les codes Admin)",
+            "this server was backed up less than 10 minutes ago: try again later (no limit for Admin codes)"
+        )),
         r if r.is_file_op() && !settings.allow_files => Some(tr!(
             "l'hôte n'autorise pas l'accès aux fichiers à distance (Paramètres → Ce PC comme hôte)",
             "the host does not allow remote file access (Settings → This PC as host)"
@@ -357,6 +399,68 @@ fn refused_remotely(
         | Request::InstallJava { .. }
         | Request::WhoAmI => None,
     }
+}
+
+/// Délai minimal entre deux sauvegardes d'un même serveur demandées par un code non Admin.
+const REMOTE_BACKUP_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+fn recent_backup(m: &Manager, server: &str) -> bool {
+    m.backups(server).is_ok_and(|all| {
+        all.iter().any(|b| {
+            std::fs::metadata(&b.file)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age < REMOTE_BACKUP_INTERVAL)
+        })
+    })
+}
+
+/// Cadence d'une session : au plus `max` requêtes par fenêtre de `per`.
+#[derive(Debug)]
+struct Pace {
+    since: Instant,
+    count: u32,
+    max: u32,
+    per: Duration,
+}
+
+impl Pace {
+    fn new(max: u32, per: Duration) -> Self {
+        Self {
+            since: Instant::now(),
+            count: 0,
+            max,
+            per,
+        }
+    }
+
+    fn allow(&mut self) -> bool {
+        if self.since.elapsed() >= self.per {
+            self.since = Instant::now();
+            self.count = 0;
+        }
+        self.count = self.count.saturating_add(1);
+        self.count <= self.max
+    }
+}
+
+/// Requêtes qui font appel à un service en ligne (Modrinth, Mojang…) depuis l'hôte : un code
+/// divulgué pourrait sinon faire bannir l'adresse de l'hôte par ces services.
+const fn calls_online_service(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::SearchContent { .. }
+            | Request::SearchModpacks { .. }
+            | Request::ListVersions { .. }
+    )
+}
+
+fn too_many_requests() -> Value {
+    json!({"ok": false, "error": tr!(
+        "trop de requêtes : ralentis un peu",
+        "too many requests: slow down a little"
+    )})
 }
 
 type TlsServer = StreamOwned<ServerConnection, TcpStream>;
@@ -545,7 +649,7 @@ fn authenticate(
         // Au mieux : le refus vaut avec ou sans message (le client a pu déjà partir).
         let _ = send_line(
             stream,
-            &json!({"ok": false, "error": tr!("trop de tentatives depuis cette adresse — réessaie dans 15 minutes", "too many attempts from this address — try again in 15 minutes")}),
+            &json!({"ok": false, "error": tr!("trop de tentatives depuis cette adresse — réessaie plus tard", "too many attempts from this address — try again later")}),
         );
         return None;
     }
@@ -644,7 +748,17 @@ fn session(
         .sock
         .set_read_timeout(Some(Duration::from_secs(30 * 60)));
     let mut role = grant.role;
+    // Largement au-dessus de ce qu'envoie un client (rafraîchissements de l'interface).
+    let mut pace = Pace::new(200, Duration::from_secs(10));
+    let mut online = Pace::new(10, Duration::from_secs(60));
     while let Some(line) = read_line(&mut stream, request_limit(role)) {
+        if !pace.allow() {
+            std::thread::sleep(Duration::from_millis(500));
+            if send_line(&mut stream, &too_many_requests()).is_err() {
+                return;
+            }
+            continue;
+        }
         let Some(m) = manager.upgrade() else { return };
         // Code révoqué ou accès coupé : la session tombe. Le rôle est relu à chaque requête.
         let current = current_settings(&m);
@@ -663,34 +777,49 @@ fn session(
             let _ = send_line(&mut stream, &json!({"ok": false, "error": admin_refusal()}));
             return;
         }
-        let response = match serde_json::from_str::<Request>(&line) {
-            Ok(Request::WhoAmI) => json!({"ok": true, "data": grant}),
-            Ok(req) if !grant.role.allows(&req) => json!({
-                "ok": false,
-                "error": trf!(
-                    "ton code « {} » ({}) ne permet pas « {} » — demande un code {} à l'hôte", "your code “{}” ({}) does not allow “{}” — ask the host for an {} code",
-                    grant.label,
-                    grant.role.label(),
-                    op_name(&req).unwrap_or_default(),
-                    if Role::Operator.allows(&req) { Role::Operator } else { Role::Admin }.label()
-                )
-            }),
-            Ok(req) => refused_remotely(&m, &current, &req, grant.role).map_or_else(
-                || {
-                    let mut response = control::respond_value(&m, &line);
-                    if grant.role != Role::Admin {
-                        super::redact::for_limited_role(&req, &mut response);
-                    }
-                    response
-                },
-                |why| json!({"ok": false, "error": why}),
-            ),
-            Err(_) => control::respond_value(&m, &line),
-        };
+        let response = answer(&m, &current, &grant, &line, &mut online);
         drop(m);
         if send_line(&mut stream, &response).is_err() {
             return;
         }
+    }
+}
+
+/// Réponse à une requête d'une session authentifiée (rôle, refus propres à l'accès distant,
+/// cadence des appels aux services en ligne, masquage des secrets).
+fn answer(
+    m: &Manager,
+    current: &HostSettings,
+    grant: &Grant,
+    line: &str,
+    online: &mut Pace,
+) -> Value {
+    match serde_json::from_str::<Request>(line) {
+        Ok(Request::WhoAmI) => json!({"ok": true, "data": grant}),
+        Ok(req) if !grant.role.allows(&req) => json!({
+            "ok": false,
+            "error": trf!(
+                "ton code « {} » ({}) ne permet pas « {} » — demande un code {} à l'hôte", "your code “{}” ({}) does not allow “{}” — ask the host for an {} code",
+                grant.label,
+                grant.role.label(),
+                op_name(&req).unwrap_or_default(),
+                if Role::Operator.allows(&req) { Role::Operator } else { Role::Admin }.label()
+            )
+        }),
+        Ok(req) if grant.role != Role::Admin && calls_online_service(&req) && !online.allow() => {
+            too_many_requests()
+        }
+        Ok(req) => refused_remotely(m, current, &req, grant.role).map_or_else(
+            || {
+                let mut response = control::respond_value(m, line);
+                if grant.role != Role::Admin {
+                    super::redact::for_limited_role(&req, &mut response);
+                }
+                response
+            },
+            |why| json!({"ok": false, "error": why}),
+        ),
+        Err(_) => control::respond_value(m, line),
     }
 }
 
@@ -813,6 +942,18 @@ mod tests {
         assert!(Slot::session(&limits, other).is_some());
         drop(slots);
         assert!(Slot::session(&limits, ip).is_some());
+    }
+
+    #[test]
+    fn tables_stay_bounded() {
+        let limits = Limits::default();
+        for i in 0..u32::try_from(MAX_TRACKED + 10).expect("taille") {
+            let ip = IpAddr::V4(std::net::Ipv4Addr::from(i));
+            limits.record_failure(ip);
+            limits.connection_allowed(ip);
+        }
+        assert!(lock(&limits.failures).len() <= MAX_TRACKED);
+        assert!(lock(&limits.rate).len() <= MAX_TRACKED);
     }
 
     #[test]
