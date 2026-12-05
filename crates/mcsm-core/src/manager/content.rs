@@ -55,7 +55,8 @@ impl Manager {
     }
 
     pub(super) fn content_file(dir: &Path, file: &str) -> Result<(PathBuf, PathBuf)> {
-        if file.contains(['/', '\\']) || !is_content_file(file) {
+        // Nom caché (`.x.jar`) refusé comme pour Modrinth : un mod doit rester visible.
+        if file.contains(['/', '\\']) || file.starts_with('.') || !is_content_file(file) {
             return Err(Error::UnsafePath(file.to_owned()));
         }
         Ok((dir.join(file), dir.join(format!("{file}.disabled"))))

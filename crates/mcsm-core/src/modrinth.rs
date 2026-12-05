@@ -215,6 +215,9 @@ pub fn install(
     Ok(installer.installed)
 }
 
+/// Nombre maximal de projets installés en une fois (le projet et ses dépendances).
+const MAX_PROJECTS: usize = 200;
+
 /// Installation récursive (projet + dépendances obligatoires), sans doublons.
 struct Installer<'a> {
     dir: &'a Path,
@@ -234,12 +237,28 @@ impl Installer<'_> {
         if !self.seen.insert(version.project_id.clone()) {
             return Ok(());
         }
+        // Chaîne de dépendances démesurée (projets publiés exprès) : arrêtée.
+        if self.seen.len() > MAX_PROJECTS {
+            return Err(Error::Invalid(trf!(
+                "plus de {MAX_PROJECTS} dépendances : installation arrêtée",
+                "more than {MAX_PROJECTS} dependencies: installation stopped"
+            )));
+        }
         let file = version.primary_file().ok_or_else(|| {
             Error::NoVersion(trf!("{} : aucun fichier", "{}: no file", version.name))
         })?;
         // Nom venu du réseau : jamais de chemin.
         if file.filename.contains(['/', '\\']) || file.filename.starts_with('.') {
             return Err(Error::UnsafePath(file.filename.clone()));
+        }
+        // Comme pour les modpacks : jamais de téléchargement hors des hôtes connus.
+        if !allowed_download(&file.url) {
+            return Err(Error::Invalid(trf!(
+                "{} : adresse de téléchargement non autorisée ({})",
+                "{}: download address not allowed ({})",
+                file.filename,
+                file.url
+            )));
         }
         let dest = self.dir.join(&file.filename);
         if !dest.exists() {

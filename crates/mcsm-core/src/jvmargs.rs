@@ -22,8 +22,27 @@ const DENIED_XX: [&str; 12] = [
 ];
 
 /// Préfixes de propriétés système réservés à la JVM et aux bibliothèques (chargement de
-/// classes, bibliothèques natives, configuration log4j…).
-const DENIED_PROPERTIES: [&str; 5] = ["java.", "javax.", "jdk.", "sun.", "log4j"];
+/// classes, bibliothèques natives, configuration log4j, JMX…), comparés sans la casse.
+const DENIED_PROPERTIES: [&str; 13] = [
+    "java.",
+    "javax.",
+    "jdk.",
+    "sun.",
+    "com.sun.",
+    "log4j",
+    "polyglot.",
+    "graal",
+    "jna.",
+    "jnr.",
+    "nashorn",
+    "mixin.",
+    "org.graalvm",
+];
+
+/// Mots qui, n'importe où dans le nom d'une propriété, ouvrent un accès réseau ou chargent du
+/// code : console JMX sans mot de passe (`com.sun.management.jmxremote.*`), JNDI (`Log4Shell`),
+/// RMI, proxy par lequel passerait tout le trafic du serveur.
+const DENIED_PROPERTY_WORDS: [&str; 5] = ["jmx", "jndi", "rmi", "proxy", "nonproxyhosts"];
 
 /// Options longues sans danger.
 const ALLOWED_LONG: [&str; 6] = [
@@ -55,6 +74,23 @@ fn plain_value(v: &str) -> bool {
     })
 }
 
+/// `-Xlog[:quoi[:sortie[:…]]]` : la sortie ne peut être que la console. `-Xlog:gc:mcsm.toml`
+/// écrirait le journal de la JVM par-dessus un fichier du serveur.
+fn xlog_to_console(rest: &str) -> bool {
+    if rest.is_empty() {
+        return true;
+    }
+    let Some(spec) = rest.strip_prefix(':') else {
+        return false;
+    };
+    spec.split(':').nth(1).is_none_or(|output| {
+        matches!(
+            output.to_ascii_lowercase().as_str(),
+            "" | "stdout" | "stderr"
+        )
+    })
+}
+
 /// L'argument est-il autorisé quand il vient d'une requête ?
 #[must_use]
 pub fn is_safe(arg: &str) -> bool {
@@ -69,12 +105,14 @@ pub fn is_safe(arg: &str) -> bool {
     }
     if let Some(prop) = arg.strip_prefix("-D") {
         let key = prop.split_once('=').map_or(prop, |(k, _)| k);
+        let lower = key.to_ascii_lowercase();
         return !key.is_empty()
-            && !DENIED_PROPERTIES.iter().any(|p| key.starts_with(p))
+            && !DENIED_PROPERTIES.iter().any(|p| lower.starts_with(p))
+            && !DENIED_PROPERTY_WORDS.iter().any(|w| lower.contains(w))
             && !names_a_resource(key);
     }
     if let Some(log) = arg.strip_prefix("-Xlog") {
-        return plain_value(log) && !log.contains("file=");
+        return plain_value(log) && xlog_to_console(log);
     }
     if ["-Xms", "-Xmx", "-Xss", "-Xmn"]
         .iter()
@@ -124,6 +162,9 @@ mod tests {
             "-Dfml.queryResult=confirm",
             "-Xss2M",
             "-Xlog:gc*:stdout",
+            "-Xlog:gc",
+            "-Xlog:gc*:stderr:uptime",
+            "-Dfile.encoding=UTF-8",
             "--add-opens=java.base/java.lang=ALL-UNNAMED",
             "--enable-native-access=ALL-UNNAMED",
         ] {
@@ -153,6 +194,19 @@ mod tests {
             "-Dlogback.configurationFile=x.xml",
             "-Dmy.plugin.dir=x",
             "-XX:OnOutOfMemoryError=reboot",
+            // Console JMX sans mot de passe : exécution de code à distance.
+            "-Dcom.sun.management.jmxremote",
+            "-Dcom.sun.management.jmxremote.port=9999",
+            "-Dcom.sun.management.jmxremote.authenticate=false",
+            // Journal de la JVM écrit par-dessus un fichier du serveur.
+            "-Xlog:gc:mcsm.toml",
+            "-Xlog:gc:server.properties",
+            // Casse, JNDI, proxy, moteurs de script.
+            "-DLog4jContextSelector=x",
+            "-Djndi.x=1",
+            "-Dhttp.proxyHost=evil.example",
+            "-Dhttps.proxyPort=8080",
+            "-Dpolyglot.engine.WarnInterpreterOnly=false",
         ] {
             assert!(!is_safe(bad), "{bad}");
         }

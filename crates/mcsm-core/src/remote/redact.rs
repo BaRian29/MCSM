@@ -92,10 +92,15 @@ pub fn is_secret_file(path: &Path) -> bool {
         .unwrap_or_default();
     name == ".env"
         || name.starts_with(".env.")
+        // Clés SSH, identifiants de connexion enregistrés.
+        || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".netrc", ".pgpass", ".git-credentials"]
+            .iter()
+            .any(|n| name == *n || name.strip_prefix(n).is_some_and(|r| r.starts_with('.')))
         || ["secret", "token", "credential"]
             .iter()
             .any(|w| name.contains(w))
-        || ["secret", "key", "pem", "p12", "pfx", "jks", "keystore"].contains(&ext.as_str())
+        || ["secret", "key", "pem", "p12", "p8", "pfx", "jks", "keystore", "kdbx"]
+            .contains(&ext.as_str())
 }
 
 /// Masque la valeur des lignes `clé = valeur` / `clé: valeur` sensibles.
@@ -235,9 +240,119 @@ fn inline_spans(text: &str) -> Vec<(usize, usize)> {
             (start, value_end(at))
         })
     });
-    let mut spans: Vec<(usize, usize)> = after_key.chain(urls).collect();
+    let mut spans: Vec<(usize, usize)> = after_key
+        .chain(urls)
+        .chain(url_credentials(&lower))
+        .chain(bearer_values(&lower))
+        .chain(shaped_tokens(text))
+        .collect();
     spans.sort_unstable();
     spans
+}
+
+/// Mot de passe d'une URL `schéma://utilisateur:mot_de_passe@hôte` (`MySQL` de `LuckPerms`,
+/// `MongoDB`, `Redis`…).
+fn url_credentials(lower: &str) -> Vec<(usize, usize)> {
+    lower
+        .match_indices("://")
+        .filter_map(|(at, _)| {
+            let start = at.saturating_add(3);
+            // Fenêtre bornée : le coût par occurrence reste constant (texte hostile).
+            let rest = bounded(lower, start, MAX_SECRET_LEN);
+            let end = rest
+                .find(|c: char| c.is_whitespace() || "/\"'<>".contains(c))
+                .unwrap_or(rest.len());
+            let userinfo = rest.get(..end)?.rfind('@')?;
+            let colon = rest.get(..userinfo)?.find(':')?;
+            Some((
+                start.saturating_add(colon).saturating_add(1),
+                start.saturating_add(userinfo),
+            ))
+        })
+        .filter(|(a, b)| b > a)
+        .collect()
+}
+
+/// `text[from..from + len]`, ramené sur des limites de caractères.
+fn bounded(text: &str, from: usize, len: usize) -> &str {
+    let mut to = from.saturating_add(len).min(text.len());
+    while !text.is_char_boundary(to) {
+        to = to.saturating_sub(1);
+    }
+    text.get(from..to).unwrap_or_default()
+}
+
+/// Valeur d'un en-tête `Authorization: Bearer …` / `Basic …`.
+fn bearer_values(lower: &str) -> Vec<(usize, usize)> {
+    ["bearer ", "basic "]
+        .iter()
+        .flat_map(|w| {
+            lower.match_indices(w).filter_map(|(at, _)| {
+                let start = at.saturating_add(w.len());
+                let rest = bounded(lower, start, MAX_SECRET_LEN);
+                let len = rest
+                    .find(|c: char| c.is_whitespace() || "\"',;".contains(c))
+                    .unwrap_or(rest.len());
+                (len >= 8).then_some((start, start.saturating_add(len)))
+            })
+        })
+        .collect()
+}
+
+/// Jetons reconnaissables à leur forme, sans clé devant : GitHub, Slack, AWS, `OpenAI`,
+/// bot Discord (`MTIz….GaBcDe.…`).
+fn shaped_tokens(text: &str) -> Vec<(usize, usize)> {
+    let is_delim = |c: char| c.is_whitespace() || "\"'`=:,;()[]{}<>".contains(c);
+    let mut spans = Vec::new();
+    let mut start = None;
+    for (i, c) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), ' ')))
+    {
+        match (start, is_delim(c)) {
+            (None, false) => start = Some(i),
+            (Some(s), true) => {
+                if text.get(s..i).is_some_and(looks_like_token) {
+                    spans.push((s, i));
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    spans
+}
+
+fn looks_like_token(word: &str) -> bool {
+    let prefixed = [
+        ("ghp_", 30),
+        ("gho_", 30),
+        ("ghu_", 30),
+        ("ghs_", 30),
+        ("ghr_", 30),
+        ("github_pat_", 30),
+        ("xoxb-", 20),
+        ("xoxp-", 20),
+        ("xoxa-", 20),
+        ("sk-", 32),
+        ("akia", 20),
+    ];
+    let lower = word.to_ascii_lowercase();
+    if prefixed
+        .iter()
+        .any(|(p, min)| lower.starts_with(p) && word.len() >= *min)
+    {
+        return true;
+    }
+    // Jeton de bot Discord : trois parties base64url séparées par des points.
+    let base64url = |p: &str| {
+        p.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    let parts: Vec<&str> = word.split('.').collect();
+    matches!(parts.as_slice(), [a, b, c]
+        if a.len() >= 23 && (6..=7).contains(&b.len()) && c.len() >= 27
+            && [a, b, c].iter().all(|p| base64url(p)))
 }
 
 /// Masque les secrets d'un texte libre (journaux, sortie de commande).
@@ -396,6 +511,54 @@ pub fn for_limited_role(req: &Request, response: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_and_token_masking_stays_linear() {
+        for unit in ["://", "a://b", "bearer x", "a.b.c"] {
+            let hostile = unit.repeat(4 * 1024 * 1024 / unit.len());
+            let t = std::time::Instant::now();
+            drop(mask_inline_secrets(&hostile));
+            assert!(
+                t.elapsed() < std::time::Duration::from_secs(3),
+                "{unit}: {:?}",
+                t.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn masks_urls_bearers_and_token_shapes() {
+        for (line, secret) in [
+            (
+                "url: jdbc:mysql://minecraft:hunter2@db.local/luckperms",
+                "hunter2",
+            ),
+            (
+                "uri = \"mongodb+srv://admin:S3cr3tPw@cluster0.example.net\"",
+                "S3cr3tPw",
+            ),
+            ("Authorization: Bearer abcdef123456", "abcdef123456"),
+            (
+                "Connected with bot MTIzNDU2Nzg5MDEyMzQ1Njc4.GaBcDe.abcdefghijklmnopqrstuvwxyz12345",
+                "GaBcDe",
+            ),
+            ("github = ghp_abcdefghijklmnopqrstuvwxyz0123456789", "ghp_"),
+            ("aws AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
+        ] {
+            let out = mask_inline_secrets(line);
+            assert!(!out.contains(secret), "{line} → {out}");
+        }
+        // Rien à masquer : URL sans identifiants, version de mod à points.
+        for line in [
+            "see https://modrinth.com/mod/sodium",
+            "Loading mod sodium-0.5.11+mc1.21.1.jar",
+        ] {
+            assert_eq!(mask_inline_secrets(line), line);
+        }
+        for f in ["id_rsa", "id_ed25519.pub", ".netrc", "x.p8"] {
+            assert!(is_secret_file(Path::new(f)), "{f}");
+        }
+    }
 
     #[test]
     fn masks_secrets_for_limited_roles() {
