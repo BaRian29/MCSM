@@ -70,7 +70,7 @@ const fn severity_style(s: Severity) -> (&'static str, Color32) {
 }
 
 fn gib(mb: u64) -> String {
-    format!("{:.1} Go", to_f64(mb) / 1024.0)
+    trf!("{:.1} Go", "{:.1} GB", to_f64(mb) / 1024.0)
 }
 
 /// Barre `frac` ∈ [0, 1] sur toute la largeur restante moins `reserve`.
@@ -258,8 +258,8 @@ fn stats(live: &Live, m: &ServerMetrics, game: Game) -> [Stat; 4] {
             curve_color: theme::ACCENT_2,
         },
         Stat {
-            title: "DISQUE".to_owned(),
-            big: format!("{:.1} Mo/s", cur.disk_write_kbps / 1024.0),
+            title: tr!("DISQUE", "DISK").to_owned(),
+            big: trf!("{:.1} Mo/s", "{:.1} MB/s", cur.disk_write_kbps / 1024.0),
             color: theme::TEXT,
             sub: trf!(
                 "écriture · lecture {:.1} Mo/s",

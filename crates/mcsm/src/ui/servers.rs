@@ -149,7 +149,7 @@ fn sidebar(app: &mut App, ui: &mut egui::Ui) {
     });
     ui.add_space(8.0);
     ui.label(
-        RichText::new("SERVEURS")
+        RichText::new(tr!("SERVEURS", "SERVERS"))
             .small()
             .strong()
             .color(theme::MUTED),

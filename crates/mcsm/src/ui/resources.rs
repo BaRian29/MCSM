@@ -106,7 +106,7 @@ fn series(history: &[Sample], f: impl Fn(&Sample) -> f64) -> Vec<f64> {
 }
 
 fn gib(mb: u64) -> String {
-    format!("{:.1} Go", to_f64(mb) / 1024.0)
+    trf!("{:.1} Go", "{:.1} GB", to_f64(mb) / 1024.0)
 }
 
 fn stat_card(
@@ -295,7 +295,7 @@ fn headline(ui: &mut egui::Ui, live: &Live, m: &ServerMetrics, game: Game) {
         stat_card(
             c4,
             tr!("DISQUE (E/S)", "DISK (I/O)"),
-            &format!("{:.1} Mo/s", cur.disk_write_kbps / 1024.0),
+            &trf!("{:.1} Mo/s", "{:.1} MB/s", cur.disk_write_kbps / 1024.0),
             theme::TEXT,
             &trf!(
                 "écriture · lecture {:.1} Mo/s · {} threads",

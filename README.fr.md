@@ -19,6 +19,20 @@ Application Rust (egui) pour gérer les serveurs Minecraft et Hytale installés 
 - **Accès à distance** : depuis un autre PC équipé de MCSM, on gère les serveurs de l'hôte (console, configuration, mods, sauvegardes, création). La connexion est chiffrée en TLS et protégée par un code de connexion qui n'est jamais stocké en clair.
 - **Application Android** : le même accès distant depuis un smartphone (console, démarrer/arrêter, ressources et diagnostic du lag, configuration, mods, sauvegardes, authentification et mise à jour Hytale). Voir [Application Android](#application-android).
 
+## Captures d'écran
+
+| Console en direct | Ressources et diagnostic du lag |
+|---|---|
+| [![Console en direct](docs/screenshots/fr/console.png)](docs/screenshots/fr/console.png) | [![Ressources et diagnostic du lag](docs/screenshots/fr/resources.png)](docs/screenshots/fr/resources.png) |
+| **Mods et recherche Modrinth** | **Configuration d'un serveur** |
+| [![Mods et recherche Modrinth](docs/screenshots/fr/mods.png)](docs/screenshots/fr/mods.png) | [![Configuration d'un serveur](docs/screenshots/fr/config.png)](docs/screenshots/fr/config.png) |
+
+**Application Android : serveurs, console, ressources**
+
+[![Application Android : serveurs, console, ressources](docs/screenshots/fr/android.png)](docs/screenshots/fr/android.png)
+
+<sub>Serveurs et joueurs de démonstration. Clique sur une image pour l'agrandir.</sub>
+
 ## Installation
 
 Des paquets prêts à installer sont joints à chaque [release GitHub](https://github.com/BaRian29/MCSM/releases/latest) (à partir de la version 1.0) : prends celui de ton système.

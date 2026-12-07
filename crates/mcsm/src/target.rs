@@ -40,7 +40,7 @@ impl Target {
     /// Nom affiché.
     pub fn label(&self) -> String {
         match self {
-            Self::Local(_) => "Ce PC".to_owned(),
+            Self::Local(_) => tr!("Ce PC", "This PC").to_owned(),
             Self::Remote(link) => link.profile.name.clone(),
         }
     }

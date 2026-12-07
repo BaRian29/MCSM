@@ -19,6 +19,20 @@ A Rust (egui) application to manage the Minecraft and Hytale servers installed o
 - **Remote access**: from another PC running MCSM, manage the host's servers (console, configuration, mods, backups, creation). The connection is TLS-encrypted and protected by an access code that is never stored in clear.
 - **Android app**: the same remote access from a smartphone (console, start/stop, resources and lag diagnosis, configuration, mods, backups, Hytale authentication and updates). See [Android app](#android-app).
 
+## Screenshots
+
+| Live console | Resources and lag diagnosis |
+|---|---|
+| [![Live console](docs/screenshots/en/console.png)](docs/screenshots/en/console.png) | [![Resources and lag diagnosis](docs/screenshots/en/resources.png)](docs/screenshots/en/resources.png) |
+| **Mods and Modrinth search** | **Server configuration** |
+| [![Mods and Modrinth search](docs/screenshots/en/mods.png)](docs/screenshots/en/mods.png) | [![Server configuration](docs/screenshots/en/config.png)](docs/screenshots/en/config.png) |
+
+**Android app: servers, console, resources**
+
+[![Android app: servers, console, resources](docs/screenshots/en/android.png)](docs/screenshots/en/android.png)
+
+<sub>Demo servers and players. Click an image to enlarge it.</sub>
+
 ## Installation
 
 Ready-made packages are attached to each [GitHub release](https://github.com/BaRian29/MCSM/releases/latest) (from version 1.0): pick the one for your system.
