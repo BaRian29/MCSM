@@ -24,7 +24,7 @@ rfd.workspace = true
 dirs.workspace = true
 base64.workspace = true
 # Arrêt propre des serveurs quand MCSM reçoit SIGTERM / SIGINT / SIGHUP.
-signal-hook = "0.3"
+signal-hook = "0.4"
 
 [lints]
 workspace = true
