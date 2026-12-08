@@ -29,7 +29,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 dirs = "7"
 clap = "4"
 eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "links", "wayland", "x11"] }
-egui = { version = "0.37", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
+egui = { version = "0.38", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
 rfd = "0.15"
 
 [workspace.lints.clippy]
