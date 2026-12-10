@@ -189,6 +189,27 @@ mcsm backup pin <server> <file.zip> [--off]
 mcsm backup policy <server> --keep 10 --on-stop true
 ```
 
+## Scheduled tasks
+
+A server's **Schedule** tab (PC and Android), or `mcsm schedule` on the command line. Times are the host PC's (DST included: a time skipped when clocks go forward is shifted, a time that happens twice in autumn runs once).
+
+- **When**: every day (or some days) at `HH:MM`, or every N hours from midnight (6: 0:00, 6:00, 12:00, 18:00).
+- **What**: restart, stop, start, back up (with rotation), or send a one-line console command (no `auth` command). A restart, stop or command does nothing if the server is stopped; a start does nothing if it already runs.
+- **Warnings**: before a scheduled restart or stop, players on a Minecraft server are warned 15, 5 and 1 minute ahead (`say`, in MCSM's language). The restart happens even if players remain. Removing or changing the task during the countdown cancels it.
+- **Missed tasks** (MCSM closed or the PC asleep at that time): a missed backup is made once when MCSM is back; other missed tasks are only logged.
+- **Run now**: runs a task right away, without warning.
+- The schedule runs in the open app or in `mcsm headless`. The last 50 runs are kept per server.
+- **Remotely**: every code can see the schedule; an **Operator** code can run an existing task (a backup is still limited to one every 10 minutes); creating, changing or deleting a task needs an **Admin** code. Claude cannot change the schedule.
+
+```bash
+mcsm schedule list <server>
+mcsm schedule add <server> --at 04:00 --restart
+mcsm schedule add <server> --at 20:30 --days sat,sun --backup
+mcsm schedule add <server> --every 6 --command "say Remember to vote!"
+mcsm schedule run <server> t2
+mcsm schedule remove <server> t2
+```
+
 ## Claude integration
 
 ### 1. The “Claude” tab in the application
@@ -238,9 +259,9 @@ Each `XXXX-XXXX-XXXX-XXXX` code (80 bits) is **shown only once**. The screen als
 ### Roles
 | Role | Can do |
 |---|---|
-| **Viewer** | see servers, their state, the console, resources and lag diagnosis, `server.properties`, mods, backups, read files |
-| **Operator** | everything Viewer does, plus start, stop, restart and kill a server, send console commands, make backups |
-| **Admin** | everything: create servers, configure (properties, memory, Java, JVM arguments), mods, files, EULA, restore, delete and pin backups, rotation, deletion |
+| **Viewer** | see servers, their state, the console, resources and lag diagnosis, `server.properties`, mods, backups, the schedule, read files |
+| **Operator** | everything Viewer does, plus start, stop, restart and kill a server, send console commands, make backups, run a scheduled task |
+| **Admin** | everything: create servers, configure (properties, memory, Java, JVM arguments), mods, files, EULA, restore, delete and pin backups, rotation, schedule, deletion |
 
 - The role is checked **by the host on every request**. Changing it in the code list applies immediately, even to open sessions.
 - The client's Claude only sees the tools its role allows: 17 for Viewer, 23 for Operator, 40 for Admin (metrics are available from the Viewer role; choosing cores, adding mods, installing Java and the Hytale tools remain Admin-only).
@@ -346,6 +367,7 @@ mcsm start <server> | stop | restart
 mcsm cmd <server> say Hello
 mcsm logs <server> -f
 mcsm backup list <server>    # create | restore | delete | pin | policy (see Backups)
+mcsm schedule list <server>  # add | remove | run (see Scheduled tasks)
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless        # host without interface (see systemctl --user enable --now mcsm-headless)
 ```
@@ -401,7 +423,7 @@ crates/
     i18n.rs         interface language (French / English): tr!/trf! macros, every text written in both languages side by side
     metrics.rs      resources (metrics/): threads (roles, abbreviated names, Hytale worlds), procfs,
                     jvm (hsperfdata, jcmd), storage, diagnose
-    topology.rs, files.rs, backup.rs, archive.rs (safe extraction), fsutil.rs (atomic writes, confined paths), sync.rs,
+    topology.rs, files.rs, backup.rs, archive.rs (safe extraction), schedule.rs (scheduling), fsutil.rs (atomic writes, confined paths), sync.rs,
     ansi.rs, modrinth, mrpack…
   mcsm/             binary: egui GUI (slate and teal theme, server tabs in ui/servers/),
                     tray icon (ksni), stdio MCP server, CLI, `claude` driver

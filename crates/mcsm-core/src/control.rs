@@ -152,6 +152,20 @@ pub enum Request {
         file: String,
         pinned: bool,
     },
+    /// Tâches planifiées, prochaines exécutions et historique.
+    ListSchedule {
+        server: String,
+    },
+    /// Remplace les tâches planifiées (identifiants attribués si vides).
+    SetSchedule {
+        server: String,
+        tasks: Vec<crate::schedule::Task>,
+    },
+    /// Lance une tâche planifiée tout de suite, sans avertissement.
+    RunTask {
+        server: String,
+        task: String,
+    },
     /// Rotation (sauvegardes gardées, 0 = toutes) et sauvegarde à l'arrêt.
     SetBackupPolicy {
         server: String,
@@ -308,6 +322,9 @@ impl Request {
             | Self::ListBackups { .. }
             | Self::RestoreBackup { .. }
             | Self::DeleteBackup { .. }
+            | Self::ListSchedule { .. }
+            | Self::SetSchedule { .. }
+            | Self::RunTask { .. }
             | Self::PinBackup { .. }
             | Self::SetBackupPolicy { .. }
             | Self::ListVersions { .. }
@@ -340,7 +357,9 @@ impl Request {
             | Self::WaitUntilReady { .. }
             | Self::SendCommand { .. }
             | Self::GetLogs { .. }
-            | Self::HytaleLogin { .. } => true,
+            | Self::HytaleLogin { .. }
+            // Exécutée par le processus qui fait tourner les serveurs.
+            | Self::RunTask { .. } => true,
             Self::ListServers
             | Self::ServerInfo { .. }
             | Self::ReadLogFile { .. }
@@ -361,6 +380,8 @@ impl Request {
             // Sûr sans l'hôte : `restore_backup` refuse si un processus tourne dans le dossier.
             | Self::RestoreBackup { .. }
             | Self::DeleteBackup { .. }
+            | Self::ListSchedule { .. }
+            | Self::SetSchedule { .. }
             | Self::PinBackup { .. }
             | Self::SetBackupPolicy { .. }
             | Self::ListVersions { .. }
@@ -421,6 +442,9 @@ impl Request {
             | Self::ListBackups { .. }
             | Self::RestoreBackup { .. }
             | Self::DeleteBackup { .. }
+            | Self::ListSchedule { .. }
+            | Self::SetSchedule { .. }
+            | Self::RunTask { .. }
             | Self::PinBackup { .. }
             | Self::SetBackupPolicy { .. }
             | Self::ListVersions { .. }
@@ -479,6 +503,9 @@ impl Request {
             | Self::ListBackups { .. }
             | Self::RestoreBackup { .. }
             | Self::DeleteBackup { .. }
+            | Self::ListSchedule { .. }
+            | Self::SetSchedule { .. }
+            | Self::RunTask { .. }
             | Self::PinBackup { .. }
             | Self::SetBackupPolicy { .. }
             | Self::ListVersions { .. }
@@ -751,6 +778,11 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             keep,
             on_stop,
         } => to_value(&m.set_backup_policy(&server, keep, on_stop)?),
+        Request::ListSchedule { server } => to_value(&m.schedule(&server)?),
+        Request::SetSchedule { server, tasks } => to_value(&m.set_schedule(&server, tasks)?),
+        Request::RunTask { server, task } => m
+            .run_task_now(&server, &task)
+            .map(|()| json!({"started": task})),
         Request::InstallJava { major } => {
             crate::adoptium::check_major(major)?;
             let installed = m.tracked(

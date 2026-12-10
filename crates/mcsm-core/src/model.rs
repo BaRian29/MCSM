@@ -436,6 +436,9 @@ pub struct ServerConfig {
     /// Rotation et sauvegarde à l'arrêt.
     #[serde(default)]
     pub backup: BackupPolicy,
+    /// Tâches planifiées (redémarrages, sauvegardes, commandes).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedule: Vec<crate::schedule::Task>,
 }
 
 /// Politique de sauvegarde d'un serveur (`[backup]` dans `mcsm.toml`).

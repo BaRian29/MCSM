@@ -152,7 +152,12 @@ impl App {
         shell: Option<Arc<tray::Shell>>,
     ) -> Self {
         let host = match control::serve(&manager) {
-            Ok(()) => Host::Serving,
+            Ok(()) => {
+                // Ce PC fait tourner les serveurs : le planning s'exécute ici (une seule fois,
+                // même si la fenêtre est recréée).
+                manager.start_scheduler();
+                Host::Serving
+            }
             Err(e) => Host::Unavailable(e.to_string()),
         };
         let profiles = Profiles::load(manager.paths()).unwrap_or_default();

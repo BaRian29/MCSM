@@ -144,7 +144,7 @@ pub enum Role {
 }
 
 /// Opérations de consultation.
-const VIEW_OPS: [&str; 18] = [
+const VIEW_OPS: [&str; 19] = [
     "list_servers",
     "server_info",
     "get_logs",
@@ -161,13 +161,14 @@ const VIEW_OPS: [&str; 18] = [
     "read_file",
     "wait_until_ready",
     "who_am_i",
+    "list_schedule",
     // Mesures et diagnostic du lag (lecture seule) ; choisir les cœurs reste Admin.
     "get_metrics",
     "cpu_topology",
 ];
 
 /// Opérations d'exploitation (en plus de la consultation).
-const OPERATE_OPS: [&str; 8] = [
+const OPERATE_OPS: [&str; 9] = [
     "start_server",
     "stop_server",
     "restart_server",
@@ -176,6 +177,8 @@ const OPERATE_OPS: [&str; 8] = [
     "backup",
     "clear_jobs",
     "rescan",
+    // Lancer une tâche planifiée existante (créer ou modifier une tâche : Admin).
+    "run_task",
 ];
 
 impl Role {
@@ -242,9 +245,11 @@ pub fn op_name(req: &Request) -> Option<String> {
 
 /// Fonctions annoncées par l'hôte dans la réponse à `who_am_i` : un client récent masque
 /// celles qu'un hôte plus ancien ne connaît pas, au lieu d'échouer sans explication.
-pub const FEATURES: [&str; 1] = [
+pub const FEATURES: [&str; 2] = [
     // Restaurer et supprimer une sauvegarde, rotation et sauvegarde à l'arrêt (1.1).
     "backup_restore",
+    // Tâches planifiées (1.1).
+    "schedule",
 ];
 
 /// Réponse de `who_am_i` : droits accordés et fonctions de l'hôte.
@@ -695,6 +700,10 @@ mod tests {
             scope: crate::model::RestoreScope::World,
         };
         assert!(!Role::Operator.allows(&restore) && Role::Admin.allows(&restore));
+        // Planning : lecture pour tous, lancer une tâche pour l'Opérateur, la modifier : Admin.
+        assert!(Role::Viewer.allows_op("list_schedule") && !Role::Viewer.allows_op("run_task"));
+        assert!(Role::Operator.allows_op("run_task") && !Role::Operator.allows_op("set_schedule"));
+        assert!(Role::Admin.allows_op("set_schedule"));
     }
 
     #[test]

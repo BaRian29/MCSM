@@ -276,7 +276,7 @@ impl Manager {
 
     /// Arrêt propre ; `by_user` autorise la sauvegarde à l'arrêt (faux pour un redémarrage ou
     /// la fermeture de MCSM, qui ne doivent pas attendre une sauvegarde).
-    fn request_stop(&self, key: &str, by_user: bool) -> Result<()> {
+    pub(super) fn request_stop(&self, key: &str, by_user: bool) -> Result<()> {
         let (id, entry) = self.entry(key)?;
         let rt = self.runtime(&id);
         let mut guard = lock(&rt);

@@ -163,6 +163,7 @@ mod tests {
                 auto_restart: false,
                 cpu: crate::model::CpuAllocation::All,
                 backup: crate::model::BackupPolicy::default(),
+                schedule: Vec::new(),
             };
             crate::registry::save_config(&dir, &config).unwrap();
             std::fs::write(

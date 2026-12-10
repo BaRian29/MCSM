@@ -76,6 +76,8 @@ pub enum Refresh {
     Content,
     /// Liste des sauvegardes.
     Backups,
+    /// Planning.
+    Schedule,
     /// `server.properties` et réglages de lancement.
     Config,
     /// Mesures et cœurs alloués.

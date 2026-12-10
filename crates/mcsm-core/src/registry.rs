@@ -275,6 +275,7 @@ pub fn guess_existing(dir: &Path, name: &str) -> Result<ServerConfig> {
         auto_restart: false,
         cpu: crate::model::CpuAllocation::All,
         backup: crate::model::BackupPolicy::default(),
+        schedule: Vec::new(),
     };
     save_config(dir, &config)?;
     Ok(config)

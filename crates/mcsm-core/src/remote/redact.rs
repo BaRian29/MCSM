@@ -469,6 +469,9 @@ impl Redaction {
             | Request::ListBackups { .. }
             | Request::RestoreBackup { .. }
             | Request::DeleteBackup { .. }
+            | Request::ListSchedule { .. }
+            | Request::SetSchedule { .. }
+            | Request::RunTask { .. }
             | Request::PinBackup { .. }
             | Request::SetBackupPolicy { .. }
             | Request::ListVersions { .. }

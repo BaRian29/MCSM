@@ -29,6 +29,7 @@ pub mod paths;
 pub mod properties;
 pub mod registry;
 pub mod remote;
+pub mod schedule;
 pub mod sync;
 mod timestamp;
 pub mod topology;

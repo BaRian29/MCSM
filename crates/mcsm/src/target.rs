@@ -7,11 +7,13 @@ use std::sync::Arc;
 use mcsm_core::backup::BackupInfo;
 use mcsm_core::control::{self, Request};
 use mcsm_core::java::JavaInstall;
+use mcsm_core::manager::ScheduleView;
 use mcsm_core::manager::{JobInfo, ServerDetail, ServerMetrics, Settings};
 use mcsm_core::model::CpuAllocation;
 use mcsm_core::model::{BackupPolicy, ContentItem, LogLine, ServerSummary};
 use mcsm_core::modrinth::Hit;
 use mcsm_core::remote::Link;
+use mcsm_core::schedule::Task;
 use mcsm_core::topology::{self, CpuInfo};
 use mcsm_core::{Error, Manager, Result};
 use serde_json::Value;
@@ -216,6 +218,39 @@ impl Target {
                     server: server.to_owned(),
                     file: file.to_owned(),
                     pinned,
+                })
+                .map(drop),
+        }
+    }
+
+    pub fn schedule(&self, server: &str) -> Result<ScheduleView> {
+        match self {
+            Self::Local(m) => m.schedule(server),
+            Self::Remote(l) => l.call_typed(&Request::ListSchedule {
+                server: server.to_owned(),
+            }),
+        }
+    }
+
+    pub fn set_schedule(&self, server: &str, tasks: Vec<Task>) -> Result<()> {
+        match self {
+            Self::Local(m) => m.set_schedule(server, tasks).map(drop),
+            Self::Remote(l) => l
+                .call(&Request::SetSchedule {
+                    server: server.to_owned(),
+                    tasks,
+                })
+                .map(drop),
+        }
+    }
+
+    pub fn run_task(&self, server: &str, task: &str) -> Result<()> {
+        match self {
+            Self::Local(m) => m.run_task_now(server, task),
+            Self::Remote(l) => l
+                .call(&Request::RunTask {
+                    server: server.to_owned(),
+                    task: task.to_owned(),
                 })
                 .map(drop),
         }

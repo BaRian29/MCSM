@@ -341,10 +341,15 @@ fn refused_remotely(
         }
         // Un code Opérateur divulgué pourrait sinon enchaîner les sauvegardes jusqu'à remplir
         // le disque (la limite des 2 Gio libres protège le système, pas le reste du disque).
-        Request::Backup { server } if role != Role::Admin && recent_backup(m, server) => Some(tr!(
-            "une sauvegarde de ce serveur date de moins de 10 minutes : réessaie plus tard (sans limite pour les codes Admin)",
-            "this server was backed up less than 10 minutes ago: try again later (no limit for Admin codes)"
-        )),
+        // Même limite pour une sauvegarde planifiée lancée à la main.
+        Request::Backup { server } | Request::RunTask { server, .. }
+            if role != Role::Admin && makes_backup(m, req) && recent_backup(m, server) =>
+        {
+            Some(tr!(
+                "une sauvegarde de ce serveur date de moins de 10 minutes : réessaie plus tard (sans limite pour les codes Admin)",
+                "this server was backed up less than 10 minutes ago: try again later (no limit for Admin codes)"
+            ))
+        }
         r if r.is_file_op() && !settings.allow_files => Some(tr!(
             "l'hôte n'autorise pas l'accès aux fichiers à distance (Paramètres → Ce PC comme hôte)",
             "the host does not allow remote file access (Settings → This PC as host)"
@@ -382,6 +387,9 @@ fn refused_remotely(
         | Request::ListBackups { .. }
         | Request::RestoreBackup { .. }
         | Request::DeleteBackup { .. }
+        | Request::ListSchedule { .. }
+        | Request::SetSchedule { .. }
+        | Request::RunTask { .. }
         | Request::PinBackup { .. }
         | Request::SetBackupPolicy { .. }
         | Request::ListVersions { .. }
@@ -406,6 +414,20 @@ fn refused_remotely(
         | Request::Rescan
         | Request::InstallJava { .. }
         | Request::WhoAmI => None,
+    }
+}
+
+/// La requête crée-t-elle une sauvegarde ? (`backup`, ou une tâche planifiée de sauvegarde)
+fn makes_backup(m: &Manager, req: &Request) -> bool {
+    match req {
+        Request::Backup { .. } => true,
+        Request::RunTask { server, task } => m.detail(server).is_ok_and(|d| {
+            d.config
+                .schedule
+                .iter()
+                .any(|t| &t.id == task && t.action == crate::schedule::Action::Backup)
+        }),
+        _ => false,
     }
 }
 
@@ -945,6 +967,74 @@ pub fn serve(manager: &Arc<Manager>) -> Result<Listener> {
 mod tests {
     use super::*;
     use std::io::Write as _;
+
+    #[test]
+    fn operators_cannot_chain_backups_through_scheduled_tasks() {
+        use crate::schedule::{Action, Task, When};
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::Paths::rooted(root.path());
+        let dir = paths.servers_dir.join("srv");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("server.jar"), []).unwrap();
+        let m = Manager::open(paths).unwrap();
+        m.import_existing(&dir, None).unwrap();
+        let every = When::Every { hours: 6 };
+        let task = |action| Task {
+            id: String::new(),
+            when: every.clone(),
+            action,
+            enabled: true,
+        };
+        m.set_schedule(
+            "srv",
+            vec![
+                task(Action::Backup),
+                task(Action::Command {
+                    command: "say hop".into(),
+                }),
+            ],
+        )
+        .unwrap();
+        let settings = HostSettings::default();
+        let run = |id: &str| Request::RunTask {
+            server: "srv".into(),
+            task: id.into(),
+        };
+        // Pas de sauvegarde récente : permis.
+        assert_eq!(
+            refused_remotely(&m, &settings, &run("t1"), Role::Operator),
+            None
+        );
+        m.backup("srv", &|_| {}).unwrap();
+        // Sauvegarde de moins de 10 minutes : refusé à l'Opérateur, pas à l'Admin ni pour une
+        // tâche qui n'est pas une sauvegarde.
+        assert!(refused_remotely(&m, &settings, &run("t1"), Role::Operator).is_some());
+        assert!(
+            refused_remotely(
+                &m,
+                &settings,
+                &Request::Backup {
+                    server: "srv".into()
+                },
+                Role::Operator
+            )
+            .is_some()
+        );
+        assert_eq!(
+            refused_remotely(&m, &settings, &run("t1"), Role::Admin),
+            None
+        );
+        assert_eq!(
+            refused_remotely(&m, &settings, &run("t2"), Role::Operator),
+            None
+        );
+        // Modifier le planning reste réservé à l'Admin (rôle vérifié avant ce filtre).
+        let set = Request::SetSchedule {
+            server: "srv".into(),
+            tasks: Vec::new(),
+        };
+        assert!(!Role::Operator.allows(&set) && Role::Admin.allows(&set));
+    }
 
     #[test]
     fn open_session_checks_permissions_on_disk_and_fails_closed() {

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use mcsm_core::backup::BackupInfo;
 use mcsm_core::control::{Client, Request};
+use mcsm_core::manager::ScheduleView;
 use mcsm_core::model::{LogLine, ServerSummary};
 use mcsm_core::remote::{self, Identity, Link, Profiles, Role};
 use mcsm_core::{Manager, Paths, control};
@@ -113,6 +114,67 @@ pub fn backups(target: &Target, server: &str) -> anyhow::Result<()> {
             "{:<48} {:>10}{tag}",
             terminal_safe(&name),
             mcsm_core::http::human_bytes(b.size_bytes)
+        );
+    }
+    Ok(())
+}
+
+/// Tâches planifiées actuelles d'un serveur.
+///
+/// # Errors
+/// Erreur de connexion ou serveur inconnu.
+pub fn current_tasks(
+    target: &Target,
+    server: &str,
+) -> anyhow::Result<Vec<mcsm_core::schedule::Task>> {
+    let view: ScheduleView = serde_json::from_value(target.call(&Request::ListSchedule {
+        server: server.to_owned(),
+    })?)?;
+    Ok(view.tasks.into_iter().map(|t| t.task).collect())
+}
+
+/// `mcsm schedule list <serveur>`
+///
+/// # Errors
+/// Erreur de connexion ou serveur inconnu.
+pub fn schedule(target: &Target, server: &str) -> anyhow::Result<()> {
+    let view: ScheduleView = serde_json::from_value(target.call(&Request::ListSchedule {
+        server: server.to_owned(),
+    })?)?;
+    println!(
+        "{}",
+        trf!(
+            "Heures de l'hôte : {}",
+            "Host time: {}",
+            terminal_safe(&view.timezone)
+        )
+    );
+    if view.tasks.is_empty() {
+        println!("{}", tr!("Aucune tâche planifiée.", "No scheduled task."));
+    }
+    for t in &view.tasks {
+        let next = t
+            .next
+            .clone()
+            .unwrap_or_else(|| tr!("désactivée", "disabled").into());
+        println!(
+            "{:<4} {:<28} {:<36} {}",
+            terminal_safe(&t.task.id),
+            terminal_safe(&t.when_label),
+            terminal_safe(&t.action_label),
+            terminal_safe(&next)
+        );
+    }
+    if !view.history.is_empty() {
+        println!("\n{}", tr!("Historique :", "History:"));
+    }
+    for e in view.history.iter().take(10) {
+        println!(
+            "  {} {:<8} {:?} {}",
+            terminal_safe(&e.local),
+            terminal_safe(&e.task),
+            e.outcome,
+            terminal_safe(&format!("{} {}", e.label, e.detail))
         );
     }
     Ok(())
