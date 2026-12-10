@@ -245,6 +245,22 @@ pub fn validate(tasks: &mut [Task]) -> Result<()> {
     Ok(())
 }
 
+/// Tâches exécutables telles qu'enregistrées.
+///
+/// Toutes les règles de [`validate`] sont respectées et l'identifiant est unique. Un
+/// `mcsm.toml` modifié à la main n'est pas validé au chargement : une tâche invalide n'est
+/// alors jamais planifiée ni lancée.
+#[must_use]
+pub fn runnable(tasks: &[Task]) -> Vec<&Task> {
+    let ok = |t: &&Task| {
+        let mut copy = vec![(*t).clone()];
+        validate(&mut copy).is_ok()
+            && copy.first() == Some(*t)
+            && tasks.iter().filter(|o| o.id == t.id).count() == 1
+    };
+    tasks.iter().filter(ok).collect()
+}
+
 /// Une commande planifiée : une ligne, sans caractère de contrôle, ni `auth` (compte Hytale du
 /// serveur, qui demande une validation à la main).
 fn check_command(command: &str) -> Result<()> {

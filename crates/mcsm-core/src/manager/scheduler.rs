@@ -209,7 +209,13 @@ impl Manager {
     fn plan(&self, now: Timestamp, tz: &TimeZone) -> Vec<Run> {
         let servers: Vec<(ServerId, Vec<Task>, bool)> = lock(&self.registry)
             .iter()
-            .map(|(id, e)| (id.clone(), e.config.schedule.clone(), is_hytale(e)))
+            .map(|(id, e)| {
+                let tasks = schedule::runnable(&e.config.schedule)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                (id.clone(), tasks, is_hytale(e))
+            })
             .collect();
         let mut runs = Vec::new();
         let mut s = lock(&self.scheduler);
@@ -257,7 +263,12 @@ impl Manager {
                 s.slots.insert(key.clone(), Slot::new(task, next));
             }
         }
+        // Déjà lancée à la main : pas d'exécution planifiée en même temps.
+        let manual = s.manual.contains(&key);
         let slot = s.slots.get_mut(&key)?;
+        if manual {
+            return None;
+        }
         let next = slot.next?;
         if now.as_second() > next.as_second().saturating_add(GRACE_SECS) {
             slot.next = task.when.next_after(now, tz);
@@ -504,13 +515,18 @@ impl Manager {
             })
             .collect();
         drop(s);
+        let runnable: HashSet<&str> = schedule::runnable(&entry.config.schedule)
+            .into_iter()
+            .map(|t| t.id.as_str())
+            .collect();
         let tasks = entry
             .config
             .schedule
             .iter()
             .zip(planned)
             .map(|(task, planned)| {
-                let next = if task.enabled {
+                // Tâche invalide (mcsm.toml modifié à la main) : jamais exécutée, pas d'échéance.
+                let next = if task.enabled && runnable.contains(task.id.as_str()) {
                     planned
                         .or_else(|| task.when.next_after(now, &tz))
                         .map(|t| local(t, &tz))
@@ -581,10 +597,8 @@ impl Manager {
     /// Tâche inconnue ou déjà en cours.
     pub fn run_task_now(&self, key: &str, task_id: &str) -> Result<()> {
         let (id, entry) = self.entry(key)?;
-        let task = entry
-            .config
-            .schedule
-            .iter()
+        let task = schedule::runnable(&entry.config.schedule)
+            .into_iter()
             .find(|t| t.id == task_id)
             .cloned()
             .ok_or_else(|| {
@@ -768,6 +782,56 @@ mod tests {
         let reopened = Manager::load(crate::paths::Paths::rooted(root.path())).unwrap();
         assert_eq!(reopened.plan(at("2026-12-12T12:00"), &tz()), []);
         assert_eq!(reopened.schedule("test").unwrap().history, []);
+    }
+
+    #[test]
+    fn hand_edited_invalid_tasks_never_run() {
+        let (root, m, dir) = test_server();
+        drop(m);
+        // mcsm.toml modifié à la main : identifiant en double, commande `auth`, intervalle nul.
+        let toml = std::fs::read_to_string(dir.join("mcsm.toml")).unwrap();
+        let extra = r#"
+[[schedule]]
+id = "t1"
+when = { kind = "daily", time = "04:00" }
+action = { kind = "command", command = "auth login device" }
+
+[[schedule]]
+id = "t1"
+when = { kind = "daily", time = "04:00" }
+action = { kind = "backup" }
+
+[[schedule]]
+id = "t2"
+when = { kind = "every", hours = 0 }
+action = { kind = "command", command = "say a\nop Griefer" }
+"#;
+        std::fs::write(dir.join("mcsm.toml"), format!("{toml}{extra}")).unwrap();
+        let m = Manager::load(crate::paths::Paths::rooted(root.path())).unwrap();
+        assert_eq!(m.detail("test").unwrap().config.schedule.len(), 3);
+        assert_eq!(m.plan(at("2026-12-10T03:00"), &tz()), []);
+        assert_eq!(m.plan(at("2026-12-10T04:00"), &tz()), []);
+        assert!(m.run_task_now("test", "t1").is_err());
+        assert!(m.run_task_now("test", "t2").is_err());
+        let view = m.schedule("test").unwrap();
+        assert!(view.tasks.iter().all(|t| t.next.is_none()), "{view:?}");
+    }
+
+    #[test]
+    fn a_task_never_runs_twice_at_once() {
+        let (_root, m, _dir) = test_server();
+        m.set_schedule("test", vec![task("", "04:00", Action::Backup)])
+            .unwrap();
+        assert_eq!(m.plan(at("2026-12-10T03:00"), &tz()), []);
+        // « Lancer » en cours au moment de l'échéance : pas d'exécution planifiée en parallèle.
+        lock(&m.scheduler)
+            .manual
+            .insert((ServerId("test".into()), "t1".into()));
+        assert_eq!(m.plan(at("2026-12-10T04:00"), &tz()), []);
+        lock(&m.scheduler)
+            .manual
+            .remove(&(ServerId("test".into()), "t1".into()));
+        assert_eq!(m.plan(at("2026-12-10T04:01"), &tz()).len(), 1);
     }
 
     #[test]

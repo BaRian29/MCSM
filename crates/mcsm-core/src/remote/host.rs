@@ -969,6 +969,74 @@ mod tests {
     use std::io::Write as _;
 
     #[test]
+    fn operators_cannot_chain_backups_through_scheduled_tasks() {
+        use crate::schedule::{Action, Task, When};
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::Paths::rooted(root.path());
+        let dir = paths.servers_dir.join("srv");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("server.jar"), []).unwrap();
+        let m = Manager::open(paths).unwrap();
+        m.import_existing(&dir, None).unwrap();
+        let every = When::Every { hours: 6 };
+        let task = |action| Task {
+            id: String::new(),
+            when: every.clone(),
+            action,
+            enabled: true,
+        };
+        m.set_schedule(
+            "srv",
+            vec![
+                task(Action::Backup),
+                task(Action::Command {
+                    command: "say hop".into(),
+                }),
+            ],
+        )
+        .unwrap();
+        let settings = HostSettings::default();
+        let run = |id: &str| Request::RunTask {
+            server: "srv".into(),
+            task: id.into(),
+        };
+        // Pas de sauvegarde récente : permis.
+        assert_eq!(
+            refused_remotely(&m, &settings, &run("t1"), Role::Operator),
+            None
+        );
+        m.backup("srv", &|_| {}).unwrap();
+        // Sauvegarde de moins de 10 minutes : refusé à l'Opérateur, pas à l'Admin ni pour une
+        // tâche qui n'est pas une sauvegarde.
+        assert!(refused_remotely(&m, &settings, &run("t1"), Role::Operator).is_some());
+        assert!(
+            refused_remotely(
+                &m,
+                &settings,
+                &Request::Backup {
+                    server: "srv".into()
+                },
+                Role::Operator
+            )
+            .is_some()
+        );
+        assert_eq!(
+            refused_remotely(&m, &settings, &run("t1"), Role::Admin),
+            None
+        );
+        assert_eq!(
+            refused_remotely(&m, &settings, &run("t2"), Role::Operator),
+            None
+        );
+        // Modifier le planning reste réservé à l'Admin (rôle vérifié avant ce filtre).
+        let set = Request::SetSchedule {
+            server: "srv".into(),
+            tasks: Vec::new(),
+        };
+        assert!(!Role::Operator.allows(&set) && Role::Admin.allows(&set));
+    }
+
+    #[test]
     fn open_session_checks_permissions_on_disk_and_fails_closed() {
         use crate::remote::{Client, Profile, verifier_of};
         let root = tempfile::tempdir().unwrap();
