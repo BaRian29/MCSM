@@ -39,7 +39,8 @@ impl Manager {
     /// # Errors
     /// Serveur inconnu ou erreur d'écriture.
     pub fn accept_eula(&self, key: &str) -> Result<()> {
-        let (_, entry) = self.entry(key)?;
+        let (id, entry) = self.entry(key)?;
+        self.ensure_not_restoring(&id)?;
         let file = entry.dir.join("eula.txt");
         crate::fsutil::write_atomic(
             &file,
@@ -72,6 +73,7 @@ impl Manager {
     /// Serveur inconnu, clé invalide ou erreur d'écriture.
     pub fn set_properties(&self, key: &str, changes: &[(String, String)]) -> Result<()> {
         let (id, entry) = self.entry(key)?;
+        self.ensure_not_restoring(&id)?;
         if let Some((bad, _)) = changes
             .iter()
             // `\r` termine aussi une ligne pour Java : il permettrait d'injecter une autre clé.

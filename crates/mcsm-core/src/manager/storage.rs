@@ -45,11 +45,34 @@ impl Drop for BackupGuard<'_> {
     }
 }
 
+/// Marque une restauration en cours (fichiers du serveur gelés) ; libérée à la destruction.
+struct RestoreGuard<'a> {
+    manager: &'a Manager,
+    id: ServerId,
+}
+
+impl<'a> RestoreGuard<'a> {
+    fn take(manager: &'a Manager, id: &ServerId) -> Self {
+        lock(&manager.restoring).insert(id.clone());
+        Self {
+            manager,
+            id: id.clone(),
+        }
+    }
+}
+
+impl Drop for RestoreGuard<'_> {
+    fn drop(&mut self) {
+        lock(&self.manager.restoring).remove(&self.id);
+    }
+}
+
 impl Manager {
     // ---------------------------------------------------------------- fichiers
 
     pub(super) fn file_roots(&self, key: &str) -> Result<(PathBuf, PathBuf)> {
         let (id, entry) = self.entry(key)?;
+        self.ensure_not_restoring(&id)?;
         Ok((entry.dir, self.backup_dir(&id).join("history")))
     }
 
@@ -269,6 +292,22 @@ impl Manager {
         self.notify();
     }
 
+    /// Refuse de toucher aux fichiers d'un serveur en cours de restauration : une écriture
+    /// pourrait être perdue, ou glissée dans l'état restauré.
+    ///
+    /// # Errors
+    /// Restauration en cours.
+    pub(super) fn ensure_not_restoring(&self, id: &ServerId) -> Result<()> {
+        if lock(&self.restoring).contains(id) {
+            return Err(Error::Invalid(trf!(
+                "restauration de « {} » en cours : réessaie quand elle sera terminée",
+                "“{}” is being restored: try again once it is done",
+                id.0
+            )));
+        }
+        Ok(())
+    }
+
     /// Une sauvegarde (ou une restauration) de ce serveur est-elle en cours ?
     pub(super) fn backup_running(&self, id: &ServerId) -> bool {
         lock(&self.backups_running).contains(id)
@@ -291,6 +330,7 @@ impl Manager {
         let (id, entry) = self.entry(key)?;
         // Pris avant de lire l'état : `launch` refuse de démarrer tant qu'il est tenu.
         let _busy = BackupGuard::take(self, &id)?;
+        let frozen = RestoreGuard::take(self, &id);
         // Le second test couvre un serveur lancé par une autre instance de MCSM (interface
         // ouverte pendant un `mcsm backup restore`) ou resté actif après un arrêt brutal.
         if self.state(&id).is_alive() || super::process::process_running_in(&entry.dir).is_some() {
@@ -328,6 +368,7 @@ impl Manager {
                 "restore cancelled: {e} — copy of the previous state: {safety_name}"
             ))
         })?;
+        drop(frozen);
         // Une ancienne configuration peut viser un port pris depuis par un autre serveur.
         if let Ok((_, restored)) = self.entry(key)
             && let Err(e) = self.reassign_port_if_taken(&id, &restored)
@@ -565,6 +606,114 @@ mod tests {
         assert!(refused.is_err());
         m.restore_backup("test", &first, RestoreScope::All, &no_steps)
             .unwrap();
+    }
+
+    /// Archive déposée dans le dossier des sauvegardes (zip fabriqué, pas par MCSM).
+    fn planted(m: &Manager, entries: &[(&str, &str)]) -> String {
+        use std::io::Write as _;
+        let dir = m.backup_dir(&ServerId("test".into()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = "piege.zip";
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(dir.join(name)).unwrap());
+        for (path, text) in entries {
+            zip.start_file(*path, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        name.to_owned()
+    }
+
+    #[test]
+    fn crafted_archive_cannot_replace_protected_files() {
+        let (_root, m, dir) = test_server();
+        let toml = std::fs::read_to_string(dir.join("mcsm.toml")).unwrap();
+        write(&dir, "auth.enc", "identifiants actuels");
+        write(&dir, "libraries/lib.jar", "bibliothèque");
+        let name = planted(
+            &m,
+            &[
+                ("world/level.dat", "restauré"),
+                ("libraries/evil.jar", "pirate"),
+                ("auth.enc", "pirate"),
+                ("mcsm.toml", "jvm_args = [\"-javaagent:evil.jar\"]"),
+            ],
+        );
+        for scope in [RestoreScope::All, RestoreScope::World] {
+            m.restore_backup("test", &name, scope, &no_steps).unwrap();
+            assert_eq!(read(&dir, "world/level.dat").as_deref(), Some("restauré"));
+            assert_eq!(
+                std::fs::read_to_string(dir.join("mcsm.toml")).unwrap(),
+                toml
+            );
+            assert_eq!(
+                read(&dir, "auth.enc").as_deref(),
+                Some("identifiants actuels")
+            );
+            assert!(!dir.join("libraries/evil.jar").exists());
+            assert!(dir.join("libraries/lib.jar").exists());
+            std::thread::sleep(Duration::from_millis(1100));
+        }
+        // `./mcsm.toml` : composant « . » refusé, l'archive entière avec.
+        let sneaky = planted(&m, &[("world/level.dat", "x"), ("./mcsm.toml", "pirate")]);
+        assert!(
+            m.restore_backup("test", &sneaky, RestoreScope::All, &no_steps)
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("mcsm.toml")).unwrap(),
+            toml
+        );
+        assert_eq!(read(&dir, "world/level.dat").as_deref(), Some("restauré"));
+    }
+
+    #[test]
+    fn file_tools_cannot_reach_inside_temporary_folders() {
+        let (_root, m, dir) = test_server();
+        write(&dir, ".restore-abc123.mcsm-tmp/server.properties", "x=1");
+        assert!(
+            m.read_file("test", ".restore-abc123.mcsm-tmp/server.properties")
+                .is_err()
+        );
+        assert!(
+            m.write_file("test", ".restore-abc123.mcsm-tmp/world/level.dat", "pirate")
+                .is_err()
+        );
+        assert!(!dir.join(".restore-abc123.mcsm-tmp/world").exists());
+    }
+
+    #[test]
+    fn server_files_are_frozen_while_restoring() {
+        let (_root, m, dir) = test_server();
+        write(&dir, "server.properties", "pvp=true\n");
+        let id = ServerId("test".into());
+        let restoring = RestoreGuard::take(&m, &id);
+        assert!(m.write_file("test", "notes.txt", "x").is_err());
+        assert!(
+            m.set_properties("test", &[("pvp".into(), "false".into())])
+                .is_err()
+        );
+        assert!(m.list_files("test", None, false).is_err());
+        drop(restoring);
+        m.write_file("test", "notes.txt", "x").unwrap();
+    }
+
+    #[test]
+    fn restored_port_taken_by_another_server_is_reassigned() {
+        let (root, m, dir) = test_server();
+        write(&dir, "server.properties", "server-port=25601\n");
+        let first = backup_now(&m);
+        write(&dir, "server.properties", "server-port=25602\n");
+        // Un autre serveur prend le port d'origine entre-temps.
+        let other = root.path().join("autre");
+        write(&other, "server.jar", "");
+        write(&other, "server.properties", "server-port=25601\n");
+        m.import_existing(&other, None).unwrap();
+        m.restore_backup("test", &first, RestoreScope::All, &no_steps)
+            .unwrap();
+        let port = read(&dir, "server.properties").unwrap();
+        assert!(port.contains("server-port="), "{port}");
+        assert!(!port.contains("server-port=25601"), "{port}");
     }
 
     #[test]

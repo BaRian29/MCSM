@@ -24,13 +24,18 @@ pub struct Extracted {
     pub bytes: u64,
 }
 
-/// Chemin relatif d'une entrée, refusé s'il sort du dossier (absolu, `..`) ou s'il est vide.
+/// Chemin relatif d'une entrée, refusé s'il est vide ou contient autre chose que des noms
+/// ordinaires : ni absolu, ni `..`, ni `.` (`./mcsm.toml` contournerait une comparaison sur le
+/// premier composant).
 ///
 /// # Errors
 /// Chemin dangereux.
 pub fn entry_path(name: &str) -> Result<&Path> {
     let path = Path::new(name);
-    if name.is_empty() || name.contains('\0') || !crate::fsutil::is_contained(path) {
+    let plain = path
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if name.is_empty() || name.contains('\0') || !plain {
         return Err(Error::UnsafePath(name.to_owned()));
     }
     Ok(path)
@@ -197,7 +202,12 @@ mod tests {
 
     #[test]
     fn refuses_unsafe_paths() {
-        for bad in ["../escape.txt", "/etc/passwd", "world/../../escape.txt"] {
+        for bad in [
+            "../escape.txt",
+            "/etc/passwd",
+            "world/../../escape.txt",
+            "./mcsm.toml",
+        ] {
             let tmp = tempfile::tempdir().unwrap();
             let zip = zip_with(tmp.path(), &[("ok.txt", b"ok"), (bad, b"pirate")]);
             let dest = tmp.path().join("out");
