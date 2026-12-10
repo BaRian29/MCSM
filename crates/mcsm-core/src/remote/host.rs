@@ -2,7 +2,7 @@
 
 use crate::{tr, trf};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -470,9 +470,7 @@ fn too_many_requests() -> Value {
 type TlsServer = StreamOwned<ServerConnection, TcpStream>;
 
 fn send_line(stream: &mut BufReader<TlsServer>, value: &Value) -> std::io::Result<()> {
-    let w = stream.get_mut();
-    writeln!(w, "{value}")?;
-    w.flush()
+    control::write_json_line(stream.get_mut(), value)
 }
 
 /// Taille maximale de la ligne d'authentification (avant authentification).
@@ -801,7 +799,7 @@ fn answer(
     line: &str,
     online: &mut Pace,
 ) -> Value {
-    match serde_json::from_str::<Request>(line) {
+    match control::parse_request(line) {
         Ok(Request::WhoAmI) => json!({"ok": true, "data": grant}),
         Ok(req) if !grant.role.allows(&req) => json!({
             "ok": false,
@@ -816,17 +814,20 @@ fn answer(
         Ok(req) if grant.role != Role::Admin && calls_online_service(&req) && !online.allow() => {
             too_many_requests()
         }
-        Ok(req) => refused_remotely(m, current, &req, grant.role).map_or_else(
-            || {
-                let mut response = control::respond_value(m, line);
-                if grant.role != Role::Admin {
-                    super::redact::for_limited_role(&req, &mut response);
-                }
-                response
-            },
-            |why| json!({"ok": false, "error": why}),
-        ),
-        Err(_) => control::respond_value(m, line),
+        Ok(req) => {
+            if let Some(why) = refused_remotely(m, current, &req, grant.role) {
+                return json!({"ok": false, "error": why});
+            }
+            let redaction =
+                (grant.role != Role::Admin).then(|| super::redact::Redaction::for_request(&req));
+            // Exécuter exactement la requête qui vient d'être autorisée.
+            let mut response = control::response(control::handle(m, req));
+            if let Some(redaction) = redaction {
+                redaction.apply(&mut response);
+            }
+            response
+        }
+        Err(e) => control::response(Err(e)),
     }
 }
 
@@ -936,6 +937,7 @@ pub fn serve(manager: &Arc<Manager>) -> Result<Listener> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write as _;
 
     #[test]
     fn open_session_checks_permissions_on_disk_and_fails_closed() {

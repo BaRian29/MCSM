@@ -224,7 +224,9 @@ impl Role {
     /// Le rôle autorise-t-il cette requête ?
     #[must_use]
     pub fn allows(self, req: &Request) -> bool {
-        op_name(req).is_some_and(|op| self.allows_op(&op))
+        // Les envois de fichiers Admin peuvent peser 160 Mio. Inutile de les recopier
+        // dans une valeur JSON pour en extraire le nom d'une opération toujours permise.
+        self == Self::Admin || op_name(req).is_some_and(|op| self.allows_op(&op))
     }
 }
 

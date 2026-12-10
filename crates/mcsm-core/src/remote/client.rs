@@ -1,7 +1,7 @@
 //! Côté client : hôtes mémorisés, appairage et connexion épinglée.
 
 use crate::{tr, trf};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -247,13 +247,7 @@ impl Client {
     }
 
     fn write(&mut self, value: &impl Serialize) -> Result<()> {
-        let text = serde_json::to_string(value).map_err(|source| Error::Json {
-            context: tr!("envoi distant", "remote send").into(),
-            source,
-        })?;
-        let w = self.stream.get_mut();
-        writeln!(w, "{text}")
-            .and_then(|()| w.flush())
+        control::write_json_line(self.stream.get_mut(), value)
             .map_err(|e| Error::Remote(trf!("envoi impossible : {e}", "cannot send: {e}")))
     }
 
@@ -477,6 +471,7 @@ mod tests {
     use super::*;
     use crate::remote::Identity;
     use serde_json::json;
+    use std::io::Write as _;
     use std::net::TcpListener;
 
     #[test]
@@ -502,13 +497,13 @@ mod tests {
                 let mut stream = BufReader::new(StreamOwned::new(tls, tcp));
                 let hello = json!({"mcsm":"","salt":"","host":"mcsm"});
                 writeln!(stream.get_mut(), "{hello}").unwrap();
-                let mut line = String::new();
-                stream.read_line(&mut line).unwrap();
+                let mut buffer = String::new();
+                stream.read_line(&mut buffer).unwrap();
                 let welcome = json!({"ok":true,"data":{"id":"a","label":"test","role":"operator"}});
                 writeln!(stream.get_mut(), "{welcome}").unwrap();
-                line.clear();
-                stream.read_line(&mut line).unwrap();
-                received.push(serde_json::from_str::<Request>(&line).unwrap());
+                buffer.clear();
+                stream.read_line(&mut buffer).unwrap();
+                received.push(serde_json::from_str::<Request>(&buffer).unwrap());
                 if attempt == 1 {
                     writeln!(stream.get_mut(), "{}", json!({"ok":true,"data":[]})).unwrap();
                 }
