@@ -127,9 +127,13 @@ fn parse_lines(text: &str) -> impl Iterator<Item = Line> + '_ {
         }
         let mut raw = first.to_owned();
         let mut logical = std::borrow::Cow::Borrowed(first);
-        while continues(&logical) {
+        // Les lignes déjà jointes finissent par un nombre pair de barres inverses.
+        // Seule la dernière ligne physique détermine si la valeur continue.
+        let mut continued = continues(first);
+        while continued {
             logical.to_mut().pop();
             let Some(next) = physical.next() else { break };
+            continued = continues(next);
             raw.push('\n');
             raw.push_str(next);
             logical.to_mut().push_str(next.trim_start());
@@ -288,6 +292,16 @@ mod tests {
         assert_eq!(props.port(), Some(25566));
         props.set("server-port", "25567");
         assert_eq!(props.render(), "server-port=25565\nserver-port=25567\n");
+    }
+
+    #[test]
+    fn many_continuations_keep_one_escaped_backslash_per_line() {
+        let runs = 100_000;
+        let text = format!("value={}end\nnext=yes", "\\\\\\\n".repeat(runs));
+        let props = Properties::parse(&text);
+        let expected = format!("{}end", "\\".repeat(runs));
+        assert_eq!(props.get("value"), Some(expected.as_str()));
+        assert_eq!(props.get("next"), Some("yes"));
     }
 
     #[test]
