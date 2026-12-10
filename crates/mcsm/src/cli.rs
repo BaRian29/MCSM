@@ -3,6 +3,7 @@
 use mcsm_core::{tr, trf};
 use std::time::Duration;
 
+use mcsm_core::backup::BackupInfo;
 use mcsm_core::control::{Client, Request};
 use mcsm_core::model::{LogLine, ServerSummary};
 use mcsm_core::remote::{self, Identity, Link, Profiles, Role};
@@ -79,6 +80,37 @@ pub fn list(target: &Target) -> anyhow::Result<()> {
                 s.players.len(),
                 terminal_safe(&s.dir.display().to_string())
             )
+        );
+    }
+    Ok(())
+}
+
+/// `mcsm backup list <serveur>`
+///
+/// # Errors
+/// Erreur de connexion ou serveur inconnu.
+pub fn backups(target: &Target, server: &str) -> anyhow::Result<()> {
+    let list: Vec<BackupInfo> = serde_json::from_value(target.call(&Request::ListBackups {
+        server: server.to_owned(),
+    })?)?;
+    if list.is_empty() {
+        println!("{}", tr!("Aucune sauvegarde.", "No backup."));
+    }
+    for b in list {
+        let name = if b.name.is_empty() {
+            b.file.display().to_string()
+        } else {
+            b.name
+        };
+        let tag = if b.pre_restore {
+            tr!("  (avant restauration)", "  (before restore)")
+        } else {
+            ""
+        };
+        println!(
+            "{:<48} {:>10}{tag}",
+            terminal_safe(&name),
+            mcsm_core::http::human_bytes(b.size_bytes)
         );
     }
     Ok(())

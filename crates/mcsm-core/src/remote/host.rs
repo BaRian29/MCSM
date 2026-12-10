@@ -380,6 +380,9 @@ fn refused_remotely(
         | Request::RemoveContent { .. }
         | Request::Backup { .. }
         | Request::ListBackups { .. }
+        | Request::RestoreBackup { .. }
+        | Request::DeleteBackup { .. }
+        | Request::SetBackupPolicy { .. }
         | Request::ListVersions { .. }
         | Request::SearchModpacks { .. }
         | Request::ListJava
@@ -800,7 +803,10 @@ fn answer(
     online: &mut Pace,
 ) -> Value {
     match control::parse_request(line) {
-        Ok(Request::WhoAmI) => json!({"ok": true, "data": grant}),
+        Ok(Request::WhoAmI) => json!({"ok": true, "data": crate::remote::Session {
+            grant: grant.clone(),
+            features: crate::remote::FEATURES.iter().map(|f| (*f).to_owned()).collect(),
+        }}),
         Ok(req) if !grant.role.allows(&req) => json!({
             "ok": false,
             "error": trf!(

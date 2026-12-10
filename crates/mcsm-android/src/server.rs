@@ -198,6 +198,7 @@ pub struct ServerView {
     /// Cœurs cochés mais pas encore appliqués.
     cpu_selection: Option<BTreeSet<u32>>,
     confirm: Option<Confirm>,
+    backup_state: crate::backups::State,
 }
 
 impl ServerView {
@@ -217,6 +218,7 @@ impl ServerView {
             topology: Live::once(),
             cpu_selection: None,
             confirm: None,
+            backup_state: crate::backups::State::default(),
         }
     }
 
@@ -394,7 +396,16 @@ pub fn show(
                 }
                 Tab::Config => config(view, ui, ops),
                 Tab::Content => content(view, ui, ops),
-                Tab::Backups => backups(view, ui, ops),
+                Tab::Backups => {
+                    let tab = crate::backups::Tab {
+                        server: &view.id,
+                        list: view.backups.value().map(Vec::as_slice),
+                        error: view.backups.error().map(String::as_str),
+                        policy: view.detail.value().map(|d| d.config.backup),
+                        running: summary.state.is_alive(),
+                    };
+                    crate::backups::show(ui, ops, &tab, &mut view.backup_state);
+                }
             }
         });
 }
@@ -1142,60 +1153,8 @@ fn search_card(
     });
 }
 
-fn backups(view: &ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>) {
-    let server = view.id.clone();
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            if ops.can("backup")
-                && ui
-                    .add(
-                        theme::primary(tr!("Sauvegarder maintenant", "Back up now"))
-                            .min_size(egui::vec2(ui.available_width(), theme::TOUCH)),
-                    )
-                    .clicked()
-            {
-                ops.send(
-                    Request::Backup { server },
-                    tr!("Sauvegarde terminée", "Backup finished"),
-                    Refresh::Backups,
-                );
-            }
-            ui.label(theme::muted(tr!(
-                "Monde, configuration et mods, en zip sur l'hôte. Si le serveur tourne, \
-                 il est mis en pause d'écriture le temps de la copie.",
-                "World, configuration and mods, zipped on the host. If the server is running, \
-                 its writes are paused during the copy."
-            )));
-            if let Some(e) = view.backups.error() {
-                theme::error_card(ui, tr!("Sauvegardes illisibles", "Unreadable backups"), e);
-            }
-            match view.backups.value() {
-                None => {
-                    ui.spinner();
-                }
-                Some(list) if list.is_empty() => {
-                    ui.label(tr!("Aucune sauvegarde pour l'instant.", "No backup yet."));
-                }
-                Some(list) => {
-                    for b in list.iter().rev() {
-                        theme::card().show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            let name = b.file.file_name().map_or_else(
-                                || b.file.display().to_string(),
-                                |n| n.to_string_lossy().into_owned(),
-                            );
-                            ui.label(RichText::new(name).monospace().small());
-                            ui.label(theme::muted(size(b.size_bytes)));
-                        });
-                    }
-                }
-            }
-        });
-}
-
 /// Taille lisible, sans conversion flottante.
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     const KIB: u64 = 1024;
     const MIB: u64 = 1024 * 1024;
     if bytes < MIB {

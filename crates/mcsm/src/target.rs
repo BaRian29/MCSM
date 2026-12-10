@@ -9,7 +9,7 @@ use mcsm_core::control::{self, Request};
 use mcsm_core::java::JavaInstall;
 use mcsm_core::manager::{JobInfo, ServerDetail, ServerMetrics, Settings};
 use mcsm_core::model::CpuAllocation;
-use mcsm_core::model::{ContentItem, LogLine, ServerSummary};
+use mcsm_core::model::{BackupPolicy, ContentItem, LogLine, ServerSummary};
 use mcsm_core::modrinth::Hit;
 use mcsm_core::remote::Link;
 use mcsm_core::topology::{self, CpuInfo};
@@ -191,6 +191,33 @@ impl Target {
                 .call(&Request::DeleteServer {
                     server: server.to_owned(),
                     delete_files,
+                })
+                .map(drop),
+        }
+    }
+
+    pub fn delete_backup(&self, server: &str, file: &str) -> Result<()> {
+        match self {
+            Self::Local(m) => m.delete_backup(server, file),
+            Self::Remote(l) => l
+                .call(&Request::DeleteBackup {
+                    server: server.to_owned(),
+                    file: file.to_owned(),
+                })
+                .map(drop),
+        }
+    }
+
+    pub fn set_backup_policy(&self, server: &str, policy: BackupPolicy) -> Result<()> {
+        match self {
+            Self::Local(m) => m
+                .set_backup_policy(server, Some(policy.keep), Some(policy.on_stop))
+                .map(drop),
+            Self::Remote(l) => l
+                .call(&Request::SetBackupPolicy {
+                    server: server.to_owned(),
+                    keep: Some(policy.keep),
+                    on_stop: Some(policy.on_stop),
                 })
                 .map(drop),
         }

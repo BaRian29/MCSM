@@ -240,6 +240,44 @@ pub fn op_name(req: &Request) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Fonctions annoncées par l'hôte dans la réponse à `who_am_i` : un client récent masque
+/// celles qu'un hôte plus ancien ne connaît pas, au lieu d'échouer sans explication.
+pub const FEATURES: [&str; 1] = [
+    // Restaurer et supprimer une sauvegarde, rotation et sauvegarde à l'arrêt (1.1).
+    "backup_restore",
+];
+
+/// Réponse de `who_am_i` : droits accordés et fonctions de l'hôte.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    #[serde(flatten)]
+    pub grant: Grant,
+    /// Vide pour un hôte antérieur à cette annonce.
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
+impl Session {
+    /// L'hôte propose-t-il cette fonction ?
+    #[must_use]
+    pub fn supports(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
+
+    /// Session de l'hôte local : tous les droits, toutes les fonctions.
+    #[must_use]
+    pub fn local() -> Self {
+        Self {
+            grant: Grant {
+                id: "local".into(),
+                label: tr!("ce PC", "this PC").into(),
+                role: Role::Admin,
+            },
+            features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
+        }
+    }
+}
+
 /// Un code d'accès : seul son vérificateur est stocké.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessCode {
@@ -636,6 +674,35 @@ mod tests {
         // Ressources et diagnostic du lag pour tous ; choisir les cœurs : Admin seulement.
         assert!(Role::Viewer.allows_op("get_metrics") && Role::Viewer.allows_op("cpu_topology"));
         assert!(!Role::Operator.allows_op("set_cpu_cores"));
+        // Sauvegardes : créer et lister pour l'Opérateur ; restaurer, supprimer et régler la
+        // rotation écrasent ou effacent des données : Admin seulement.
+        assert!(Role::Operator.allows_op("backup") && Role::Viewer.allows_op("list_backups"));
+        for op in ["restore_backup", "delete_backup", "set_backup_policy"] {
+            assert!(
+                !Role::Operator.allows_op(op) && !Role::Viewer.allows_op(op),
+                "{op}"
+            );
+            assert!(Role::Admin.allows_op(op), "{op}");
+        }
+        let restore = Request::RestoreBackup {
+            server: "a".into(),
+            file: "a.zip".into(),
+            scope: crate::model::RestoreScope::World,
+        };
+        assert!(!Role::Operator.allows(&restore) && Role::Admin.allows(&restore));
+    }
+
+    #[test]
+    fn session_announces_features_and_tolerates_old_hosts() {
+        let old: Session =
+            serde_json::from_str(r#"{"id":"c1","label":"PC","role":"operator"}"#).unwrap();
+        assert_eq!(old.grant.role, Role::Operator);
+        assert!(!old.supports("backup_restore"));
+        assert!(Session::local().supports("backup_restore"));
+        let wire = serde_json::to_value(Session::local()).unwrap();
+        assert_eq!(wire["role"], "admin");
+        let grant: Grant = serde_json::from_value(wire).unwrap();
+        assert_eq!(grant.role, Role::Admin);
     }
 
     #[test]

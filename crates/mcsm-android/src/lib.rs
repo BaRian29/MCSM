@@ -6,6 +6,7 @@
 //! l'interface se contente de griser ce qui ne sera pas accepté.
 
 mod app;
+mod backups;
 mod host;
 mod hosts;
 mod hytale;

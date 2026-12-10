@@ -317,6 +317,7 @@ pub fn create(
         jvm_args: Vec::new(),
         auto_restart: false,
         cpu: crate::model::CpuAllocation::All,
+        backup: crate::model::BackupPolicy::default(),
     };
     registry::save_config(&dir, &config)?;
     step(tr!("Serveur prêt", "Server ready"));

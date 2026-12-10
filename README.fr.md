@@ -14,7 +14,7 @@ Application Rust (egui) pour gérer les serveurs Minecraft et Hytale installés 
 - **Java automatique** : à la création d'un serveur, MCSM télécharge la version exacte de Java nécessaire (Eclipse Temurin, chez Adoptium) si elle manque, sans mot de passe. Voir [Java](#java).
 - **Mods / plugins** : recherche Modrinth filtrée sur le chargeur et la version du serveur. Les dépendances obligatoires sont installées aussi, chaque fichier étant vérifié avec l'empreinte publiée (SHA-512, ou SHA-1). On peut activer ou désactiver un mod (`.jar.disabled`) ou le supprimer.
 - **Ressources par serveur**, rapportées à ce qui lui est **alloué** (voir plus bas) : CPU, RAM, disque, diagnostic du lag, et choix des cœurs CPU du serveur.
-- **Sauvegardes zip** : monde, configuration et mods. Si un serveur Minecraft tourne, `save-off` puis `save-all flush` sont envoyés avant la copie. Les fichiers retéléchargeables (bibliothèques, `Assets.zip` et binaires Hytale) sont exclus, et les archives déjà compressées sont copiées telles quelles.
+- **Sauvegardes zip** : monde, configuration et mods. Si un serveur Minecraft tourne, `save-off` puis `save-all flush` sont envoyés avant la copie. Les fichiers retéléchargeables (bibliothèques, `Assets.zip` et binaires Hytale) sont exclus, et les archives déjà compressées sont copiées telles quelles. Voir [Sauvegardes et restauration](#sauvegardes-et-restauration).
 - **Claude** : un onglet de discussion intégré, plus un serveur MCP pour que `claude` dans ton terminal puisse piloter l'application.
 - **Accès à distance** : depuis un autre PC équipé de MCSM, on gère les serveurs de l'hôte (console, configuration, mods, sauvegardes, création). La connexion est chiffrée en TLS et protégée par un code de connexion qui n'est jamais stocké en clair.
 - **Application Android** : le même accès distant depuis un smartphone (console, démarrer/arrêter, ressources et diagnostic du lag, configuration, mods, sauvegardes, authentification et mise à jour Hytale). Voir [Application Android](#application-android).
@@ -163,6 +163,29 @@ Seuils et conseils dépendent du jeu (Minecraft : 20 TPS, Hytale : 30 TPS).
 
 Claude dispose des mêmes informations : `get_metrics` (avec le diagnostic), `cpu_topology` et `set_cpu_cores`. Demande-lui par exemple « mon serveur lag, regarde d'où ça vient ».
 
+## Sauvegardes et restauration
+
+Onglet **Sauvegardes** d'un serveur (PC et Android), ou `mcsm backup` en ligne de commande.
+
+- **Rotation** : chaque serveur garde ses **10 dernières sauvegardes** par défaut (0 = toutes). Les plus anciennes sont supprimées après chaque nouvelle sauvegarde. Seules les sauvegardes créées par MCSM pour ce serveur sont concernées : un zip déposé à la main dans le dossier n'est jamais supprimé.
+- **Sauvegarde à l'arrêt** (désactivée par défaut) : une sauvegarde après chaque arrêt demandé (bouton, `stop`, commande à distance). Elle n'a pas lieu après un crash, un redémarrage ou la fermeture de MCSM, ni si la dernière sauvegarde a moins de 10 minutes.
+- **Restaurer**, serveur arrêté, au choix :
+  - **tout le serveur** : monde, configuration et mods redeviennent ceux de la sauvegarde (un mod ajouté depuis disparaît) ;
+  - **monde seulement** : les dossiers du monde (`level-name`, son Nether et son End ; `universe` pour Hytale) sont remplacés, les mods et la configuration actuels restent.
+
+  Dans les deux cas, ne sont jamais remplacés : les réglages MCSM du serveur (`mcsm.toml` : mémoire, Java, arguments JVM, rotation), les identifiants Hytale et ce que la sauvegarde n'emporte pas (bibliothèques, journaux).
+- **Annuler une restauration** : l'état actuel est d'abord sauvegardé (`…-pre-restore.zip`, badge « avant restauration »). Restaurer cette copie annule la restauration. Les 3 dernières copies sont gardées, en plus de la rotation.
+- **Sûreté** : l'archive est extraite à part avant de toucher au serveur, puis les dossiers sont échangés par renommage, annulé en cas d'erreur. Une archive avec des chemins `../`, absolus ou des liens symboliques est refusée en entier. La taille extraite est contrôlée et 2 Gio restent toujours libres. Le serveur ne peut pas démarrer pendant une sauvegarde ou une restauration. La restauration est refusée si un programme tourne dans le dossier du serveur (y compris un serveur lancé par une autre instance de MCSM).
+- **À distance** : créer et lister les sauvegardes dès le rôle Opérateur (Lecture pour lister) ; restaurer, supprimer et régler la rotation demandent un code **Admin**. Ces trois actions ne sont pas proposées à Claude.
+
+```bash
+mcsm backup create <serveur>
+mcsm backup list <serveur>
+mcsm backup restore <serveur> <fichier.zip> [--world]
+mcsm backup delete <serveur> <fichier.zip>
+mcsm backup policy <serveur> --keep 10 --on-stop true
+```
+
 ## Intégration Claude
 
 ### 1. L'onglet « Claude » dans l'application
@@ -214,7 +237,7 @@ Chaque code `XXXX-XXXX-XXXX-XXXX` (80 bits) n'est **affiché qu'une seule fois**
 |---|---|
 | **Lecture** | voir les serveurs, leur état, la console, les ressources et le diagnostic du lag, `server.properties`, les mods, les sauvegardes, lire les fichiers |
 | **Opérateur** | tout ce que fait Lecture, plus démarrer, arrêter, redémarrer et tuer un serveur, envoyer des commandes console, faire des sauvegardes |
-| **Admin** | tout : créer des serveurs, configurer (propriétés, mémoire, Java, arguments JVM), mods, fichiers, EULA, suppression |
+| **Admin** | tout : créer des serveurs, configurer (propriétés, mémoire, Java, arguments JVM), mods, fichiers, EULA, restaurer et supprimer des sauvegardes, rotation, suppression |
 
 - Le rôle est vérifié **par l'hôte à chaque requête**. Le changer dans la liste des codes s'applique immédiatement, même aux sessions ouvertes.
 - Le Claude du client ne voit que les outils permis par son rôle : 17 en Lecture, 23 en Opérateur, 40 en Admin (les mesures sont consultables dès le rôle Lecture ; choisir les cœurs, ajouter des mods, installer Java et les outils Hytale restent réservés à Admin).
@@ -319,6 +342,7 @@ mcsm list
 mcsm start <serveur> | stop | restart
 mcsm cmd <serveur> say Bonjour
 mcsm logs <serveur> -f
+mcsm backup list <serveur>   # create | restore | delete | policy (voir Sauvegardes)
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless        # hôte sans interface (cf. systemctl --user enable --now mcsm-headless)
 ```
@@ -374,7 +398,7 @@ crates/
     i18n.rs         langue de l'interface (français / anglais) : macros tr!/trf!, chaque texte écrit dans les deux langues côte à côte
     metrics.rs      ressources (metrics/) : threads (rôles, noms abrégés, mondes Hytale), procfs, jvm (hsperfdata,
                     jcmd), storage, diagnose
-    topology.rs, files.rs, backup.rs, fsutil.rs (écritures atomiques, chemins confinés), sync.rs,
+    topology.rs, files.rs, backup.rs, archive.rs (extraction sûre), fsutil.rs (écritures atomiques, chemins confinés), sync.rs,
     ansi.rs, modrinth, mrpack…
   mcsm/             binaire : GUI egui (thème ardoise et sarcelle, onglets serveur dans ui/servers/),
                     icône de notification (ksni), serveur MCP stdio, CLI, pilotage de `claude`
@@ -395,7 +419,7 @@ crates/
 - Quand `mcsm headless` tourne, la GUI ne peut pas héberger le socket local : utilise l'un ou l'autre sur un même PC. L'interface peut en revanche se connecter au headless d'un autre PC via l'accès à distance.
 - À distance, l'onglet Claude ne peut pas lire ni modifier directement les fichiers de l'hôte. Il passe uniquement par les outils MCSM.
 - Les mesures reposent sur `/proc` : Linux uniquement. La part du serveur affichée par cœur est une approximation (dernier cœur utilisé par chaque thread). Le TPS exact n'est pas lu : utilise `spark` pour un profilage fin. Les threads virtuels Java ne sont pas des threads système : ils s'exécutent sur les workers `ForkJoinPool-N-worker`, et leur charge est comptée dans « Pool parallèle », sans détail par tâche.
-- Les modpacks Quilt ne sont pas supportés. Il n'y a pas encore de restauration de sauvegarde en un clic (le zip est à extraire à la main).
+- Les modpacks Quilt ne sont pas supportés.
 - Hytale : la liste des joueurs connectés n'est pas encore détectée (format de log non documenté), et l'URL du téléchargeur est repérée par heuristique (`user_code=`). Le téléchargeur officiel n'existe qu'en x86_64 et arm64.
 - Les vieux Forge (< 1.17) se lancent via leur jar universel ; ils exigent Java 8 exactement (téléchargé automatiquement à la création, ou depuis l'onglet Configuration).
 - L'application Android ne crée pas de serveur, n'importe pas de modpack, n'édite pas les fichiers des serveurs et n'a pas d'onglet Claude : ces fonctions restent sur le PC. L'APK cible les téléphones ARM 64 bits (Android 8 et plus).

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use mcsm_core::control::Request;
-use mcsm_core::remote::{Grant, Link, Profile, Role};
+use mcsm_core::remote::{Link, Profile, Role, Session as HostSession};
 use serde::de::DeserializeOwned;
 
 use crate::task::Task;
@@ -61,9 +61,9 @@ impl Host {
         .map_err(|e| e.to_string())
     }
 
-    /// Droits accordés par l'hôte.
-    pub fn grant(&self) -> Result<Grant, HostError> {
-        self.0.grant().map_err(HostError::from)
+    /// Droits accordés et fonctions proposées par l'hôte.
+    pub fn session(&self) -> Result<HostSession, HostError> {
+        self.0.session().map_err(HostError::from)
     }
 }
 
@@ -114,6 +114,8 @@ pub struct Ops<'a> {
     pub ctx: &'a egui::Context,
     pub host: &'a Host,
     pub role: Option<Role>,
+    /// Fonctions annoncées par l'hôte (vide pour un hôte plus ancien).
+    pub features: &'a [String],
     pub actions: &'a mut Vec<Action>,
 }
 
@@ -123,12 +125,18 @@ impl Ops<'_> {
         self.role.is_some_and(|r| r.allows_op(op))
     }
 
+    /// L'hôte propose-t-il cette fonction ?
+    pub fn supports(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
+
     /// Envoie `req` en arrière-plan ; `ok` est affiché en cas de succès.
     pub fn send(&mut self, req: Request, ok: &str, refresh: Refresh) {
         let long = matches!(
             req,
             Request::InstallContent { .. }
                 | Request::Backup { .. }
+                | Request::RestoreBackup { .. }
                 | Request::RestartServer { .. }
                 | Request::UpdateHytale { .. }
                 | Request::InstallJava { .. }

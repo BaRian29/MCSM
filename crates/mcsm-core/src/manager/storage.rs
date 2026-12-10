@@ -9,10 +9,12 @@ use crate::backup::{self, BackupInfo};
 use crate::error::Result;
 use crate::error::{Error, IoContext};
 use crate::files;
-use crate::model::{RunState, ServerId};
+use crate::model::{BackupPolicy, RestoreScope, RunState, ServerId};
 
 /// Espace libre minimal pour lancer une sauvegarde.
 const MIN_FREE_FOR_BACKUP: u64 = 2 * 1024 * 1024 * 1024;
+/// Pas de sauvegarde à l'arrêt si la précédente est plus récente que ça.
+pub const ON_STOP_MIN_INTERVAL: Duration = Duration::from_mins(10);
 
 /// Marque une sauvegarde en cours ; libérée à la destruction.
 struct BackupGuard<'a> {
@@ -179,6 +181,16 @@ impl Manager {
         }
         step(tr!("Compression", "Compressing"));
         let result = backup::create(&entry.dir, &dest, &id.0);
+        if result.is_ok() {
+            let removed = backup::prune(&dest, &id.0, entry.config.backup.keep);
+            if !removed.is_empty() {
+                step(&trf!(
+                    "Rotation : {} ancienne(s) sauvegarde(s) supprimée(s)",
+                    "Rotation: {} old backup(s) deleted",
+                    removed.len()
+                ));
+            }
+        }
         if live && let Err(e) = self.send_command(key, "save-on") {
             // Sans `save-on`, le serveur cesserait d'enregistrer le monde : à signaler.
             step(&trf!(
@@ -197,6 +209,207 @@ impl Manager {
         let (id, _) = self.entry(key)?;
         Ok(backup::list(&self.backup_dir(&id)))
     }
+
+    /// Âge de la sauvegarde la plus récente (copies d'avant restauration comprises).
+    #[must_use]
+    pub fn last_backup_age(&self, key: &str) -> Option<Duration> {
+        let (id, _) = self.entry(key).ok()?;
+        backup::list(&self.backup_dir(&id))
+            .iter()
+            .filter_map(|b| {
+                std::fs::metadata(&b.file)
+                    .ok()?
+                    .modified()
+                    .ok()?
+                    .elapsed()
+                    .ok()
+            })
+            .min()
+    }
+
+    /// Sauvegarde après un arrêt demandé par l'utilisateur, sauf si une sauvegarde a moins de
+    /// [`ON_STOP_MIN_INTERVAL`] : arrêter et relancer en boucle ne remplit pas le disque.
+    pub(super) fn backup_on_stop(
+        &self,
+        id: &ServerId,
+        rt: &std::sync::Mutex<super::runtime::Runtime>,
+    ) {
+        use crate::model::Stream;
+        if self
+            .last_backup_age(&id.0)
+            .is_some_and(|age| age < ON_STOP_MIN_INTERVAL)
+        {
+            lock(rt).push(
+                Stream::Mcsm,
+                tr!(
+                    "💾 Sauvegarde à l'arrêt ignorée : la dernière date de moins de 10 minutes",
+                    "💾 Backup on stop skipped: the last one is less than 10 minutes old"
+                )
+                .into(),
+            );
+            return;
+        }
+        lock(rt).push(
+            Stream::Mcsm,
+            tr!("💾 Sauvegarde à l'arrêt…", "💾 Backing up on stop…").into(),
+        );
+        let title = trf!("Sauvegarde à l'arrêt de {}", "Backup on stop of {}", id.0);
+        let line = match self.tracked(title, |step| self.backup(&id.0, step)) {
+            Ok(file) => trf!(
+                "💾 Sauvegarde à l'arrêt : {}",
+                "💾 Backup on stop: {}",
+                file.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            Err(e) => trf!(
+                "✖ Sauvegarde à l'arrêt impossible : {e}",
+                "✖ Backup on stop failed: {e}"
+            ),
+        };
+        lock(rt).push(Stream::Mcsm, line);
+        self.notify();
+    }
+
+    /// Une sauvegarde (ou une restauration) de ce serveur est-elle en cours ?
+    pub(super) fn backup_running(&self, id: &ServerId) -> bool {
+        lock(&self.backups_running).contains(id)
+    }
+
+    /// Restaure une sauvegarde, serveur arrêté. L'état actuel est d'abord sauvegardé
+    /// (`…-pre-restore.zip`) : une restauration se défait en restaurant cette copie.
+    /// Renvoie le chemin de cette copie.
+    ///
+    /// # Errors
+    /// Serveur en marche, sauvegarde introuvable ou illisible, place insuffisante, ou échec
+    /// de la restauration (le serveur garde alors son état actuel).
+    pub fn restore_backup(
+        &self,
+        key: &str,
+        file: &str,
+        scope: RestoreScope,
+        step: &dyn Fn(&str),
+    ) -> Result<PathBuf> {
+        let (id, entry) = self.entry(key)?;
+        // Pris avant de lire l'état : `launch` refuse de démarrer tant qu'il est tenu.
+        let _busy = BackupGuard::take(self, &id)?;
+        // Le second test couvre un serveur lancé par une autre instance de MCSM (interface
+        // ouverte pendant un `mcsm backup restore`) ou resté actif après un arrêt brutal.
+        if self.state(&id).is_alive() || super::process::process_running_in(&entry.dir).is_some() {
+            return Err(Error::Invalid(trf!(
+                "arrête « {} » avant de restaurer une sauvegarde",
+                "stop “{}” before restoring a backup",
+                entry.config.name
+            )));
+        }
+        let dest = self.backup_dir(&id);
+        let zip = backup::find(&dest, file)?;
+        crate::archive::open(&zip)?;
+        let worlds = match scope {
+            RestoreScope::All => None,
+            RestoreScope::World => Some(world_dirs(&entry)?),
+        };
+        if crate::metrics::disk_free(&dest).is_some_and(|free| free < MIN_FREE_FOR_BACKUP) {
+            return Err(Error::Invalid(
+                tr!("moins de 2 Gio libres : restauration refusée (la copie de l'état actuel n'aurait pas la place)", "less than 2 GiB free: restore refused (there is no room to copy the current state first)").into(),
+            ));
+        }
+        step(tr!("Copie de l'état actuel", "Copying the current state"));
+        let safety = backup::create_tagged(&entry.dir, &dest, &id.0, true)?;
+        let _rotated = backup::prune(&dest, &id.0, entry.config.backup.keep);
+        step(&trf!("Restauration de {file}", "Restoring {file}"));
+        let room = crate::metrics::disk_free(&entry.dir)
+            .map_or(u64::MAX, |free| free.saturating_sub(MIN_FREE_FOR_BACKUP));
+        let safety_name = safety
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        backup::restore(&entry.dir, &zip, worlds.as_deref(), room).map_err(|e| {
+            Error::Invalid(trf!(
+                "restauration annulée : {e} — copie de l'état d'avant : {safety_name}",
+                "restore cancelled: {e} — copy of the previous state: {safety_name}"
+            ))
+        })?;
+        // Une ancienne configuration peut viser un port pris depuis par un autre serveur.
+        if let Ok((_, restored)) = self.entry(key)
+            && let Err(e) = self.reassign_port_if_taken(&id, &restored)
+        {
+            step(&trf!("⚠ Port non vérifié : {e}", "⚠ Port not checked: {e}"));
+        }
+        self.notify();
+        Ok(safety)
+    }
+
+    /// Supprime une sauvegarde.
+    ///
+    /// # Errors
+    /// Sauvegarde introuvable, ou en cours d'utilisation par une restauration.
+    pub fn delete_backup(&self, key: &str, file: &str) -> Result<()> {
+        let (id, _) = self.entry(key)?;
+        let _busy = BackupGuard::take(self, &id)?;
+        backup::delete(&self.backup_dir(&id), file)?;
+        self.notify();
+        Ok(())
+    }
+
+    /// Règle la rotation et la sauvegarde à l'arrêt (rotation appliquée à la prochaine
+    /// sauvegarde).
+    ///
+    /// # Errors
+    /// Valeur hors limites ou écriture de `mcsm.toml` impossible.
+    pub fn set_backup_policy(
+        &self,
+        key: &str,
+        keep: Option<u32>,
+        on_stop: Option<bool>,
+    ) -> Result<BackupPolicy> {
+        if keep.is_some_and(|k| k > backup::MAX_KEEP) {
+            return Err(Error::Invalid(trf!(
+                "rotation : {} sauvegardes au plus (0 = toutes les garder)",
+                "rotation: {} backups at most (0 = keep them all)",
+                backup::MAX_KEEP
+            )));
+        }
+        let (id, mut entry) = self.entry(key)?;
+        if let Some(keep) = keep {
+            entry.config.backup.keep = keep;
+        }
+        if let Some(on_stop) = on_stop {
+            entry.config.backup.on_stop = on_stop;
+        }
+        let policy = entry.config.backup;
+        crate::registry::save_config(&entry.dir, &entry.config)?;
+        if let Some(e) = lock(&self.registry).get_mut(&id) {
+            e.config = entry.config;
+        }
+        self.notify();
+        Ok(policy)
+    }
+}
+
+/// Dossiers du monde, relatifs au dossier du serveur : `universe` pour Hytale ; pour
+/// Minecraft, `level-name` (défaut `world`) et ses dimensions séparées de Paper/Spigot.
+///
+/// # Errors
+/// `level-name` qui sort du dossier du serveur.
+fn world_dirs(entry: &crate::registry::Entry) -> Result<Vec<PathBuf>> {
+    if is_hytale(entry) {
+        return Ok(vec![PathBuf::from("universe")]);
+    }
+    let text = super::config::read_config(&entry.dir, "server.properties").unwrap_or_default();
+    let props = crate::properties::Properties::parse(&text);
+    let level = props
+        .get("level-name")
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .unwrap_or("world");
+    if !crate::fsutil::is_contained(Path::new(level))
+        || crate::fsutil::normal_parts(Path::new(level)).is_empty()
+    {
+        return Err(Error::UnsafePath(level.to_owned()));
+    }
+    Ok(["", "_nether", "_the_end"]
+        .iter()
+        .map(|suffix| PathBuf::from(format!("{level}{suffix}")))
+        .collect())
 }
 
 /// Erreur d'E/S d'un outil de fichiers, nommée par le chemin relatif demandé : le chemin complet
@@ -206,4 +419,242 @@ fn hide_paths<T>(rel: &str, result: Result<T>) -> Result<T> {
         Error::Io { source, .. } => Error::Invalid(trf!("{rel} : {source}", "{rel}: {source}")),
         other => other,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::test_server;
+    use super::*;
+    use crate::manager::Settings;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn write(dir: &Path, rel: &str, text: &str) {
+        let path = dir.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn read(dir: &Path, rel: &str) -> Option<String> {
+        std::fs::read_to_string(dir.join(rel)).ok()
+    }
+
+    fn no_steps(_: &str) {}
+
+    /// Sauvegarde, puis attend la seconde suivante : deux sauvegardes ne portent jamais le
+    /// même horodatage (nom à la seconde).
+    fn backup_now(m: &Manager) -> String {
+        let file = m.backup("test", &no_steps).unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        file.file_name().unwrap().to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn restores_world_only_or_whole_server_and_can_be_undone() {
+        let (_root, m, dir) = test_server();
+        write(&dir, "world/level.dat", "v1");
+        write(&dir, "mods/a.jar", "a");
+        write(&dir, "server.properties", "server-port=25999\n");
+        let first = backup_now(&m);
+
+        write(&dir, "world/level.dat", "v2");
+        write(&dir, "world_nether/region.mca", "nether");
+        write(&dir, "mods/b.jar", "b");
+        std::fs::remove_file(dir.join("mods/a.jar")).unwrap();
+        write(&dir, "logs/latest.log", "journal");
+        m.set_backup_policy("test", Some(5), None).unwrap();
+
+        // Monde seul : le Nether apparu depuis disparaît, les mods ne bougent pas.
+        let safety = m
+            .restore_backup("test", &first, RestoreScope::World, &no_steps)
+            .unwrap();
+        assert!(safety.to_string_lossy().ends_with("-pre-restore.zip"));
+        assert_eq!(read(&dir, "world/level.dat").as_deref(), Some("v1"));
+        assert!(!dir.join("world_nether").exists());
+        assert!(dir.join("mods/b.jar").exists());
+        assert!(!dir.join("mods/a.jar").exists());
+        std::thread::sleep(Duration::from_millis(1100));
+
+        // Tout : mods remis, ajouts retirés ; journaux et réglages de MCSM conservés.
+        m.restore_backup("test", &first, RestoreScope::All, &no_steps)
+            .unwrap();
+        assert_eq!(read(&dir, "mods/a.jar").as_deref(), Some("a"));
+        assert!(!dir.join("mods/b.jar").exists());
+        assert_eq!(read(&dir, "logs/latest.log").as_deref(), Some("journal"));
+        assert_eq!(m.detail("test").unwrap().config.backup.keep, 5);
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| crate::fsutil::is_temporary(Path::new(&e.file_name())))
+            .collect();
+        assert_eq!(leftovers.len(), 0, "{leftovers:?}");
+
+        // La copie d'avant restauration défait la dernière restauration.
+        let backups = m.backups("test").unwrap();
+        assert_eq!(backups.iter().filter(|b| b.pre_restore).count(), 2);
+        let undo = backups.iter().find(|b| b.pre_restore).unwrap().name.clone();
+        m.restore_backup("test", &undo, RestoreScope::All, &no_steps)
+            .unwrap();
+        assert!(dir.join("mods/b.jar").exists());
+        assert!(!dir.join("mods/a.jar").exists());
+        assert_eq!(read(&dir, "world/level.dat").as_deref(), Some("v1"));
+    }
+
+    #[test]
+    fn restore_refuses_bad_names_and_unsafe_worlds() {
+        let (root, m, dir) = test_server();
+        write(&dir, "world/level.dat", "v1");
+        backup_now(&m);
+        let outside = root.path().join("outside.zip");
+        std::fs::copy(m.backups("test").unwrap()[0].file.clone(), &outside).unwrap();
+        for bad in [
+            "../outside.zip",
+            "/etc/x.zip",
+            "sub/x.zip",
+            "absent.zip",
+            "x.txt",
+            "",
+        ] {
+            assert!(
+                m.restore_backup("test", bad, RestoreScope::All, &no_steps)
+                    .is_err(),
+                "{bad}"
+            );
+            assert!(m.delete_backup("test", bad).is_err(), "{bad}");
+        }
+        let name = m.backups("test").unwrap()[0].name.clone();
+        write(&dir, "server.properties", "level-name=../ailleurs\n");
+        assert!(matches!(
+            m.restore_backup("test", &name, RestoreScope::World, &no_steps),
+            Err(Error::UnsafePath(_))
+        ));
+        m.delete_backup("test", &name).unwrap();
+        assert_eq!(m.backups("test").unwrap(), []);
+    }
+
+    #[test]
+    fn world_restore_never_brings_back_mcsm_settings() {
+        let (_root, m, dir) = test_server();
+        write(&dir, "world/level.dat", "v1");
+        let first = backup_now(&m);
+        m.set_backup_policy("test", Some(5), None).unwrap();
+        // `level-name` qui désigne la configuration de MCSM : rien ne doit être remis.
+        write(&dir, "server.properties", "level-name=mcsm.toml\n");
+        assert!(
+            m.restore_backup("test", &first, RestoreScope::World, &no_steps)
+                .is_err()
+        );
+        assert_eq!(m.detail("test").unwrap().config.backup.keep, 5);
+        let on_disk = std::fs::read_to_string(dir.join("mcsm.toml")).unwrap();
+        assert!(on_disk.contains("keep = 5"), "{on_disk}");
+    }
+
+    #[test]
+    fn restore_refuses_while_a_process_runs_in_the_server_folder() {
+        let (_root, m, dir) = test_server();
+        write(&dir, "world/level.dat", "v1");
+        let first = backup_now(&m);
+        // Un serveur lancé hors de ce gestionnaire (autre instance, arrêt brutal de MCSM).
+        let mut other = std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(&dir)
+            .spawn()
+            .unwrap();
+        let refused = m.restore_backup("test", &first, RestoreScope::All, &no_steps);
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert!(refused.is_err());
+        m.restore_backup("test", &first, RestoreScope::All, &no_steps)
+            .unwrap();
+    }
+
+    #[test]
+    fn backup_rotation_keeps_the_newest() {
+        let (_root, m, _dir) = test_server();
+        m.set_backup_policy("test", Some(2), None).unwrap();
+        for _ in 0..3 {
+            backup_now(&m);
+        }
+        assert_eq!(m.backups("test").unwrap().len(), 2);
+        assert!(
+            m.set_backup_policy("test", Some(backup::MAX_KEEP + 1), None)
+                .is_err()
+        );
+    }
+
+    /// Faux Java : annonce le démarrage, puis s'arrête proprement à la commande `stop`.
+    fn fake_java(m: &Manager, dir: &Path) {
+        let java = dir.join("fake-java.sh");
+        std::fs::write(
+            &java,
+            "#!/bin/sh\necho 'Done (0.1s)! For help, type \"help\"'\nwhile read l; do [ \"$l\" = stop ] && exit 0; done\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write(dir, "eula.txt", "eula=true\n");
+        write(dir, "server.properties", "server-port=25998\n");
+        let config = m.detail("test").unwrap().config;
+        m.update_settings(
+            "test",
+            Settings {
+                memory: config.memory,
+                java_path: Some(java),
+                jvm_args: Vec::new(),
+                auto_restart: false,
+            },
+        )
+        .unwrap();
+    }
+
+    fn wait_for(what: impl Fn() -> bool) -> bool {
+        for _ in 0..100 {
+            if what() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    }
+
+    #[test]
+    fn backs_up_on_user_stop_only_and_blocks_start_meanwhile() {
+        let (_root, m, dir) = test_server();
+        fake_java(&m, &dir);
+        m.set_backup_policy("test", None, Some(true)).unwrap();
+
+        // Un redémarrage n'est pas un arrêt demandé : aucune sauvegarde.
+        m.start("test").unwrap();
+        assert_eq!(
+            m.wait_ready("test", Duration::from_secs(10)).unwrap(),
+            RunState::Running
+        );
+        assert!(
+            m.restore_backup("test", "x.zip", RestoreScope::All, &no_steps)
+                .is_err()
+        );
+        m.restart("test").unwrap();
+        assert_eq!(
+            m.wait_ready("test", Duration::from_secs(10)).unwrap(),
+            RunState::Running
+        );
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(m.backups("test").unwrap(), []);
+
+        m.stop("test").unwrap();
+        assert!(wait_for(|| m.backups("test").unwrap().len() == 1));
+
+        // Arrêt suivant moins de 10 minutes après : ignoré.
+        m.start("test").unwrap();
+        m.wait_ready("test", Duration::from_secs(10)).unwrap();
+        m.stop("test").unwrap();
+        assert!(wait_for(|| !m.state(&ServerId("test".into())).is_alive()));
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(m.backups("test").unwrap().len(), 1);
+
+        // Pendant une sauvegarde ou une restauration, le serveur ne démarre pas.
+        let busy = BackupGuard::take(&m, &ServerId("test".into())).unwrap();
+        assert!(m.start("test").is_err());
+        drop(busy);
+        m.start("test").unwrap();
+        m.kill("test").unwrap();
+    }
 }
