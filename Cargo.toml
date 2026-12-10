@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/mcsm-core", "crates/mcsm", "crates/mcsm-android"]
 
 [workspace.package]
-version = "1.0.3"
+version = "1.1.0"
 edition = "2024"
 license = "MIT"
 authors = ["BaRian29"]
