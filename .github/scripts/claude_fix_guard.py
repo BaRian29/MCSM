@@ -19,17 +19,35 @@ import os
 import re
 import subprocess
 import sys
-import tomllib
 
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+FIELD = re.compile(r'^(name|version|source) = "([^"\\]*)"$')
 
 
 def lock_packages(text):
-    """name -> liste triée de (version, source) d'un Cargo.lock."""
-    packages = {}
-    for pkg in tomllib.loads(text).get("package", []):
-        packages.setdefault(pkg["name"], []).append((pkg["version"], pkg.get("source")))
+    """name -> liste triée de (version, source) d'un Cargo.lock.
+
+    Lecture directe du format généré par Cargo (sans tomllib, absent avant Python 3.11) :
+    une table [[package]] par crate, avec name, version et source sur des lignes à elles.
+    """
+    packages, current = {}, None
+
+    def flush():
+        if current is not None:
+            if "name" not in current or "version" not in current:
+                raise ValueError(f"paquet incomplet dans Cargo.lock : {current}")
+            packages.setdefault(current["name"], []).append(
+                (current["version"], current.get("source")))
+
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            flush()
+            current = {} if line == "[[package]]" else None
+        elif current is not None and (field := FIELD.match(line)):
+            current[field[1]] = field[2]
+    flush()
     return {name: sorted(v) for name, v in packages.items()}
 
 

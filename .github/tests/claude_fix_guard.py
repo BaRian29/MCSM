@@ -25,6 +25,23 @@ def check(label, problems, expect_safe):
         sys.exit(f"{label} : attendu {'sûr' if expect_safe else 'refusé'}, obtenu {problems}")
 
 
+# Le vrai Cargo.lock du dépôt se lit sans tomllib (Python 3.10 de la CI) et donne les mêmes
+# paquets que le lecteur TOML de référence quand il est disponible.
+real = (pathlib.Path(__file__).resolve().parents[2] / "Cargo.lock").read_text()
+packages = guard.lock_packages(real)
+if packages.get("mcsm-core", [(None, "?")])[0][1] is not None or "serde" not in packages:
+    sys.exit(f"Cargo.lock mal lu : {len(packages)} crates")
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+if tomllib:
+    expected = {}
+    for pkg in tomllib.loads(real)["package"]:
+        expected.setdefault(pkg["name"], []).append((pkg["version"], pkg.get("source")))
+    if packages != {name: sorted(v) for name, v in expected.items()}:
+        sys.exit("Cargo.lock : lecture différente de tomllib")
+
 base = lock(("mcsm", "1.0.3", None), ("serde", "1.0.200"), ("egui", "0.38.1"), ("old", "2.0.0"))
 check("corrective", guard.lock_problems(base, lock(("mcsm", "1.0.3", None), ("serde", "1.0.201"),
       ("egui", "0.38.2"), ("old", "2.0.0"))), True)
