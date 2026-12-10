@@ -351,7 +351,7 @@ impl Manager {
             loader_version: entry.config.flavor.loader_version(),
             state,
             players,
-            port: ports::configured_port(entry),
+            port: ports::configured_port(entry).ok().flatten(),
             dir: entry.dir.clone(),
         }
     }
