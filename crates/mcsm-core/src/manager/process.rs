@@ -353,11 +353,7 @@ impl Manager {
         if !guard.state.is_alive() {
             return Err(Error::NotRunning(entry.config.name));
         }
-        guard.push(Stream::Mcsm, format!("> {command}"));
-        guard.write_line(command).at(&entry.dir)?;
-        if guard.auth_file.is_some() && command.to_ascii_lowercase().starts_with("auth login") {
-            guard.login_requested = Some(Instant::now());
-        }
+        guard.send_command(command).at(&entry.dir)?;
         drop(guard);
         self.notify();
         Ok(())
@@ -473,6 +469,30 @@ pub fn is_forbidden_in_command(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_successful_login_command_arms_hytale_authentication() {
+        use std::os::fd::OwnedFd;
+        let (_root, m, dir) = super::super::tests::test_server();
+        let rt = m.runtime(&ServerId::from("test"));
+        {
+            let mut guard = lock(&rt);
+            guard.state = RunState::Running;
+            guard.auth_file = Some(dir.join(hytale::AUTH_FILE));
+            guard.persist_sent = true;
+        }
+        assert!(m.send_command("test", "auth login device").is_err());
+        assert!(lock(&rt).login_requested.is_none());
+        let (_reader, writer) = std::io::pipe().unwrap();
+        lock(&rt).stdin = Some(OwnedFd::from(writer).into());
+        m.send_command("test", "auth loginOther").unwrap();
+        assert!(lock(&rt).login_requested.is_none());
+        m.send_command("test", "/AUTH  LOGIN DEVICE").unwrap();
+        let guard = lock(&rt);
+        assert!(guard.login_requested.is_some());
+        assert!(!guard.persist_sent);
+        drop(guard);
+    }
 
     #[test]
     fn reading_a_stopped_server_keeps_only_the_requested_log_tail() {

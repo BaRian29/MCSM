@@ -205,6 +205,23 @@ impl Runtime {
         }
     }
 
+    /// Commande saisie dans la console ou envoyée par le bouton de connexion.
+    pub(super) fn send_command(&mut self, command: &str) -> std::io::Result<()> {
+        self.push(Stream::Mcsm, format!("> {command}"));
+        self.write_line(command)?;
+        let mut words = command.split_ascii_whitespace();
+        if self.auth_file.is_some()
+            && words.next().is_some_and(|s| s.eq_ignore_ascii_case("auth"))
+            && words
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case("login"))
+        {
+            self.persist_sent = false;
+            self.login_requested = Some(Instant::now());
+        }
+        Ok(())
+    }
+
     pub(super) fn write_line(&mut self, line: &str) -> std::io::Result<()> {
         let stdin = self
             .stdin
