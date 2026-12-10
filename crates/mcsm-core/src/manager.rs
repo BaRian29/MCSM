@@ -3,10 +3,9 @@
 use crate::tr;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -39,7 +38,6 @@ pub use process::is_forbidden_in_command;
 
 use runtime::Runtime;
 
-const LOG_CAPACITY: usize = 5000;
 const STOP_GRACE: Duration = Duration::from_secs(60);
 const MAX_AUTO_RESTARTS: u32 = 3;
 
@@ -92,15 +90,6 @@ pub struct ServerDetail {
 }
 
 type Notify = Box<dyn Fn() + Send + Sync>;
-
-/// Vue instantanée de l'exécution d'un serveur.
-#[derive(Debug, Default)]
-struct Snapshot {
-    state: RunState,
-    players: Vec<String>,
-    pid: Option<u32>,
-    started_at: Option<Instant>,
-}
 
 /// Point d'entrée unique pour toutes les opérations.
 pub struct Manager {
@@ -341,25 +330,20 @@ impl Manager {
         Arc::clone(lock(&self.runtimes).entry(id.clone()).or_default())
     }
 
-    fn snapshot(&self, id: &ServerId) -> Snapshot {
+    /// Consultation sans créer de console pour un serveur jamais démarré.
+    /// Ne pas garder le verrou de la table pendant la lecture d'un serveur.
+    fn read_runtime<T: Default>(&self, id: &ServerId, read: impl FnOnce(&Runtime) -> T) -> T {
         let runtime = lock(&self.runtimes).get(id).map(Arc::clone);
-        runtime.map_or_else(Snapshot::default, |rt| {
-            let rt = lock(&rt);
-            Snapshot {
-                state: rt.state,
-                players: rt.players.iter().cloned().collect(),
-                pid: rt.child.as_ref().map(Child::id),
-                started_at: rt.started_at,
-            }
-        })
+        runtime.map_or_else(T::default, |rt| read(&lock(&rt)))
     }
 
     fn state(&self, id: &ServerId) -> RunState {
-        self.snapshot(id).state
+        self.read_runtime(id, |rt| rt.state)
     }
 
     fn summarize(&self, id: &ServerId, entry: &Entry) -> ServerSummary {
-        let Snapshot { state, players, .. } = self.snapshot(id);
+        let (state, players) =
+            self.read_runtime(id, |rt| (rt.state, rt.players.iter().cloned().collect()));
         let port = entry.config.launch.port().or_else(|| {
             std::fs::read_to_string(entry.dir.join("server.properties"))
                 .ok()
@@ -397,15 +381,9 @@ impl Manager {
     /// Serveur inconnu.
     pub fn detail(&self, key: &str) -> Result<ServerDetail> {
         let (id, entry) = self.entry(key)?;
-        let Snapshot {
-            pid, started_at, ..
-        } = self.snapshot(&id);
-        // Verrou relâché avant de construire le détail (summarize le reprend).
-        let (auth_url, observed) = {
-            let rt = self.runtime(&id);
-            let guard = lock(&rt);
-            (guard.auth_url.clone(), guard.auth_status)
-        };
+        let (pid, started_at, auth_url, observed) = self.read_runtime(&id, |rt| {
+            (rt.pid(), rt.started_at, rt.auth_url.clone(), rt.auth_status)
+        });
         let auth_status = is_hytale(&entry).then(|| match observed {
             // Rien vu depuis le démarrage : on se fie au fichier d'identifiants.
             hytale::AuthStatus::Unknown if entry.dir.join(hytale::AUTH_FILE).is_file() => {
@@ -429,7 +407,7 @@ impl Manager {
     fn java_for(&self, config: &ServerConfig) -> Result<PathBuf> {
         config.java_path.clone().map_or_else(
             || {
-                let javas = self.javas();
+                let javas = lock(&self.javas);
                 config.java_major.map_or_else(
                     || {
                         javas

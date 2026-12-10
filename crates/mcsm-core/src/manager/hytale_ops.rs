@@ -41,14 +41,14 @@ impl Manager {
             tr!("🔑 Authentification Hytale demandée — les identifiants seront enregistrés chiffrés dès l'autorisation", "🔑 Hytale authentication requested — the credentials will be saved encrypted as soon as it is authorized").into(),
         );
         guard.push(Stream::Mcsm, "> auth login device".into());
-        guard.persist_sent = false;
-        guard.login_requested = Some(std::time::Instant::now());
         guard
             .write_line("auth login device")
             .map_err(|e| Error::Io {
                 path: entry.dir.clone(),
                 source: e,
             })?;
+        guard.persist_sent = false;
+        guard.login_requested = Some(std::time::Instant::now());
         drop(guard);
         self.notify();
         Ok(())

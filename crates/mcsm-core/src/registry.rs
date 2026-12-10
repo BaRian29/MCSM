@@ -186,7 +186,7 @@ impl Registry {
     /// [`Error::UnknownServer`].
     pub fn resolve(&self, key: &str) -> Result<(&ServerId, &Entry)> {
         self.entries
-            .get_key_value(&ServerId(key.to_owned()))
+            .get_key_value(key)
             .or_else(|| {
                 self.entries
                     .iter()

@@ -2,12 +2,11 @@
 
 use crate::trf;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
 
-use super::{Manager, ServerMetrics, lock};
+use super::{Manager, Runtime, ServerMetrics, lock};
 use crate::error::{Error, Result};
 use crate::metrics;
 use crate::model::{CpuAllocation, ServerId, Stream};
@@ -43,41 +42,35 @@ impl Manager {
     }
 
     pub(super) fn sample_all(&self) {
-        let running: Vec<(ServerId, u32, Option<PathBuf>)> = {
+        let running: HashMap<_, _> = {
             lock(&self.registry)
                 .iter()
                 .filter_map(|(id, e)| {
-                    let pid = self.snapshot(id).pid?;
+                    let pid = self.read_runtime(id, Runtime::pid)?;
                     // Le chemin Java ne sert qu'à créer un nouveau suivi (jcmd).
                     let known = lock(&self.trackers).get(id).is_some_and(|t| t.pid() == pid);
-                    Some((
-                        id.clone(),
-                        pid,
-                        (!known).then(|| self.java_for(&e.config).ok()).flatten(),
-                    ))
+                    let java = if known {
+                        None
+                    } else {
+                        self.java_for(&e.config).ok()
+                    };
+                    Some((id.clone(), (pid, java)))
                 })
                 .collect()
         };
         let mut trackers = lock(&self.trackers);
-        trackers.retain(|id, t| {
-            running
-                .iter()
-                .any(|(rid, pid, _)| rid == id && *pid == t.pid())
-        });
-        let fresh: Vec<(ServerId, Option<metrics::Live>)> = running
+        trackers.retain(|id, t| running.get(id).is_some_and(|(pid, _)| *pid == t.pid()));
+        let fresh: HashMap<_, _> = running
             .into_iter()
-            .map(|(id, pid, java)| {
+            .filter_map(|(id, (pid, java))| {
                 let tracker = trackers
                     .entry(id.clone())
                     .or_insert_with(|| metrics::Tracker::new(pid, java));
-                (id, tracker.sample())
+                tracker.sample().map(|sample| (id, sample))
             })
             .collect();
         drop(trackers);
-        let mut live = lock(&self.live);
-        live.clear();
-        live.extend(fresh.into_iter().filter_map(|(id, l)| l.map(|l| (id, l))));
-        drop(live);
+        *lock(&self.live) = fresh;
         self.notify();
     }
 
@@ -88,7 +81,7 @@ impl Manager {
     pub fn metrics(&self, key: &str) -> Result<ServerMetrics> {
         let (id, entry) = self.entry(key)?;
         let live = lock(&self.live).get(&id).cloned();
-        let started = self.snapshot(&id).started_at;
+        let started = self.read_runtime(&id, |rt| rt.started_at);
         let findings = live.as_ref().map_or_else(Vec::new, |l| {
             metrics::diagnose(
                 l,
@@ -129,7 +122,7 @@ impl Manager {
         if let Some(e) = lock(&self.registry).get_mut(&id) {
             e.config.cpu = entry.config.cpu.clone();
         }
-        if let Some(pid) = self.snapshot(&id).pid {
+        if let Some(pid) = self.read_runtime(&id, Runtime::pid) {
             let list = topology::format_cpu_list(entry.config.cpu.cores().unwrap_or(&online));
             let out = Command::new("taskset")
                 .args(["-a", "-p", "-c", &list, &pid.to_string()])
