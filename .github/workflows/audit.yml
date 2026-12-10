@@ -1,6 +1,6 @@
 # Audit des dépendances : failles connues (base RustSec) dans Cargo.lock.
 #
-# À chaque modification de Cargo.lock, à chaque push sur master, et chaque lundi : une faille
+# Sur chaque pull request via CI, à chaque push sur master, et chaque lundi : une faille
 # publiée après coup dans une dépendance déjà utilisée est ainsi signalée sans attendre.
 # Seules les vulnérabilités font échouer l'audit ; les crates non maintenues ou retirées
 # restent des avertissements dans le journal.
@@ -9,8 +9,7 @@ name: Audit
 on:
   push:
     branches: [master]
-  pull_request:
-    paths: [Cargo.lock, "**/Cargo.toml"]
+  workflow_call:
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
