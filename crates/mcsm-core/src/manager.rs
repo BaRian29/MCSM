@@ -217,7 +217,6 @@ impl Manager {
     }
 
     /// Relit `config.toml` s'il a changé sur le disque (une autre instance, `mcsm host code`…).
-    /// Appelé à chaque requête distante : la date de modification évite de relire pour rien.
     fn reload_global(&self, global: &mut (GlobalConfig, Option<SystemTime>)) {
         let stamp = config_mtime(&self.paths);
         if stamp != global.1
@@ -234,9 +233,11 @@ impl Manager {
     pub fn update_global(&self, f: impl FnOnce(&mut GlobalConfig)) -> Result<()> {
         let mut global = lock(&self.global);
         self.reload_global(&mut global);
-        f(&mut global.0);
-        global.0.save(&self.paths)?;
-        global.1 = config_mtime(&self.paths);
+        // Ne publier les nouveaux réglages en mémoire qu'une fois l'écriture réussie.
+        let mut next = global.0.clone();
+        f(&mut next);
+        next.save(&self.paths)?;
+        *global = (next, config_mtime(&self.paths));
         drop(global);
         Ok(())
     }
@@ -470,5 +471,20 @@ fn content_kind(entry: &Entry) -> Option<ContentKind> {
         FlavorKind::Custom if entry.dir.join("mods").is_dir() => Some(ContentKind::Mods),
         FlavorKind::Custom if entry.dir.join("plugins").is_dir() => Some(ContentKind::Plugins),
         kind => kind.content(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_save_keeps_previous_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = Manager::open(Paths::rooted(dir.path())).unwrap();
+        let before = m.global();
+        std::fs::create_dir(m.paths().config_file()).unwrap();
+        assert!(m.update_global(|g| g.remote.enabled = true).is_err());
+        assert_eq!(m.global(), before);
     }
 }

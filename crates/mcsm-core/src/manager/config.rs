@@ -7,6 +7,14 @@ use crate::properties::Properties;
 use crate::registry;
 use crate::trf;
 
+/// Seul un fichier absent autorise à repartir d'une configuration vide.
+fn read_config(file: &std::path::Path) -> Result<String> {
+    match std::fs::read_to_string(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        result => result.at(file),
+    }
+}
+
 impl Manager {
     // ---------------------------------------------------------------- configuration
 
@@ -17,24 +25,28 @@ impl Manager {
     pub fn accept_eula(&self, key: &str) -> Result<()> {
         let (_, entry) = self.entry(key)?;
         let file = entry.dir.join("eula.txt");
-        std::fs::write(
+        crate::fsutil::write_atomic(
             &file,
-            "# Acceptée via MCSM — https://aka.ms/MinecraftEULA\neula=true\n",
+            "# Acceptée via MCSM — https://aka.ms/MinecraftEULA\neula=true\n".as_bytes(),
+            0o644,
         )
-        .at(&file)
     }
 
     /// Contenu de `server.properties`.
     ///
     /// # Errors
-    /// Serveur inconnu.
+    /// Serveur inconnu ou configuration illisible.
     pub fn properties(&self, key: &str) -> Result<Vec<(String, String)>> {
         let (_, entry) = self.entry(key)?;
         if is_hytale(&entry) {
-            return std::fs::read_to_string(entry.dir.join(hytale::CONFIG))
-                .map_or_else(|_| Ok(Vec::new()), |t| hytale::json_properties(&t));
+            let text = read_config(&entry.dir.join(hytale::CONFIG))?;
+            return if text.is_empty() {
+                Ok(Vec::new())
+            } else {
+                hytale::json_properties(&text)
+            };
         }
-        let text = std::fs::read_to_string(entry.dir.join("server.properties")).unwrap_or_default();
+        let text = read_config(&entry.dir.join("server.properties"))?;
         Ok(Properties::parse(&text)
             .entries()
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
@@ -61,7 +73,7 @@ impl Manager {
         }
         if is_hytale(&entry) {
             let file = entry.dir.join(hytale::CONFIG);
-            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let text = read_config(&file)?;
             let out = hytale::apply_json_properties(&text, changes)?;
             crate::fsutil::write_atomic(&file, out.as_bytes(), 0o644)?;
             self.notify();
@@ -78,7 +90,7 @@ impl Manager {
             )));
         }
         // Deux serveurs ne partagent jamais un port.
-        if let Some((_, value)) = changes.iter().find(|(k, _)| k == "server-port") {
+        if let Some((_, value)) = changes.iter().rev().find(|(k, _)| k == "server-port") {
             let port = value.trim().parse::<u16>().map_err(|_| {
                 Error::Invalid(trf!(
                     "server-port : « {value} » n'est pas un port (1 à 65535)",
@@ -88,7 +100,7 @@ impl Manager {
             self.ensure_port_free(port, Some(&id))?;
         }
         let file = entry.dir.join("server.properties");
-        let mut props = Properties::parse(&std::fs::read_to_string(&file).unwrap_or_default());
+        let mut props = Properties::parse(&read_config(&file)?);
         for (k, v) in changes {
             props.set(k, v);
         }
@@ -113,5 +125,31 @@ impl Manager {
         }
         self.notify();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::Paths;
+
+    #[test]
+    fn editing_unreadable_properties_preserves_the_original() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(root.path());
+        let dir = paths.servers_dir.join("test");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("server.jar"), []).unwrap();
+        let file = dir.join("server.properties");
+        let bytes = b"motd=\xff\n";
+        std::fs::write(&file, bytes).unwrap();
+        let manager = Manager::open(paths).unwrap();
+        manager.import_existing(&dir, None).unwrap();
+        let change = [("pvp".into(), "true".into())];
+        assert!(manager.set_properties("test", &change).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        std::fs::remove_file(&file).unwrap();
+        manager.set_properties("test", &change).unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "pvp=true\n");
     }
 }

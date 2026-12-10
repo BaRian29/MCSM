@@ -151,10 +151,10 @@ impl Properties {
         Self { lines }
     }
 
-    /// Valeur d'une clé.
+    /// Comme Java, retenir la dernière occurrence d'une clé dupliquée.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.lines.iter().find_map(|line| match line {
+        self.lines.iter().rev().find_map(|line| match line {
             Line::Entry { key: k, value, .. } if k == key => Some(value.as_str()),
             Line::Entry { .. } | Line::Raw(_) => None,
         })
@@ -162,7 +162,7 @@ impl Properties {
 
     /// Définit (ou ajoute) une clé ; la valeur sera échappée à l'écriture.
     pub fn set(&mut self, key: &str, value: &str) {
-        let existing = self.lines.iter_mut().find_map(|line| match line {
+        let existing = self.lines.iter_mut().rev().find_map(|line| match line {
             Line::Entry {
                 key: k, value, raw, ..
             } if k == key => Some((value, raw)),
@@ -243,6 +243,14 @@ mod tests {
         let again = Properties::parse(&text);
         assert_eq!(again.get("motd"), Some("Salut\\"));
         assert_eq!(again.get("white-list"), Some("true"));
+    }
+
+    #[test]
+    fn last_duplicate_controls_the_port_even_after_an_edit() {
+        let mut props = Properties::parse("server-port=25565\nserver\\u002dport: 25566\n");
+        assert_eq!(props.port(), Some(25566));
+        props.set("server-port", "25567");
+        assert_eq!(props.render(), "server-port=25565\nserver-port=25567\n");
     }
 
     #[test]
