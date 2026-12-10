@@ -432,7 +432,8 @@ pub fn for_limited_role(req: &Request, response: &mut Value) {
                 }
             }
             Request::ReadFile { path, .. } => {
-                let whole = is_secret_file(Path::new(path));
+                let whole =
+                    crate::files::check_relative(path).map_or(true, |rel| is_secret_file(&rel));
                 if let Some(content) = data.get_mut("content") {
                     let redacted = content.as_str().map(|text| {
                         if whole {
@@ -606,6 +607,22 @@ mod tests {
         };
         for_limited_role(&req, &mut resp);
         assert!(!resp.to_string().contains("a1b2c3"));
+    }
+
+    #[test]
+    fn file_masking_uses_the_same_path_as_the_reader() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(".env"), "private-value").unwrap();
+        for path in [".env", "./.env", " .env "] {
+            let file = crate::files::read(root.path(), path).unwrap();
+            let req = Request::ReadFile {
+                server: "test".into(),
+                path: path.into(),
+            };
+            let mut response = json!({"ok": true, "data": file});
+            for_limited_role(&req, &mut response);
+            assert!(!response.to_string().contains("private-value"));
+        }
     }
 
     #[test]

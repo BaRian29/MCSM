@@ -179,7 +179,11 @@ fn hostname() -> String {
 /// Réglages relus sur disque : un code régénéré par une autre instance (`mcsm host code`)
 /// révoque aussitôt les sessions de l'hôte en cours d'exécution.
 fn current_settings(m: &Manager) -> HostSettings {
-    crate::registry::GlobalConfig::load(m.paths()).map_or_else(|_| m.global().remote, |g| g.remote)
+    // Si les droits ne sont plus vérifiables, refuser la connexion plutôt que de
+    // réutiliser des autorisations en cache. Par défaut, aucun code n'est actif.
+    crate::registry::GlobalConfig::load(m.paths())
+        .unwrap_or_default()
+        .remote
 }
 
 /// Code Admin accepté depuis cette adresse ? Hors du réseau local ou d'un VPN, seulement si
@@ -699,6 +703,9 @@ fn session(
     // auquel le client envoie ses octets (poignée de main TLS comprise).
     let Some(m) = manager.upgrade() else { return };
     let settings = current_settings(&m);
+    if !settings.enabled {
+        return;
+    }
     let journal = Journal::new(&m);
     drop(m);
     let Some(deadline) = auth_deadline(
@@ -929,6 +936,35 @@ pub fn serve(manager: &Arc<Manager>) -> Result<Listener> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_session_checks_permissions_on_disk_and_fails_closed() {
+        use crate::remote::{Client, Profile, verifier_of};
+        let root = tempfile::tempdir().unwrap();
+        let m = Manager::open(crate::Paths::rooted(root.path())).unwrap();
+        m.update_global(|g| {
+            g.remote.enabled = true;
+            g.remote.bind = "127.0.0.1:0".into();
+            g.remote.verifier = verifier_of(&[1; 32]);
+        })
+        .unwrap();
+        let listener = serve(&m).unwrap();
+        let profile = Profile {
+            name: "test".into(),
+            address: listener.addr.to_string(),
+            fingerprint: listener.fingerprint.clone(),
+            token: "01".repeat(32),
+            role: None,
+        };
+        let mut client = Client::connect(&profile, Some(Duration::from_secs(5))).unwrap();
+        client.call(&Request::ClearJobs).unwrap();
+        m.update_global(|g| g.remote.set_role("initial", Role::Viewer))
+            .unwrap();
+        assert!(client.call(&Request::ClearJobs).is_err());
+        assert_eq!(client.call(&Request::ListServers).unwrap(), json!([]));
+        std::fs::write(m.paths().config_file(), "[remote").unwrap();
+        assert!(client.call(&Request::ListServers).is_err());
+    }
 
     #[test]
     fn sessions_are_capped_per_address() {
