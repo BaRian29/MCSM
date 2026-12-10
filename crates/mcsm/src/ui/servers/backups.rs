@@ -52,7 +52,7 @@ pub(super) fn backups(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
     ui.add_space(6.0);
     policy(app, ui, s);
     ui.add_space(6.0);
-    list(app, ui);
+    list(app, ui, s);
     restore_dialog(app, ui.ctx(), s);
     delete_dialog(app, ui.ctx(), s);
 }
@@ -155,7 +155,7 @@ fn name_of(b: &BackupInfo) -> String {
     }
 }
 
-fn list(app: &mut App, ui: &mut egui::Ui) {
+fn list(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
     let list = app.server_view.backups.value.clone().unwrap_or_default();
     if app.server_view.backups.value.is_none() && app.server_view.backups.is_loading() {
         ui.spinner();
@@ -168,8 +168,10 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
     let manage = app.supports(FEATURE);
     let can_restore = manage && app.can("restore_backup");
     let can_delete = manage && app.can("delete_backup");
+    let can_pin = manage && app.can("pin_backup");
+    let mut pin = None;
     egui::Grid::new("backups")
-        .num_columns(4)
+        .num_columns(5)
         .striped(true)
         .spacing([16.0, 6.0])
         .show(ui, |ui| {
@@ -177,6 +179,13 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
                 let name = name_of(b);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&name).monospace());
+                    if b.pinned {
+                        theme::badge(ui, tr!("📌 épinglée", "📌 pinned"), theme::WARN)
+                            .on_hover_text(tr!(
+                                "Jamais supprimée par la rotation, et hors du compte des sauvegardes gardées.",
+                                "Never deleted by rotation, and not counted among the kept backups."
+                            ));
+                    }
                     if b.pre_restore {
                         theme::badge(ui, tr!("avant restauration", "before restore"), theme::ACCENT_2)
                             .on_hover_text(tr!(
@@ -196,6 +205,22 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
                 {
                     app.server_view.confirm_restore = Some((name.clone(), RestoreScope::All));
                 }
+                let pin_label = if b.pinned { tr!("Désépingler", "Unpin") } else { "📌" };
+                if ui
+                    .add_enabled(can_pin, egui::Button::new(pin_label))
+                    .on_hover_text(if b.pinned {
+                        tr!("La rotation pourra de nouveau la supprimer", "Rotation may delete it again")
+                    } else {
+                        tr!("Épingler : la rotation ne la supprimera jamais", "Pin: rotation will never delete it")
+                    })
+                    .on_disabled_hover_text(tr!(
+                        "Épingler demande un code Admin.",
+                        "Pinning needs an Admin code."
+                    ))
+                    .clicked()
+                {
+                    pin = Some((name.clone(), !b.pinned));
+                }
                 if ui
                     .add_enabled(can_delete, egui::Button::new("🗑"))
                     .on_hover_text(tr!("Supprimer cette sauvegarde", "Delete this backup"))
@@ -206,6 +231,18 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
                 ui.end_row();
             }
         });
+    if let Some((file, pinned)) = pin {
+        let r = app.target.pin_backup(&s.id.0, &file, pinned);
+        app.report(
+            if pinned {
+                tr!("Sauvegarde épinglée", "Backup pinned")
+            } else {
+                tr!("Sauvegarde désépinglée", "Backup unpinned")
+            },
+            r,
+        );
+        app.server_view.backups = super::Refresh::default();
+    }
 }
 
 fn restore_dialog(app: &mut App, ctx: &egui::Context, s: &ServerSummary) {

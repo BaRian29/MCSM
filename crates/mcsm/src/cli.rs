@@ -102,11 +102,13 @@ pub fn backups(target: &Target, server: &str) -> anyhow::Result<()> {
         } else {
             b.name
         };
-        let tag = if b.pre_restore {
-            tr!("  (avant restauration)", "  (before restore)")
-        } else {
-            ""
-        };
+        let mut tag = String::new();
+        if b.pinned {
+            tag.push_str(tr!("  📌 épinglée", "  📌 pinned"));
+        }
+        if b.pre_restore {
+            tag.push_str(tr!("  (avant restauration)", "  (before restore)"));
+        }
         println!(
             "{:<48} {:>10}{tag}",
             terminal_safe(&name),

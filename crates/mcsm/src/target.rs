@@ -208,6 +208,19 @@ impl Target {
         }
     }
 
+    pub fn pin_backup(&self, server: &str, file: &str, pinned: bool) -> Result<()> {
+        match self {
+            Self::Local(m) => m.pin_backup(server, file, pinned),
+            Self::Remote(l) => l
+                .call(&Request::PinBackup {
+                    server: server.to_owned(),
+                    file: file.to_owned(),
+                    pinned,
+                })
+                .map(drop),
+        }
+    }
+
     pub fn set_backup_policy(&self, server: &str, policy: BackupPolicy) -> Result<()> {
         match self {
             Self::Local(m) => m

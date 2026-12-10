@@ -162,6 +162,21 @@ fn backup_cmd(server: impl Fn() -> Arg) -> Command {
                 .arg(file()),
         )
         .subcommand(
+            Command::new("pin")
+                .about(tr!(
+                    "Épingle une sauvegarde : la rotation ne la supprime jamais",
+                    "Pin a backup: rotation never deletes it"
+                ))
+                .arg(server())
+                .arg(file())
+                .arg(
+                    Arg::new("off")
+                        .long("off")
+                        .action(ArgAction::SetTrue)
+                        .help(tr!("Désépingler", "Unpin")),
+                ),
+        )
+        .subcommand(
             Command::new("policy")
                 .about(tr!(
                     "Rotation et sauvegarde à l'arrêt",
@@ -216,6 +231,14 @@ fn backup(target: &cli::Target, m: &ArgMatches) -> anyhow::Result<()> {
             &Request::DeleteBackup {
                 server: arg(b, "server"),
                 file: arg(b, "file"),
+            },
+        ),
+        Some(("pin", b)) => cli::simple(
+            target,
+            &Request::PinBackup {
+                server: arg(b, "server"),
+                file: arg(b, "file"),
+                pinned: !b.get_flag("off"),
             },
         ),
         Some(("policy", b)) => cli::simple(

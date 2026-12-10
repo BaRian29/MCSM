@@ -172,6 +172,9 @@ fn row(ui: &mut egui::Ui, ops: &mut Ops<'_>, tab: &Tab<'_>, state: &mut State, b
         ui.label(RichText::new(&name).monospace().small());
         ui.horizontal_wrapped(|ui| {
             ui.label(theme::muted(crate::server::size(b.size_bytes)));
+            if b.pinned {
+                theme::badge(ui, tr!("📌 épinglée", "📌 pinned"), theme::WARN);
+            }
             if b.pre_restore {
                 theme::badge(
                     ui,
@@ -187,24 +190,7 @@ fn row(ui: &mut egui::Ui, ops: &mut Ops<'_>, tab: &Tab<'_>, state: &mut State, b
             Some(Pending::Delete(file)) if file == name => {
                 confirm_delete(ui, ops, tab, state, &file);
             }
-            _ if manage && (ops.can("restore_backup") || ops.can("delete_backup")) => {
-                ui.horizontal(|ui| {
-                    if ops.can("restore_backup")
-                        && ui
-                            .add(theme::button(tr!("↺ Restaurer…", "↺ Restore…")))
-                            .clicked()
-                    {
-                        state.pending = Some(Pending::Restore(name.clone(), RestoreScope::All));
-                    }
-                    if ops.can("delete_backup")
-                        && ui
-                            .add(theme::button(tr!("🗑 Supprimer…", "🗑 Delete…")))
-                            .clicked()
-                    {
-                        state.pending = Some(Pending::Delete(name.clone()));
-                    }
-                });
-            }
+            _ if manage => actions(ui, ops, tab, state, b, &name),
             _ => {}
         }
     });
@@ -293,6 +279,53 @@ fn confirm_delete(
             state.pending = None;
         } else if ui.add(theme::button(tr!("Annuler", "Cancel"))).clicked() {
             state.pending = None;
+        }
+    });
+}
+
+/// Boutons d'une sauvegarde, selon le rôle.
+fn actions(
+    ui: &mut egui::Ui,
+    ops: &mut Ops<'_>,
+    tab: &Tab<'_>,
+    state: &mut State,
+    b: &BackupInfo,
+    name: &str,
+) {
+    ui.horizontal_wrapped(|ui| {
+        if ops.can("restore_backup")
+            && ui
+                .add(theme::button(tr!("↺ Restaurer…", "↺ Restore…")))
+                .clicked()
+        {
+            state.pending = Some(Pending::Restore(name.to_owned(), RestoreScope::All));
+        }
+        let pin = if b.pinned {
+            tr!("Désépingler", "Unpin")
+        } else {
+            tr!("📌 Épingler", "📌 Pin")
+        };
+        if ops.can("pin_backup") && ui.add(theme::button(pin)).clicked() {
+            ops.send(
+                Request::PinBackup {
+                    server: tab.server.to_owned(),
+                    file: name.to_owned(),
+                    pinned: !b.pinned,
+                },
+                if b.pinned {
+                    tr!("Sauvegarde désépinglée", "Backup unpinned")
+                } else {
+                    tr!("Sauvegarde épinglée", "Backup pinned")
+                },
+                Refresh::Backups,
+            );
+        }
+        if ops.can("delete_backup")
+            && ui
+                .add(theme::button(tr!("🗑 Supprimer…", "🗑 Delete…")))
+                .clicked()
+        {
+            state.pending = Some(Pending::Delete(name.to_owned()));
         }
     });
 }

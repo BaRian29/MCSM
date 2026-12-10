@@ -677,7 +677,12 @@ mod tests {
         // Sauvegardes : créer et lister pour l'Opérateur ; restaurer, supprimer et régler la
         // rotation écrasent ou effacent des données : Admin seulement.
         assert!(Role::Operator.allows_op("backup") && Role::Viewer.allows_op("list_backups"));
-        for op in ["restore_backup", "delete_backup", "set_backup_policy"] {
+        for op in [
+            "restore_backup",
+            "delete_backup",
+            "pin_backup",
+            "set_backup_policy",
+        ] {
             assert!(
                 !Role::Operator.allows_op(op) && !Role::Viewer.allows_op(op),
                 "{op}"

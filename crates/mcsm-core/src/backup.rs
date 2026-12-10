@@ -20,6 +20,8 @@ pub const MAX_KEEP: u32 = 1000;
 /// (lancement, Java, mémoire, rotation) doit rester cohérente avec les bibliothèques actuelles,
 /// qui ne sont pas dans la sauvegarde, et les identifiants Hytale actuels restent valables.
 const PRESERVED: [&str; 3] = ["mcsm.toml", "auth.enc", "auth.key"];
+/// Liste des sauvegardes épinglées (un nom par ligne), dans le dossier des sauvegardes.
+const PINNED_FILE: &str = "pinned.txt";
 /// Nombre maximal de fichiers restaurés.
 const MAX_RESTORE_FILES: usize = 2_000_000;
 
@@ -75,6 +77,9 @@ pub struct BackupInfo {
     /// Copie faite automatiquement juste avant une restauration.
     #[serde(default)]
     pub pre_restore: bool,
+    /// Épinglée : jamais supprimée par la rotation, et hors du compte des sauvegardes gardées.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 /// Parcourt et compresse au fil de l'eau, sans garder la liste de tous les chemins.
@@ -160,6 +165,7 @@ fn create_archive(server_dir: &Path, dest_dir: &Path, dest: &Path) -> Result<()>
 /// Liste les sauvegardes d'un serveur, les plus récentes d'abord.
 #[must_use]
 pub fn list(dest_dir: &Path) -> Vec<BackupInfo> {
+    let pinned = pinned_names(dest_dir);
     let mut all: Vec<BackupInfo> = std::fs::read_dir(dest_dir)
         .into_iter()
         .flatten()
@@ -171,6 +177,7 @@ pub fn list(dest_dir: &Path) -> Vec<BackupInfo> {
                 size_bytes: e.metadata().map_or(0, |m| m.len()),
                 file: e.path(),
                 pre_restore: stamp_of(&name).is_some_and(|(_, pre)| pre),
+                pinned: pinned.contains(&name),
                 name,
             }
         })
@@ -219,7 +226,7 @@ pub fn prune(dest_dir: &Path, id: &str, keep: u32) -> Vec<PathBuf> {
     let mut regular: usize = 0;
     let mut pre: usize = 0;
     let mut removed = Vec::new();
-    for backup in list(dest_dir) {
+    for backup in list(dest_dir).into_iter().filter(|b| !b.pinned) {
         let excess = match made_by_mcsm(&backup.name, id) {
             Some(false) => {
                 regular = regular.saturating_add(1);
@@ -266,7 +273,68 @@ pub fn find(dest_dir: &Path, name: &str) -> Result<PathBuf> {
 /// Voir [`find`], ou suppression impossible.
 pub fn delete(dest_dir: &Path, name: &str) -> Result<()> {
     let path = find(dest_dir, name)?;
-    std::fs::remove_file(&path).at(&path)
+    std::fs::remove_file(&path).at(&path)?;
+    if pinned_names(dest_dir).contains(name) {
+        set_pinned_names(dest_dir, |names| {
+            names.remove(name);
+        })?;
+    }
+    Ok(())
+}
+
+/// Noms épinglés (lignes du fichier qui désignent bien un fichier simple). Un fichier absent ou
+/// illisible vaut « aucune » : au pire, la rotation s'applique comme avant l'épinglage.
+fn pinned_names(dest_dir: &Path) -> std::collections::BTreeSet<String> {
+    let path = dest_dir.join(PINNED_FILE);
+    let readable = path
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() < 1024 * 1024);
+    if !readable {
+        return std::collections::BTreeSet::new();
+    }
+    std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|n| Path::new(n).file_name().is_some_and(|f| f == *n))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn set_pinned_names(
+    dest_dir: &Path,
+    change: impl FnOnce(&mut std::collections::BTreeSet<String>),
+) -> Result<()> {
+    let mut names = pinned_names(dest_dir);
+    change(&mut names);
+    // Les noms de sauvegardes disparues ne s'accumulent pas.
+    names.retain(|n| {
+        dest_dir
+            .join(n)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+    });
+    let mut text = String::new();
+    for name in &names {
+        text.push_str(name);
+        text.push('\n');
+    }
+    crate::fsutil::write_atomic(&dest_dir.join(PINNED_FILE), text.as_bytes(), 0o600)
+}
+
+/// Épingle (ou désépingle) une sauvegarde : la rotation ne la supprime jamais.
+///
+/// # Errors
+/// Sauvegarde introuvable ou écriture impossible.
+pub fn set_pinned(dest_dir: &Path, name: &str, pinned: bool) -> Result<()> {
+    find(dest_dir, name)?;
+    set_pinned_names(dest_dir, |names| {
+        if pinned {
+            names.insert(name.to_owned());
+        } else {
+            names.remove(name);
+        }
+    })
 }
 
 /// Fichier ou dossier que la restauration complète laisse en place : ce que la sauvegarde
@@ -503,6 +571,41 @@ mod tests {
                 .unwrap()
                 .pre_restore
         );
+    }
+
+    #[test]
+    fn pinned_backups_survive_rotation_and_do_not_count() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let names: Vec<String> = (10..20)
+            .map(|s| format!("srv-20261210-1000{s}.zip"))
+            .collect();
+        touch(dir, &names);
+        set_pinned(dir, &names[0], true).unwrap();
+        set_pinned(dir, &names[1], true).unwrap();
+        assert!(set_pinned(dir, "absente.zip", true).is_err());
+        assert!(set_pinned(dir, "../pinned.txt", true).is_err());
+        // Garder 3 : les 3 plus récentes non épinglées, plus les 2 épinglées (les plus vieilles).
+        let removed = prune(dir, "srv", 3);
+        assert_eq!(removed.len(), 5);
+        let left: Vec<String> = list(dir).into_iter().map(|b| b.name).collect();
+        assert_eq!(left.len(), 5);
+        for name in [&names[0], &names[1], &names[7], &names[8], &names[9]] {
+            assert!(left.contains(name), "{name}");
+        }
+        assert!(
+            list(dir)
+                .iter()
+                .find(|b| b.name == names[0])
+                .unwrap()
+                .pinned
+        );
+        // Désépinglée : elle redevient une sauvegarde ordinaire, supprimée à la rotation suivante.
+        set_pinned(dir, &names[1], false).unwrap();
+        assert_eq!(prune(dir, "srv", 3).len(), 1);
+        // Supprimée : son nom quitte la liste des épinglées.
+        delete(dir, &names[0]).unwrap();
+        assert_eq!(pinned_names(dir).len(), 0);
     }
 
     #[test]

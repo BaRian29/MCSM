@@ -205,7 +205,9 @@ impl Manager {
         step(tr!("Compression", "Compressing"));
         let result = backup::create(&entry.dir, &dest, &id.0);
         if result.is_ok() {
+            let pins = lock(&self.pins);
             let removed = backup::prune(&dest, &id.0, entry.config.backup.keep);
+            drop(pins);
             if !removed.is_empty() {
                 step(&trf!(
                     "Rotation : {} ancienne(s) sauvegarde(s) supprimée(s)",
@@ -354,7 +356,9 @@ impl Manager {
         }
         step(tr!("Copie de l'état actuel", "Copying the current state"));
         let safety = backup::create_tagged(&entry.dir, &dest, &id.0, true)?;
+        let pins = lock(&self.pins);
         let _rotated = backup::prune(&dest, &id.0, entry.config.backup.keep);
+        drop(pins);
         step(&trf!("Restauration de {file}", "Restoring {file}"));
         let room = crate::metrics::disk_free(&entry.dir)
             .map_or(u64::MAX, |free| free.saturating_sub(MIN_FREE_FOR_BACKUP));
@@ -386,7 +390,20 @@ impl Manager {
     pub fn delete_backup(&self, key: &str, file: &str) -> Result<()> {
         let (id, _) = self.entry(key)?;
         let _busy = BackupGuard::take(self, &id)?;
+        let _pins = lock(&self.pins);
         backup::delete(&self.backup_dir(&id), file)?;
+        self.notify();
+        Ok(())
+    }
+
+    /// Épingle ou désépingle une sauvegarde : épinglée, la rotation ne la supprime jamais.
+    ///
+    /// # Errors
+    /// Sauvegarde introuvable ou écriture impossible.
+    pub fn pin_backup(&self, key: &str, file: &str, pinned: bool) -> Result<()> {
+        let (id, _) = self.entry(key)?;
+        let _pins = lock(&self.pins);
+        backup::set_pinned(&self.backup_dir(&id), file, pinned)?;
         self.notify();
         Ok(())
     }

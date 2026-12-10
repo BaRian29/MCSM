@@ -168,6 +168,7 @@ Claude dispose des mêmes informations : `get_metrics` (avec le diagnostic), `cp
 Onglet **Sauvegardes** d'un serveur (PC et Android), ou `mcsm backup` en ligne de commande.
 
 - **Rotation** : chaque serveur garde ses **10 dernières sauvegardes** par défaut (0 = toutes). Les plus anciennes sont supprimées après chaque nouvelle sauvegarde. Seules les sauvegardes créées par MCSM pour ce serveur sont concernées : un zip déposé à la main dans le dossier n'est jamais supprimé.
+- **Épingler** (📌, code Admin à distance) : une sauvegarde épinglée n'est jamais supprimée par la rotation et ne compte pas parmi les sauvegardes gardées. Ainsi, quelqu'un qui enchaîne les sauvegardes avec un code Opérateur ne peut pas faire disparaître une bonne sauvegarde épinglée.
 - **Sauvegarde à l'arrêt** (désactivée par défaut) : une sauvegarde après chaque arrêt demandé (bouton, `stop`, commande à distance). Elle n'a pas lieu après un crash, un redémarrage ou la fermeture de MCSM, ni si la dernière sauvegarde a moins de 10 minutes.
 - **Restaurer**, serveur arrêté, au choix :
   - **tout le serveur** : monde, configuration et mods redeviennent ceux de la sauvegarde (un mod ajouté depuis disparaît) ;
@@ -176,13 +177,15 @@ Onglet **Sauvegardes** d'un serveur (PC et Android), ou `mcsm backup` en ligne d
   Dans les deux cas, ne sont jamais remplacés : les réglages MCSM du serveur (`mcsm.toml` : mémoire, Java, arguments JVM, rotation), les identifiants Hytale et ce que la sauvegarde n'emporte pas (bibliothèques, journaux).
 - **Annuler une restauration** : l'état actuel est d'abord sauvegardé (`…-pre-restore.zip`, badge « avant restauration »). Restaurer cette copie annule la restauration. Les 3 dernières copies sont gardées, en plus de la rotation.
 - **Sûreté** : l'archive est extraite à part avant de toucher au serveur, puis les dossiers sont échangés par renommage, annulé en cas d'erreur. Une archive avec des chemins `../`, absolus ou des liens symboliques est refusée en entier. La taille extraite est contrôlée et 2 Gio restent toujours libres. Le serveur ne peut pas démarrer pendant une sauvegarde ou une restauration. La restauration est refusée si un programme tourne dans le dossier du serveur (y compris un serveur lancé par une autre instance de MCSM).
-- **À distance** : créer et lister les sauvegardes dès le rôle Opérateur (Lecture pour lister) ; restaurer, supprimer et régler la rotation demandent un code **Admin**. Ces trois actions ne sont pas proposées à Claude.
+- **À distance** : créer et lister les sauvegardes dès le rôle Opérateur (Lecture pour lister) ; restaurer, supprimer, épingler et régler la rotation demandent un code **Admin**. Ces actions ne sont pas proposées à Claude.
+- Pendant une restauration, les fichiers du serveur sont gelés : outils de fichiers, mods, `server.properties`, EULA et réglages Hytale sont refusés jusqu'à la fin.
 
 ```bash
 mcsm backup create <serveur>
 mcsm backup list <serveur>
 mcsm backup restore <serveur> <fichier.zip> [--world]
 mcsm backup delete <serveur> <fichier.zip>
+mcsm backup pin <serveur> <fichier.zip> [--off]
 mcsm backup policy <serveur> --keep 10 --on-stop true
 ```
 
@@ -237,7 +240,7 @@ Chaque code `XXXX-XXXX-XXXX-XXXX` (80 bits) n'est **affiché qu'une seule fois**
 |---|---|
 | **Lecture** | voir les serveurs, leur état, la console, les ressources et le diagnostic du lag, `server.properties`, les mods, les sauvegardes, lire les fichiers |
 | **Opérateur** | tout ce que fait Lecture, plus démarrer, arrêter, redémarrer et tuer un serveur, envoyer des commandes console, faire des sauvegardes |
-| **Admin** | tout : créer des serveurs, configurer (propriétés, mémoire, Java, arguments JVM), mods, fichiers, EULA, restaurer et supprimer des sauvegardes, rotation, suppression |
+| **Admin** | tout : créer des serveurs, configurer (propriétés, mémoire, Java, arguments JVM), mods, fichiers, EULA, restaurer, supprimer et épingler des sauvegardes, rotation, suppression |
 
 - Le rôle est vérifié **par l'hôte à chaque requête**. Le changer dans la liste des codes s'applique immédiatement, même aux sessions ouvertes.
 - Le Claude du client ne voit que les outils permis par son rôle : 17 en Lecture, 23 en Opérateur, 40 en Admin (les mesures sont consultables dès le rôle Lecture ; choisir les cœurs, ajouter des mods, installer Java et les outils Hytale restent réservés à Admin).
@@ -342,7 +345,7 @@ mcsm list
 mcsm start <serveur> | stop | restart
 mcsm cmd <serveur> say Bonjour
 mcsm logs <serveur> -f
-mcsm backup list <serveur>   # create | restore | delete | policy (voir Sauvegardes)
+mcsm backup list <serveur>   # create | restore | delete | pin | policy (voir Sauvegardes)
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless        # hôte sans interface (cf. systemctl --user enable --now mcsm-headless)
 ```

@@ -469,6 +469,7 @@ impl Redaction {
             | Request::ListBackups { .. }
             | Request::RestoreBackup { .. }
             | Request::DeleteBackup { .. }
+            | Request::PinBackup { .. }
             | Request::SetBackupPolicy { .. }
             | Request::ListVersions { .. }
             | Request::SearchModpacks { .. }

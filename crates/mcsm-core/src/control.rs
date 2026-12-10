@@ -146,6 +146,12 @@ pub enum Request {
         server: String,
         file: String,
     },
+    /// Épingle une sauvegarde (jamais supprimée par la rotation) ou la désépingle.
+    PinBackup {
+        server: String,
+        file: String,
+        pinned: bool,
+    },
     /// Rotation (sauvegardes gardées, 0 = toutes) et sauvegarde à l'arrêt.
     SetBackupPolicy {
         server: String,
@@ -302,6 +308,7 @@ impl Request {
             | Self::ListBackups { .. }
             | Self::RestoreBackup { .. }
             | Self::DeleteBackup { .. }
+            | Self::PinBackup { .. }
             | Self::SetBackupPolicy { .. }
             | Self::ListVersions { .. }
             | Self::SearchModpacks { .. }
@@ -354,6 +361,7 @@ impl Request {
             // Sûr sans l'hôte : `restore_backup` refuse si un processus tourne dans le dossier.
             | Self::RestoreBackup { .. }
             | Self::DeleteBackup { .. }
+            | Self::PinBackup { .. }
             | Self::SetBackupPolicy { .. }
             | Self::ListVersions { .. }
             | Self::SearchModpacks { .. }
@@ -413,6 +421,7 @@ impl Request {
             | Self::ListBackups { .. }
             | Self::RestoreBackup { .. }
             | Self::DeleteBackup { .. }
+            | Self::PinBackup { .. }
             | Self::SetBackupPolicy { .. }
             | Self::ListVersions { .. }
             | Self::SearchModpacks { .. }
@@ -470,6 +479,7 @@ impl Request {
             | Self::ListBackups { .. }
             | Self::RestoreBackup { .. }
             | Self::DeleteBackup { .. }
+            | Self::PinBackup { .. }
             | Self::SetBackupPolicy { .. }
             | Self::ListVersions { .. }
             | Self::SearchModpacks { .. }
@@ -729,6 +739,13 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
         Request::DeleteBackup { server, file } => m
             .delete_backup(&server, &file)
             .map(|()| json!({"deleted": file})),
+        Request::PinBackup {
+            server,
+            file,
+            pinned,
+        } => m
+            .pin_backup(&server, &file, pinned)
+            .map(|()| json!({"file": file, "pinned": pinned})),
         Request::SetBackupPolicy {
             server,
             keep,

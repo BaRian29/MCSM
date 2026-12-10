@@ -168,6 +168,7 @@ Claude has the same information: `get_metrics` (with the diagnosis), `cpu_topolo
 A server's **Backups** tab (PC and Android), or `mcsm backup` on the command line.
 
 - **Rotation**: each server keeps its **10 latest backups** by default (0 = all). The oldest are deleted after each new backup. Only the backups MCSM made for this server count: a zip dropped into the folder by hand is never deleted.
+- **Pin** (📌, Admin code remotely): a pinned backup is never deleted by rotation and does not count among the kept backups. Someone chaining backups with an Operator code therefore cannot make a pinned good backup disappear.
 - **Backup on stop** (off by default): a backup after each requested stop (button, `stop`, remote command). Not after a crash, a restart or when MCSM closes, nor if the last backup is less than 10 minutes old.
 - **Restore**, with the server stopped, either:
   - **the whole server**: world, configuration and mods go back to the backup (a mod added since is removed);
@@ -176,13 +177,15 @@ A server's **Backups** tab (PC and Android), or `mcsm backup` on the command lin
   Never replaced in either case: the server's MCSM settings (`mcsm.toml`: memory, Java, JVM arguments, rotation), the Hytale credentials and what backups leave out (libraries, logs).
 - **Undo a restore**: the current state is backed up first (`…-pre-restore.zip`, “before restore” badge). Restoring that copy undoes the restore. The 3 latest copies are kept, on top of the rotation.
 - **Safety**: the archive is extracted aside before the server is touched, then folders are swapped by renaming, undone on error. An archive with `../` or absolute paths or symbolic links is refused as a whole. The extracted size is checked and 2 GiB always stay free. The server cannot start during a backup or a restore. Restoring is refused if a program runs in the server's folder (including a server started by another MCSM instance).
-- **Remotely**: making backups needs an Operator code (Viewer can list them); restoring, deleting and changing the rotation need an **Admin** code. These three actions are not offered to Claude.
+- **Remotely**: making backups needs an Operator code (Viewer can list them); restoring, deleting, pinning and changing the rotation need an **Admin** code. These actions are not offered to Claude.
+- During a restore the server's files are frozen: file tools, mods, `server.properties`, the EULA and Hytale settings are refused until it ends.
 
 ```bash
 mcsm backup create <server>
 mcsm backup list <server>
 mcsm backup restore <server> <file.zip> [--world]
 mcsm backup delete <server> <file.zip>
+mcsm backup pin <server> <file.zip> [--off]
 mcsm backup policy <server> --keep 10 --on-stop true
 ```
 
@@ -237,7 +240,7 @@ Each `XXXX-XXXX-XXXX-XXXX` code (80 bits) is **shown only once**. The screen als
 |---|---|
 | **Viewer** | see servers, their state, the console, resources and lag diagnosis, `server.properties`, mods, backups, read files |
 | **Operator** | everything Viewer does, plus start, stop, restart and kill a server, send console commands, make backups |
-| **Admin** | everything: create servers, configure (properties, memory, Java, JVM arguments), mods, files, EULA, restore and delete backups, rotation, deletion |
+| **Admin** | everything: create servers, configure (properties, memory, Java, JVM arguments), mods, files, EULA, restore, delete and pin backups, rotation, deletion |
 
 - The role is checked **by the host on every request**. Changing it in the code list applies immediately, even to open sessions.
 - The client's Claude only sees the tools its role allows: 17 for Viewer, 23 for Operator, 40 for Admin (metrics are available from the Viewer role; choosing cores, adding mods, installing Java and the Hytale tools remain Admin-only).
@@ -342,7 +345,7 @@ mcsm list
 mcsm start <server> | stop | restart
 mcsm cmd <server> say Hello
 mcsm logs <server> -f
-mcsm backup list <server>    # create | restore | delete | policy (see Backups)
+mcsm backup list <server>    # create | restore | delete | pin | policy (see Backups)
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless        # host without interface (see systemctl --user enable --now mcsm-headless)
 ```
