@@ -474,8 +474,7 @@ mod tests {
     use std::io::Write as _;
     use std::net::TcpListener;
 
-    #[test]
-    fn lost_reply_never_replays_a_command_and_the_next_query_reconnects() {
+    fn host_dropping_first_reply() -> (Link, std::thread::JoinHandle<Vec<Request>>) {
         let root = tempfile::tempdir().unwrap();
         let identity = Identity::load_or_create(&Paths::rooted(root.path())).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -510,15 +509,30 @@ mod tests {
             }
             received
         });
+        (link, host)
+    }
+
+    #[test]
+    fn lost_reply_retries_a_read_once() {
+        let (link, host) = host_dropping_first_reply();
+        assert_eq!(link.call(&Request::ListServers).unwrap(), json!([]));
+        assert_eq!(
+            host.join().unwrap(),
+            [Request::ListServers, Request::ListServers]
+        );
+    }
+
+    #[test]
+    fn lost_reply_never_replays_a_command_and_the_next_query_reconnects() {
+        let (link, host) = host_dropping_first_reply();
         let send = Request::SendCommand {
             server: "test".into(),
             command: "say Hello".into(),
             no_wait: true,
         };
         let result = link.call(&send);
-        let next = link.call(&Request::ListServers);
-        assert_eq!(host.join().unwrap(), [send, Request::ListServers]);
         assert!(matches!(result, Err(Error::Remote(_))));
-        assert_eq!(next.unwrap(), json!([]));
+        assert_eq!(link.call(&Request::ListServers).unwrap(), json!([]));
+        assert_eq!(host.join().unwrap(), [send, Request::ListServers]);
     }
 }
