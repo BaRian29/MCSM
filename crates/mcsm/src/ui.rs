@@ -304,7 +304,17 @@ impl App {
         self.refresh(true);
     }
 
-    /// Hôte distant : liste et tâches sont lues dans un thread pour ne pas figer la fenêtre.
+    fn server_reads<'a>(
+        &'a mut self,
+        id: &'a ServerId,
+    ) -> (&'a mut servers::ServerView, poller::ServerReads<'a>) {
+        (
+            &mut self.server_view,
+            poller::ServerReads::new(&self.target, self.poller.as_ref(), &id.0),
+        )
+    }
+
+    /// Un fil de lecture par hôte distant évite de bloquer la fenêtre.
     fn restart_poller(&mut self) {
         self.poller = match (&self.target, &self.ctx) {
             (Target::Remote(_), Some(ctx)) => Some(poller::Poller::start(

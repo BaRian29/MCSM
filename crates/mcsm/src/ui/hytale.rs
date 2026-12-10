@@ -5,7 +5,6 @@ use base64::Engine as _;
 use eframe::egui::{self, RichText, Stroke};
 use mcsm_core::control::Request;
 use mcsm_core::hytale::{self, AuthStatus};
-use mcsm_core::manager::ServerDetail;
 use mcsm_core::model::{HYTALE_DEFAULT_PORT, HytaleAuth, Launch, ServerSummary};
 use mcsm_core::{tr, trf};
 
@@ -46,7 +45,10 @@ pub enum HytaleAction {
 }
 
 /// Bandeau d'authentification affiché au-dessus de la console.
-pub fn auth_banner(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, detail: &ServerDetail) {
+pub fn auth_banner(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
+    let Some(detail) = app.server_view.detail.value.as_ref() else {
+        return;
+    };
     let alive = s.state.is_alive();
     let authenticated = matches!(
         detail.config.launch,
@@ -56,13 +58,7 @@ pub fn auth_banner(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, detail: 
         }
     );
     // L'hôte peut être distant : l'URL est revalidée ici (https vers hytale.com uniquement).
-    if let Some(url) = detail
-        .auth_url
-        .as_deref()
-        .and_then(hytale::device_url)
-        .map(str::to_owned)
-    {
-        let url = &url;
+    if let Some(url) = detail.auth_url.as_deref().and_then(hytale::device_url) {
         let mut copied = false;
         theme::card()
             .stroke(Stroke::new(1.0, theme::WARN))

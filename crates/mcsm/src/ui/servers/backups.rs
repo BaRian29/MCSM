@@ -1,24 +1,21 @@
 //! Onglet Sauvegardes.
 
 use mcsm_core::tr;
-use std::time::Instant;
+use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 use mcsm_core::control::Request;
 use mcsm_core::http::human_bytes;
 use mcsm_core::model::ServerSummary;
 
-use super::fresh;
+use crate::target::Target;
 use crate::ui::open_folder;
 use crate::ui::{App, theme};
 
 pub(super) fn backups(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
-    if !fresh(app.server_view.backups.as_ref(), 3) {
-        app.server_view.backups = Some((
-            Instant::now(),
-            app.target.backups(&s.id.0).unwrap_or_default(),
-        ));
-    }
+    let (view, source) = app.server_reads(&s.id);
+    view.backups
+        .update(&source, Duration::from_secs(3), Target::backups);
     ui.horizontal(|ui| {
         if ui
             .add_enabled(
@@ -49,13 +46,10 @@ pub(super) fn backups(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             .color(theme::MUTED),
     );
     ui.add_space(6.0);
-    let list = app
-        .server_view
-        .backups
-        .as_ref()
-        .map(|(_, l)| l.clone())
-        .unwrap_or_default();
-    if list.is_empty() {
+    let list = app.server_view.backups.value.as_deref().unwrap_or_default();
+    if app.server_view.backups.value.is_none() && app.server_view.backups.is_loading() {
+        ui.spinner();
+    } else if list.is_empty() {
         ui.label(
             RichText::new(tr!("Aucune sauvegarde pour l'instant.", "No backup yet."))
                 .color(theme::MUTED),
@@ -66,7 +60,7 @@ pub(super) fn backups(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         .striped(true)
         .spacing([24.0, 6.0])
         .show(ui, |ui| {
-            for b in &list {
+            for b in list {
                 ui.label(
                     RichText::new(
                         b.file

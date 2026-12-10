@@ -3,7 +3,7 @@
 
 use mcsm_core::{tr, trf};
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui::{self, Color32, RichText, Sense, Stroke};
 use mcsm_core::http::human_bytes;
@@ -12,16 +12,33 @@ use mcsm_core::metrics::{Activity, Live, Sample, Severity, to_f64};
 use mcsm_core::model::{Game, ServerSummary};
 use mcsm_core::topology::{CpuInfo, format_cpu_list};
 
-use super::{App, theme};
+use super::{
+    App,
+    poller::{Refresh, ServerReads},
+    theme,
+};
+use crate::target::Target;
 
 /// État de l'onglet.
 #[derive(Default)]
 pub struct ResourcesView {
-    metrics: Option<(Instant, ServerMetrics)>,
-    metrics_tried: Option<Instant>,
-    topology: Option<Vec<CpuInfo>>,
+    metrics: Refresh<ServerMetrics>,
+    topology: Refresh<Vec<CpuInfo>>,
     /// Sélection en cours d'édition (`None` = pas modifiée).
     selection: Option<BTreeSet<u32>>,
+}
+
+impl ResourcesView {
+    fn update(&mut self, source: &ServerReads<'_>) {
+        self.metrics
+            .update(source, Duration::from_secs(2), Target::metrics);
+        if self.topology.value.is_none() {
+            self.topology
+                .update(source, Duration::from_secs(2), |target, _| {
+                    target.topology()
+                });
+        }
+    }
 }
 
 /// egui travaille en `f32` ; Rust stable n'offre aucune conversion `f64 → f32` sans `as`.
@@ -128,26 +145,23 @@ fn stat_card(
 
 /// Affiche l'onglet.
 pub fn show(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
-    if super::servers::due(&mut app.server_view.resources.metrics_tried, 2)
-        && let Ok(m) = app.target.metrics(&s.id.0)
-    {
-        app.server_view.resources.metrics = Some((Instant::now(), m));
-    }
-    if app.server_view.resources.topology.is_none() {
-        app.server_view.resources.topology = Some(app.target.topology());
-    }
+    let admin = app.can("set_cpu_cores");
+    let (view, source) = app.server_reads(&s.id);
+    let resources = &mut view.resources;
+    resources.update(&source);
     ui.ctx().request_repaint_after(Duration::from_secs(2));
-    let Some((_, m)) = app.server_view.resources.metrics.clone() else {
+    let Some(m) = resources.metrics.value.as_ref() else {
         ui.spinner();
         return;
     };
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    let topo = resources.topology.value.as_deref().unwrap_or_default();
+    let apply = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         let game = s.flavor.game();
         match &m.live {
             Some(live) => {
-                headline(ui, live, &m, game);
+                headline(ui, live, m, game);
                 ui.add_space(8.0);
-                diagnosis(ui, &m);
+                diagnosis(ui, m);
                 ui.add_space(8.0);
                 if !live.worlds.is_empty() {
                     worlds(ui, live, game);
@@ -156,7 +170,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
                 ui.columns(2, |cols| {
                     if let [left, right] = cols {
                         activities(left, live, game);
-                        cores(right, live, app.server_view.resources.topology.as_deref().unwrap_or(&[]));
+                        cores(right, live, topo);
                     }
                 });
                 ui.add_space(8.0);
@@ -170,10 +184,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             }
         }
         ui.add_space(8.0);
-        storage(ui, &m);
+        storage(ui, m);
         ui.add_space(8.0);
-        allocation(app, ui, s, &m);
-    });
+        allocation(ui, game, admin, m, topo, &mut resources.selection)
+    }).inner;
+    if let Some(cores) = apply {
+        let r = app.target.set_cpu(&s.id.0, cores);
+        app.server_view.resources.selection = None;
+        app.server_view.resources.metrics = Refresh::default();
+        app.report(
+            tr!("Cœurs alloués mis à jour", "Allocated cores updated"),
+            r,
+        );
+    }
 }
 
 /// Cadence cible du jeu.
@@ -625,20 +648,18 @@ fn storage(ui: &mut egui::Ui, m: &ServerMetrics) {
     });
 }
 
-fn allocation(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, m: &ServerMetrics) {
-    let game = s.flavor.game();
-    let admin = app.can("set_cpu_cores");
-    let topo = app
-        .server_view
-        .resources
-        .topology
-        .clone()
-        .unwrap_or_default();
+fn allocation(
+    ui: &mut egui::Ui,
+    game: Game,
+    admin: bool,
+    m: &ServerMetrics,
+    topo: &[CpuInfo],
+    selection: &mut Option<BTreeSet<u32>>,
+) -> Option<Vec<u32>> {
     let current: BTreeSet<u32> = m.cpu.cores().map_or_else(
         || m.online_cpus.iter().copied().collect(),
         |c| c.iter().copied().collect(),
     );
-    let view = &mut app.server_view.resources;
     let mut apply: Option<Vec<u32>> = None;
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -656,7 +677,7 @@ fn allocation(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, m: &ServerMet
             .small()
             .color(theme::MUTED),
         );
-        let selection = view.selection.get_or_insert_with(|| current.clone());
+        let selection = selection.get_or_insert_with(|| current.clone());
         ui.add_enabled_ui(admin, |ui| {
             // Regroupement par cache L3 (CCD / cluster).
             let mut groups: Vec<Option<u32>> = topo.iter().map(|c| c.l3_group).collect();
@@ -710,14 +731,43 @@ fn allocation(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, m: &ServerMet
             ui.label(RichText::new(tr!("Réservé aux codes Admin.", "Admin codes only.")).small().color(theme::MUTED));
         }
     });
-    if let Some(cores) = apply {
-        let r = app.target.set_cpu(&s.id.0, cores);
-        app.server_view.resources.selection = None;
-        app.server_view.resources.metrics = None;
-        app.server_view.resources.metrics_tried = None;
-        app.report(
-            tr!("Cœurs alloués mis à jour", "Allocated cores updated"),
-            r,
+    apply
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::poller::Poller;
+    use mcsm_core::remote::{Link, Profile};
+    use std::sync::Arc;
+
+    #[test]
+    fn failed_remote_topology_is_not_cached_as_empty() {
+        let target = Target::Remote(Arc::new(Link::new(Profile {
+            name: "test".into(),
+            address: "127.0.0.1:invalid".into(),
+            fingerprint: String::new(),
+            token: String::new(),
+            role: None,
+        })));
+        let poller = Poller::start(
+            target.clone(),
+            egui::Context::default(),
+            Duration::from_secs(60),
+        );
+        let source = ServerReads::new(&target, Some(&poller), "test");
+        let mut view = ResourcesView::default();
+        view.update(&source);
+        assert!(view.topology.is_loading());
+        let start = std::time::Instant::now();
+        while view.topology.is_loading() {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::yield_now();
+            view.update(&source);
+        }
+        assert!(
+            view.topology.value.is_none(),
+            "échec mis en cache comme une topologie vide"
         );
     }
 }

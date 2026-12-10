@@ -301,10 +301,10 @@ impl Target {
         }
     }
 
-    pub fn topology(&self) -> Vec<CpuInfo> {
+    pub fn topology(&self) -> Result<Vec<CpuInfo>> {
         match self {
-            Self::Local(_) => topology::detect(),
-            Self::Remote(l) => l.call_typed(&Request::CpuTopology).unwrap_or_default(),
+            Self::Local(_) => Ok(topology::detect()),
+            Self::Remote(l) => l.call_typed(&Request::CpuTopology),
         }
     }
 
