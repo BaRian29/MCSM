@@ -7,6 +7,7 @@
 pub mod adoptium;
 pub mod ansi;
 pub mod backup;
+pub mod console;
 pub mod control;
 pub mod error;
 pub mod files;

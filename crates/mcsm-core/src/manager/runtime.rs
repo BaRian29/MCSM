@@ -1,7 +1,7 @@
 //! État d'exécution d'un serveur (processus, console, joueurs, authentification Hytale).
 
 use crate::{tr, trf};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin};
@@ -12,13 +12,12 @@ use std::time::{Duration, Instant};
 const LOGIN_WINDOW: Duration = Duration::from_secs(120);
 
 use super::{MAX_AUTO_RESTARTS, lock};
+use crate::console::ConsoleBuffer;
 use crate::hytale;
 use crate::logparse::{self, Event};
 use crate::model::{LogLine, RunState, Stream};
 
-/// Deux plafonds : 5 000 lignes courtes, ou 8 Mio pour les sorties très verbeuses.
 const LOG_CAPACITY: usize = 5000;
-const LOG_BYTES: usize = 8 * 1024 * 1024;
 
 /// Joueurs connectés suivis au plus (bien au-delà d'un vrai serveur).
 const MAX_PLAYERS: usize = 10_000;
@@ -29,8 +28,7 @@ pub(super) struct Runtime {
     pub(super) state: RunState,
     pub(super) child: Option<Child>,
     pub(super) stdin: Option<ChildStdin>,
-    log: VecDeque<LogLine>,
-    log_bytes: usize,
+    log: ConsoleBuffer<LOG_CAPACITY>,
     next_seq: u64,
     pub(super) players: BTreeSet<String>,
     pub(super) stop_requested: bool,
@@ -57,8 +55,7 @@ impl Default for Runtime {
             state: RunState::Stopped,
             child: None,
             stdin: None,
-            log: VecDeque::new(),
-            log_bytes: 0,
+            log: ConsoleBuffer::default(),
             next_seq: 1,
             players: BTreeSet::new(),
             stop_requested: false,
@@ -83,6 +80,7 @@ impl Runtime {
         // Les numéros sont croissants : ne parcourir que la fin du tampon.
         let mut fresh: Vec<_> = self
             .log
+            .lines()
             .iter()
             .rev()
             .take_while(|line| line.seq > since)
@@ -93,27 +91,8 @@ impl Runtime {
         fresh
     }
 
-    pub(super) fn push(&mut self, stream: Stream, mut text: String) {
-        // Les lignes du processus sont déjà tronquées à la lecture. Les commandes et
-        // messages internes passent aussi ici, y compris les commandes très longues.
-        if text.capacity() > LOG_BYTES {
-            let mut end = LOG_BYTES.min(text.len());
-            while !text.is_char_boundary(end) {
-                end = end.saturating_sub(1);
-            }
-            text.truncate(end);
-            text.shrink_to_fit();
-        }
-        while self.log.len() >= LOG_CAPACITY
-            || self.log_bytes.saturating_add(text.capacity()) > LOG_BYTES
-        {
-            let Some(old) = self.log.pop_front() else {
-                break;
-            };
-            self.log_bytes = self.log_bytes.saturating_sub(old.text.capacity());
-        }
-        self.log_bytes = self.log_bytes.saturating_add(text.capacity());
-        self.log.push_back(LogLine {
+    pub(super) fn push(&mut self, stream: Stream, text: String) {
+        self.log.push(LogLine {
             seq: self.next_seq,
             stream,
             text,
@@ -307,9 +286,9 @@ mod tests {
         for _ in 0..=LOG_CAPACITY {
             rt.push(Stream::Out, "small".into());
         }
-        assert_eq!(rt.log.len(), LOG_CAPACITY);
-        assert_eq!(rt.log.front().unwrap().seq, 2);
-        rt.push(Stream::Out, "a".repeat(LOG_BYTES));
+        assert_eq!(rt.log.lines().len(), LOG_CAPACITY);
+        assert_eq!(rt.log.lines().front().unwrap().seq, 2);
+        rt.push(Stream::Out, "a".repeat(crate::console::MAX_TEXT_BYTES));
         rt.push(Stream::Err, "b".into());
         rt.push(Stream::Out, "c".into());
         let remaining = rt.logs(0, usize::MAX);

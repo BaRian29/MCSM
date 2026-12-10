@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText, Sense, Stroke};
 use mcsm_core::backup::BackupInfo;
+use mcsm_core::console::ConsoleBuffer;
 use mcsm_core::control::Request;
 use mcsm_core::manager::ServerDetail;
-use mcsm_core::model::{ContentItem, Game, LogLine, ServerId, ServerSummary};
+use mcsm_core::model::{ContentItem, Game, ServerId, ServerSummary};
 use mcsm_core::modrinth::Hit;
 
 use super::{App, Remote, create, theme};
@@ -36,8 +37,7 @@ enum Tab {
 pub struct ServerView {
     tab: Tab,
     for_server: Option<ServerId>,
-    console: Vec<LogLine>,
-    last_seq: u64,
+    console: ConsoleBuffer<MAX_CONSOLE>,
     input: String,
     detail: Option<(Instant, ServerDetail)>,
     /// Dernière tentative de chargement du détail / du formulaire (même en cas d'échec,
@@ -400,5 +400,31 @@ fn delete_dialog(app: &mut App, ctx: &egui::Context, s: &ServerSummary) {
         Some(false) => app.server_view.confirm_delete = None,
         None if !open => app.server_view.confirm_delete = None,
         None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mcsm_core::model::{LogLine, Stream};
+
+    #[test]
+    fn desktop_console_limits_text_across_polls() {
+        let mut view = ServerView::default();
+        for range in [1..=100, 101..=200, 201..=300] {
+            view.console.extend(range.map(|seq| LogLine {
+                seq,
+                stream: Stream::Out,
+                text: "x".repeat(32 * 1024),
+            }));
+        }
+        let bytes: usize = view
+            .console
+            .lines()
+            .iter()
+            .map(|line| line.text.capacity())
+            .sum();
+        assert!(bytes <= 8 * 1024 * 1024, "{bytes}");
+        assert_eq!(view.console.last_seq(), 300);
     }
 }

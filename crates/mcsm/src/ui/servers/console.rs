@@ -32,22 +32,9 @@ pub(super) fn console(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         ),
     };
     let can_send = app.can("send_command");
+    poll_logs(app, ui.ctx(), s);
     let view = &mut app.server_view;
-    // À distance, on interroge la console 4 fois par seconde au plus.
-    let due = !app.target.is_remote()
-        || view
-            .logs_at
-            .is_none_or(|t| t.elapsed() > Duration::from_millis(250));
-    if app.target.is_remote() {
-        ui.ctx().request_repaint_after(Duration::from_millis(300));
-    }
-    if due && let Ok(lines) = app.target.logs(&s.id.0, view.last_seq, MAX_CONSOLE) {
-        view.logs_at = Some(Instant::now());
-        view.last_seq = lines.last().map_or(view.last_seq, |l| l.seq);
-        view.console.extend(lines);
-        let excess = view.console.len().saturating_sub(MAX_CONSOLE);
-        view.console.drain(..excess);
-    }
+    let lines = view.console.lines();
     let input_height = 58.0;
     let height = (ui.available_height() - input_height).max(120.0);
     egui::Frame::new()
@@ -58,7 +45,7 @@ pub(super) fn console(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         .show(ui, |ui| {
             ui.set_height(height);
             ui.set_width(ui.available_width());
-            if view.console.is_empty() {
+            if lines.is_empty() {
                 ui.label(
                     RichText::new(tr!(
                         "Console vide — démarre le serveur pour voir sa sortie ici.",
@@ -73,8 +60,8 @@ pub(super) fn console(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             egui::ScrollArea::both()
                 .stick_to_bottom(true)
                 .auto_shrink([false, false])
-                .show_rows(ui, row, view.console.len(), |ui, range| {
-                    for line in view.console.iter().skip(range.start).take(range.len()) {
+                .show_rows(ui, row, lines.len(), |ui, range| {
+                    for line in lines.iter().skip(range.start).take(range.len()) {
                         let color = match (line.stream, logparse::level(&line.text)) {
                             (Stream::Mcsm, _) => theme::ACCENT,
                             (_, Level::Error) => theme::ERR,
@@ -112,5 +99,25 @@ pub(super) fn console(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         && let Err(e) = app.target.send_command(&s.id.0, &cmd)
     {
         app.toast_error(e.to_string());
+    }
+}
+
+fn poll_logs(app: &mut App, ctx: &egui::Context, s: &ServerSummary) {
+    let view = &mut app.server_view;
+    // À distance, on interroge la console 4 fois par seconde au plus.
+    let due = !app.target.is_remote()
+        || view
+            .logs_at
+            .is_none_or(|t| t.elapsed() > Duration::from_millis(250));
+    if app.target.is_remote() {
+        ctx.request_repaint_after(Duration::from_millis(300));
+    }
+    if due
+        && let Ok(lines) = app
+            .target
+            .logs(&s.id.0, view.console.last_seq(), MAX_CONSOLE)
+    {
+        view.logs_at = Some(Instant::now());
+        view.console.extend(lines);
     }
 }

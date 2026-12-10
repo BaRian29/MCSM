@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use egui::{RichText, Stroke};
 use mcsm_core::backup::BackupInfo;
+use mcsm_core::console::ConsoleBuffer;
 use mcsm_core::control::Request;
 use mcsm_core::logparse::{self, Level};
 use mcsm_core::manager::{ServerDetail, ServerMetrics};
@@ -156,8 +157,7 @@ enum Confirm {
 
 #[derive(Default)]
 struct Console {
-    lines: Vec<LogLine>,
-    last_seq: u64,
+    history: ConsoleBuffer<MAX_CONSOLE>,
     fetch: Task<Vec<LogLine>>,
     polled: Option<Instant>,
     input: String,
@@ -308,10 +308,7 @@ impl Console {
         if let Some(result) = self.fetch.take()
             && let Ok(lines) = result
         {
-            self.last_seq = lines.last().map_or(self.last_seq, |l| l.seq);
-            self.lines.extend(lines);
-            let excess = self.lines.len().saturating_sub(MAX_CONSOLE);
-            self.lines.drain(..excess);
+            self.history.extend(lines);
         }
         let due = self
             .polled
@@ -321,7 +318,7 @@ impl Console {
             let req = Request::GetLogs {
                 server: server.to_owned(),
                 lines: Some(MAX_CONSOLE),
-                since: Some(self.last_seq),
+                since: Some(self.history.last_seq()),
             };
             let host = host.clone();
             self.fetch = Task::spawn(ctx, move || host.call(&req));
@@ -595,7 +592,7 @@ fn console(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>, s: &Serv
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(ui.available_height());
-            if view.console.lines.is_empty() {
+            if view.console.history.lines().is_empty() {
                 ui.label(theme::muted(if s.state.is_alive() {
                     tr!(
                         "En attente de la sortie du serveur…",
@@ -614,7 +611,7 @@ fn console(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>, s: &Serv
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
-                    for line in &view.console.lines {
+                    for line in view.console.history.lines() {
                         let color = match (line.stream, logparse::level(&line.text)) {
                             (Stream::Mcsm, _) => theme::ACCENT,
                             (_, Level::Error) => theme::ERR,
@@ -1212,6 +1209,26 @@ fn size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_console_limits_text_before_the_line_limit() {
+        let mut console = Console::default();
+        for seq in 1..=550 {
+            console.history.extend([LogLine {
+                seq,
+                stream: Stream::Err,
+                text: "x".repeat(16 * 1024),
+            }]);
+        }
+        let bytes: usize = console
+            .history
+            .lines()
+            .iter()
+            .map(|line| line.text.capacity())
+            .sum();
+        assert!(bytes <= 8 * 1024 * 1024, "{bytes}");
+        assert_eq!(console.history.last_seq(), 550);
+    }
 
     #[test]
     fn commands_follow_host_rules() {
