@@ -107,22 +107,24 @@ pub fn is_secret_file(path: &Path) -> bool {
 /// Masque la valeur des lignes `clé = valeur` / `clé: valeur` sensibles.
 #[must_use]
 pub fn redact_text(text: &str) -> String {
-    text.lines()
-        .map(|line| {
-            let sep = line.find(['=', ':']);
-            match sep.and_then(|i| line.get(..i).map(|k| (i, k))) {
-                Some((i, key))
-                    if is_secret_key(key) || line.get(i..).is_some_and(is_secret_value) =>
-                {
-                    let (head, _) = line.split_at(i.saturating_add(1));
-                    format!("{head} {MASK}")
-                }
-                _ if is_secret_value(line) => MASK.to_owned(),
-                _ => line.to_owned(),
+    let mut out = String::with_capacity(text.len());
+    for (index, line) in text.lines().enumerate() {
+        if index != 0 {
+            out.push('\n');
+        }
+        if let Some(i) = line.find(['=', ':']) {
+            let (key, value) = line.split_at(i);
+            if is_secret_key(key) || is_secret_value(value) {
+                let (head, _) = line.split_at(i.saturating_add(1));
+                out.push_str(head);
+                out.push(' ');
+                out.push_str(MASK);
+                continue;
             }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+        }
+        out.push_str(if is_secret_value(line) { MASK } else { line });
+    }
+    out
 }
 
 /// Marqueurs suivis d'un code d'autorisation « device » (Hytale, téléchargeur).
@@ -419,15 +421,26 @@ pub fn for_limited_role(req: &Request, response: &mut Value) {
 pub(super) enum Redaction {
     Generic,
     Properties,
-    File { whole: bool },
+    File,
+    SecretFile,
+    PropertiesFile,
 }
 
 impl Redaction {
     pub(super) fn for_request(req: &Request) -> Self {
         match req {
             Request::GetProperties { .. } => Self::Properties,
-            Request::ReadFile { path, .. } => Self::File {
-                whole: crate::files::check_relative(path).map_or(true, |rel| is_secret_file(&rel)),
+            Request::ReadFile { path, .. } => match crate::files::check_relative(path) {
+                Ok(rel) if is_secret_file(&rel) => Self::SecretFile,
+                Ok(rel)
+                    if rel
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("properties")) =>
+                {
+                    Self::PropertiesFile
+                }
+                Ok(_) => Self::File,
+                Err(_) => Self::SecretFile,
             },
             // Réponses sans secret structuré : seul le masquage générique ci-dessous s'applique.
             // Liste exhaustive : une nouvelle requête doit dire si sa réponse en contient.
@@ -498,21 +511,22 @@ impl Redaction {
                             .for_each(|(_, v)| *v = json!(MASK));
                     }
                 }
-                Self::File { whole } => {
-                    if let Some(content) = data.get_mut("content") {
-                        let redacted = content.as_str().map(|text| {
-                            if whole {
-                                trf!(
-                                    "{MASK} (fichier secret masqué pour ce code)",
-                                    "{MASK} (secret file masked for this code)"
-                                )
-                            } else {
-                                redact_text(text)
-                            }
-                        });
-                        if let Some(text) = redacted {
-                            *content = Value::String(text);
-                        }
+                Self::File | Self::SecretFile | Self::PropertiesFile => {
+                    if let Some(Value::String(text)) = data.get_mut("content") {
+                        *text = if matches!(self, Self::SecretFile) {
+                            trf!(
+                                "{MASK} (fichier secret masqué pour ce code)",
+                                "{MASK} (secret file masked for this code)"
+                            )
+                        } else if matches!(self, Self::PropertiesFile) {
+                            // Décoder les clés et joindre les continuations avant le masquage.
+                            let masked = crate::properties::mask_values(text, MASK, |k, v| {
+                                is_secret_key(k) || is_secret_value(v)
+                            });
+                            redact_text(&masked)
+                        } else {
+                            redact_text(text)
+                        };
                     }
                 }
                 Self::Generic => {}

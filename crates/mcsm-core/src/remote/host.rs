@@ -969,6 +969,38 @@ mod tests {
     }
 
     #[test]
+    fn both_property_read_routes_mask_logical_java_values() {
+        let (_root, m, dir) = crate::manager::tests::test_server();
+        let text = "motd=ok\nrcon.password first\nrcon.pass\\u0077ord=second\\\n  part\n";
+        std::fs::write(dir.join("server.properties"), text).unwrap();
+        let settings = HostSettings::default();
+        let grant = Grant {
+            id: "a".into(),
+            label: "test".into(),
+            role: Role::Viewer,
+        };
+        let mut pace = Pace::new(10, Duration::from_secs(60));
+        for req in [
+            Request::GetProperties {
+                server: "test".into(),
+            },
+            Request::ReadFile {
+                server: "test".into(),
+                path: "server.properties".into(),
+            },
+        ] {
+            let line = serde_json::to_string(&req).unwrap();
+            let reply = answer(&m, &settings, &grant, &line, &mut pace);
+            assert_eq!(reply["ok"], true);
+            let visible = reply["data"].to_string();
+            assert!(visible.contains("motd") && visible.contains("ok"));
+            for value in ["first", "second", "part"] {
+                assert!(!visible.contains(value), "{visible}");
+            }
+        }
+    }
+
+    #[test]
     fn sessions_are_capped_per_address() {
         let limits = Arc::new(Limits::default());
         let ip: IpAddr = "203.0.113.7".parse().expect("ip");

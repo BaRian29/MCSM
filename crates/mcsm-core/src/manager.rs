@@ -447,10 +447,10 @@ fn content_kind(entry: &Entry) -> Option<ContentKind> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    pub(super) fn test_server() -> (tempfile::TempDir, Arc<Manager>, PathBuf) {
+    pub fn test_server() -> (tempfile::TempDir, Arc<Manager>, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let paths = Paths::rooted(root.path());
         let dir = paths.servers_dir.join("test");
@@ -474,11 +474,11 @@ mod tests {
 
     #[test]
     fn failed_save_keeps_previous_settings() {
+        use std::os::unix::ffi::OsStringExt as _;
         let dir = tempfile::tempdir().unwrap();
         let m = Manager::open(Paths::rooted(dir.path())).unwrap();
         let before = m.global();
         // Un chemin non UTF-8 ne peut pas être enregistré en TOML.
-        use std::os::unix::ffi::OsStringExt as _;
         let bad = std::ffi::OsString::from_vec(vec![0xff]);
         assert!(m.update_global(|g| g.imported.push(bad.into())).is_err());
         assert_eq!(m.global(), before);

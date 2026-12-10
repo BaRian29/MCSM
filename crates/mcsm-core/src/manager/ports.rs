@@ -6,7 +6,6 @@
 use super::{Manager, is_hytale, lock};
 use crate::error::{Error, Result};
 use crate::model::{HYTALE_DEFAULT_PORT, ServerId};
-use crate::properties::Properties;
 use crate::registry::Entry;
 use crate::trf;
 
@@ -24,7 +23,12 @@ pub(super) fn configured_port(entry: &Entry) -> Option<u16> {
     entry.config.launch.port().or_else(|| {
         super::config::read_config(&entry.dir, "server.properties")
             .ok()
-            .and_then(|t| Properties::parse(&t).port())
+            .and_then(|t| {
+                crate::properties::read_entries(&t)
+                    .filter(|(k, _)| k == "server-port")
+                    .last()
+                    .and_then(|(_, value)| value.trim().parse().ok())
+            })
     })
 }
 

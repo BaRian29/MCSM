@@ -63,10 +63,7 @@ impl Manager {
             };
         }
         let text = read_config(&entry.dir, "server.properties")?;
-        Ok(Properties::parse(&text)
-            .entries()
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-            .collect())
+        Ok(crate::properties::read_entries(&text).collect())
     }
 
     /// Modifie des clés de `server.properties` (pris en compte au prochain démarrage).
