@@ -236,7 +236,7 @@ fn save_previous(full: &Path, rel: &Path, history: &Path) -> Result<Option<PathB
         return Ok(None);
     }
     std::fs::create_dir_all(history).at(history)?;
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let stamp = crate::TimestampFormat::File.now();
     let flat = display(rel).replace(['/', '\\'], "__");
     let dest = (1_u32..1000)
         .map(|n| history.join(format!("{stamp}-{n}__{flat}")))

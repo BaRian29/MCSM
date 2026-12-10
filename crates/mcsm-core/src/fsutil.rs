@@ -43,7 +43,7 @@ pub fn remove_leftover(path: &Path) {
 #[must_use]
 pub fn quarantine(path: &Path) -> Option<std::path::PathBuf> {
     let name = path.file_name()?.to_string_lossy().into_owned();
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let stamp = crate::TimestampFormat::File.now();
     let target = path.with_file_name(format!("{name}.broken-{stamp}"));
     std::fs::rename(path, &target).ok().map(|()| target)
 }

@@ -778,7 +778,7 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             // Nom unique : deux envois simultanés ne doivent pas s'écraser.
             let path = m.paths().cache_dir.join(format!(
                 "upload-{}-{safe}",
-                chrono::Local::now().format("%H%M%S%f")
+                crate::TimestampFormat::Upload.now()
             ));
             std::fs::write(&path, bytes).at(&path)?;
             let result = m.tracked(

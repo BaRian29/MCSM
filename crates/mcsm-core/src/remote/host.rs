@@ -258,7 +258,7 @@ impl Journal {
         }
         let line = format!(
             "{}  {:<39}  {event}\n",
-            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            crate::TimestampFormat::Journal.now(),
             ip
         );
         let file = std::fs::OpenOptions::new()

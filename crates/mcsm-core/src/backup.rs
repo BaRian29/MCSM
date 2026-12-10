@@ -97,7 +97,7 @@ fn append_dir(
 /// Erreur d'E/S, d'écriture zip ou sauvegarde du même nom déjà présente.
 pub fn create(server_dir: &Path, dest_dir: &Path, id: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(dest_dir).at(dest_dir)?;
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let stamp = crate::TimestampFormat::File.now();
     let dest = dest_dir.join(format!("{id}-{stamp}.zip"));
     create_archive(server_dir, dest_dir, &dest)?;
     Ok(dest)

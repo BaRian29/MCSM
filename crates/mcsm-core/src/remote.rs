@@ -310,7 +310,7 @@ impl HostSettings {
             label: label.to_owned(),
             role,
             verifier: verifier_of(&token),
-            created: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+            created: crate::TimestampFormat::AccessCode.now().to_string(),
         });
         Ok(code)
     }
