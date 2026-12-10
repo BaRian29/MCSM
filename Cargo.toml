@@ -12,7 +12,7 @@ rust-version = "1.88"
 [workspace.dependencies]
 mcsm-core = { path = "crates/mcsm-core" }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 toml = "1.2"
 thiserror = "2"
 anyhow = "1"
