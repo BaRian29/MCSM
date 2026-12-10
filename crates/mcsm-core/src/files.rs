@@ -92,6 +92,9 @@ pub fn is_secret(rel: &Path) -> bool {
 /// Résout `rel` dans `root` en refusant toute sortie, y compris par lien symbolique.
 fn resolve(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf)> {
     let rel_path = check_relative(rel)?;
+    if crate::fsutil::is_temporary(&rel_path) {
+        return Err(Error::UnsafePath(rel.to_owned()));
+    }
     if is_secret(&rel_path) {
         return Err(Error::Invalid(trf!(
             "{rel} contient des identifiants : accès refusé",
@@ -151,7 +154,7 @@ fn walk(
         let name = entry.file_name();
         let child_rel = rel.join(&name);
         let Ok(meta) = entry.metadata() else { continue };
-        if meta.is_symlink() {
+        if meta.is_symlink() || crate::fsutil::is_temporary(&child_rel) {
             continue;
         }
         let is_dir = meta.is_dir();
@@ -179,12 +182,22 @@ fn walk(
 /// # Errors
 /// Chemin invalide, fichier absent, trop gros ou binaire.
 pub fn read(root: &Path, rel: &str) -> Result<FileText> {
-    use std::io::Read as _;
     let (full, rel_path) = resolve(root, rel)?;
+    let bytes = read_regular(&full, rel)?;
+    Ok(FileText {
+        path: display(&rel_path),
+        size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        content: String::from_utf8_lossy(&bytes).into_owned(),
+    })
+}
+
+/// Lecture bornée d'un fichier déjà résolu ou de nom fixe dans un dossier serveur.
+pub(crate) fn read_regular(full: &Path, rel: &str) -> Result<Vec<u8>> {
+    use std::io::Read as _;
     // Taille vérifiée AVANT lecture (un code Lecture ne doit pas pouvoir faire charger
     // Assets.zip, plusieurs Gio, en mémoire), et uniquement des fichiers ordinaires (un
     // tube nommé bloquerait la lecture indéfiniment).
-    let meta = std::fs::metadata(&full).at(&full)?;
+    let meta = full.symlink_metadata().at(full)?;
     if !meta.is_file() {
         return Err(Error::Invalid(trf!(
             "{rel} n'est pas un fichier ordinaire",
@@ -199,9 +212,9 @@ pub fn read(root: &Path, rel: &str) -> Result<FileText> {
         )));
     }
     let mut bytes = Vec::new();
-    std::fs::File::open(&full)
+    std::fs::File::open(full)
         .and_then(|f| f.take(limit.saturating_add(1)).read_to_end(&mut bytes))
-        .at(&full)?;
+        .at(full)?;
     if bytes.len() > MAX_BYTES {
         return Err(Error::Invalid(trf!(
             "{rel} dépasse 1 Mio",
@@ -214,11 +227,7 @@ pub fn read(root: &Path, rel: &str) -> Result<FileText> {
             "{rel} is a binary file"
         )));
     }
-    Ok(FileText {
-        path: display(&rel_path),
-        size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-        content: String::from_utf8_lossy(&bytes).into_owned(),
-    })
+    Ok(bytes)
 }
 
 /// Copie l'ancienne version dans `history/AAAAMMJJ-HHMMSS__chemin__du__fichier`.
@@ -227,7 +236,7 @@ fn save_previous(full: &Path, rel: &Path, history: &Path) -> Result<Option<PathB
         return Ok(None);
     }
     std::fs::create_dir_all(history).at(history)?;
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let stamp = crate::TimestampFormat::File.now();
     let flat = display(rel).replace(['/', '\\'], "__");
     let dest = (1_u32..1000)
         .map(|n| history.join(format!("{stamp}-{n}__{flat}")))
@@ -466,6 +475,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("srv/config")).expect("dossier");
         dir
+    }
+
+    #[test]
+    fn temporary_files_are_private_even_after_interrupted_saves() {
+        let root = tempfile::tempdir().unwrap();
+        let server = root.path();
+        for path in [".tmpabc.mcsm-tmp", "upload.mcsm-part"] {
+            std::fs::write(server.join(path), "private-value").unwrap();
+            assert!(read(server, path).is_err());
+            assert!(write(server, &server.join("history"), path, "new").is_err());
+            assert!(delete(server, &server.join("history"), path).is_err());
+        }
+        assert_eq!(list(server, None, true).unwrap().len(), 0);
     }
 
     #[test]

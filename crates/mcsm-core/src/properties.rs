@@ -115,46 +115,87 @@ fn split_entry(logical: &str) -> (String, String) {
     (unescape(key), unescape(rest))
 }
 
+/// Lecture ligne par ligne, sans construire de document pour les consultations.
+/// Java accepte LF, CRLF et CR seul.
+fn parse_lines(text: &str) -> impl Iterator<Item = Line> + '_ {
+    let mut physical = text.lines().flat_map(|line| line.split('\r'));
+    std::iter::from_fn(move || {
+        let first = physical.next()?;
+        let trimmed = first.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with(['#', '!']) {
+            return Some(Line::Raw(first.to_owned()));
+        }
+        let mut raw = first.to_owned();
+        let mut logical = std::borrow::Cow::Borrowed(first);
+        // Les lignes déjà jointes finissent par un nombre pair de barres inverses.
+        // Seule la dernière ligne physique détermine si la valeur continue.
+        let mut continued = continues(first);
+        while continued {
+            logical.to_mut().pop();
+            let Some(next) = physical.next() else { break };
+            continued = continues(next);
+            raw.push('\n');
+            raw.push_str(next);
+            logical.to_mut().push_str(next.trim_start());
+        }
+        let (key, value) = split_entry(&logical);
+        Some(if key.is_empty() {
+            Line::Raw(raw)
+        } else {
+            Line::Entry {
+                key,
+                value,
+                raw: Some(raw),
+            }
+        })
+    })
+}
+
+pub(crate) fn read_entries(text: &str) -> impl Iterator<Item = (String, String)> + '_ {
+    parse_lines(text).filter_map(|line| match line {
+        Line::Entry { key, value, .. } => Some((key, value)),
+        Line::Raw(_) => None,
+    })
+}
+
+/// Masque toutes les occurrences sensibles, doublons et continuations compris.
+/// Ne jamais réémettre le texte brut d'une valeur masquée.
+pub(crate) fn mask_values(
+    text: &str,
+    mask: &str,
+    sensitive: impl Fn(&str, &str) -> bool,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in parse_lines(text) {
+        match line {
+            Line::Entry { key, value, .. } if sensitive(&key, &value) => {
+                if is_valid_key(&key) {
+                    out.push_str(&key);
+                    out.push('=');
+                }
+                out.push_str(mask);
+            }
+            Line::Raw(raw) | Line::Entry { raw: Some(raw), .. } => out.push_str(&raw),
+            Line::Entry { raw: None, .. } => out.push_str(mask),
+        }
+        out.push('\n');
+    }
+    out
+}
+
 impl Properties {
     /// Analyse le texte d'un fichier `.properties`.
     #[must_use]
     pub fn parse(text: &str) -> Self {
-        let mut lines = Vec::new();
-        let mut physical = text.lines();
-        while let Some(first) = physical.next() {
-            let trimmed = first.trim_start();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
-                lines.push(Line::Raw(first.to_owned()));
-                continue;
-            }
-            // Ligne logique : lignes de continuation jointes (blancs de tête retirés).
-            let mut raw = first.to_owned();
-            let mut logical = first.to_owned();
-            while continues(&logical) {
-                logical.pop();
-                let Some(next) = physical.next() else { break };
-                raw.push('\n');
-                raw.push_str(next);
-                logical.push_str(next.trim_start());
-            }
-            let (key, value) = split_entry(&logical);
-            lines.push(if key.is_empty() {
-                Line::Raw(raw)
-            } else {
-                Line::Entry {
-                    key,
-                    value,
-                    raw: Some(raw),
-                }
-            });
+        Self {
+            lines: parse_lines(text).collect(),
         }
-        Self { lines }
     }
 
-    /// Valeur d'une clé.
+    /// Comme Java, retenir la dernière occurrence d'une clé dupliquée.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.lines.iter().find_map(|line| match line {
+        self.lines.iter().rev().find_map(|line| match line {
             Line::Entry { key: k, value, .. } if k == key => Some(value.as_str()),
             Line::Entry { .. } | Line::Raw(_) => None,
         })
@@ -162,7 +203,7 @@ impl Properties {
 
     /// Définit (ou ajoute) une clé ; la valeur sera échappée à l'écriture.
     pub fn set(&mut self, key: &str, value: &str) {
-        let existing = self.lines.iter_mut().find_map(|line| match line {
+        let existing = self.lines.iter_mut().rev().find_map(|line| match line {
             Line::Entry {
                 key: k, value, raw, ..
             } if k == key => Some((value, raw)),
@@ -243,6 +284,33 @@ mod tests {
         let again = Properties::parse(&text);
         assert_eq!(again.get("motd"), Some("Salut\\"));
         assert_eq!(again.get("white-list"), Some("true"));
+    }
+
+    #[test]
+    fn last_duplicate_controls_the_port_even_after_an_edit() {
+        let mut props = Properties::parse("server-port=25565\nserver\\u002dport: 25566\n");
+        assert_eq!(props.port(), Some(25566));
+        props.set("server-port", "25567");
+        assert_eq!(props.render(), "server-port=25565\nserver-port=25567\n");
+    }
+
+    #[test]
+    fn many_continuations_keep_one_escaped_backslash_per_line() {
+        let runs = 100_000;
+        let text = format!("value={}end\nnext=yes", "\\\\\\\n".repeat(runs));
+        let props = Properties::parse(&text);
+        let expected = format!("{}end", "\\".repeat(runs));
+        assert_eq!(props.get("value"), Some(expected.as_str()));
+        assert_eq!(props.get("next"), Some("yes"));
+    }
+
+    #[test]
+    fn java_line_endings_separate_keys_and_preserve_continuations() {
+        let props = Properties::parse("motd=ok\rserver-port=23456\r\nvalue=one\\\r\n two\rnext=3");
+        assert_eq!(props.get("motd"), Some("ok"));
+        assert_eq!(props.port(), Some(23456));
+        assert_eq!(props.get("value"), Some("onetwo"));
+        assert_eq!(props.get("next"), Some("3"));
     }
 
     #[test]

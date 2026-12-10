@@ -1,7 +1,6 @@
 //! Écritures de fichiers sûres.
 
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Component, Path};
 
 use crate::error::{IoContext, Result};
@@ -24,6 +23,12 @@ pub fn normal_parts(rel: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Temporaires de MCSM : le nom aléatoire ne révèle pas si le contenu est secret.
+pub(crate) fn is_temporary(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|x| x == "mcsm-part" || x == "mcsm-tmp")
+}
+
 /// Supprime un fichier temporaire ou partiel (archive téléchargée, `.part`, envoi décodé…).
 ///
 /// Nettoyage au mieux : l'opération principale a déjà réussi ou échoué, et un reste dans le
@@ -38,7 +43,7 @@ pub fn remove_leftover(path: &Path) {
 #[must_use]
 pub fn quarantine(path: &Path) -> Option<std::path::PathBuf> {
     let name = path.file_name()?.to_string_lossy().into_owned();
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let stamp = crate::TimestampFormat::File.now();
     let target = path.with_file_name(format!("{name}.broken-{stamp}"));
     std::fs::rename(path, &target).ok().map(|()| target)
 }
@@ -70,35 +75,45 @@ pub fn create_fresh(path: &Path) -> std::io::Result<std::fs::File> {
 /// # Errors
 /// Erreur d'écriture ou de renommage.
 pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".mcsm-tmp");
-    let tmp = path.with_file_name(name);
-    // Un temporaire préexistant (éventuellement un lien symbolique piégé) est supprimé, puis
-    // recréé en exclusif : `create_new` (O_EXCL) ne suit jamais un lien.
-    match std::fs::remove_file(&tmp) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e).at(&tmp),
-    }
-    let mut out = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(&tmp)
-        .at(&tmp)?;
-    let written = out.write_all(bytes).and_then(|()| out.sync_all());
-    drop(out);
-    if let Err(e) = written {
-        remove_leftover(&tmp);
-        return Err(e).at(&tmp);
-    }
-    std::fs::rename(&tmp, path).at(path)
+    use std::os::unix::fs::PermissionsExt as _;
+    // Chaque écriture possède son propre temporaire, même si deux instances enregistrent
+    // le même fichier en parallèle. Il est supprimé à la sortie en cas d'erreur.
+    let mut tmp = tempfile::Builder::new()
+        .suffix(".mcsm-tmp")
+        .permissions(std::fs::Permissions::from_mode(mode))
+        .tempfile_in(path.parent().unwrap_or_else(|| Path::new(".")))
+        .at(path)?;
+    tmp.write_all(bytes).at(path)?;
+    tmp.as_file().sync_all().at(path)?;
+    tmp.persist(path).map_err(|e| e.error).at(path)?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn concurrent_writers_publish_only_complete_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for byte in 1..=4 {
+                let (file, barrier) = (&file, &barrier);
+                scope.spawn(move || {
+                    let bytes = vec![byte; 65536];
+                    barrier.wait();
+                    write_atomic(file, &bytes, 0o600).unwrap();
+                });
+            }
+        });
+        let saved = std::fs::read(&file).unwrap();
+        assert_eq!(saved.len(), 65536);
+        assert!(saved.iter().all(|b| *b == saved[0]));
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
 
     #[test]
     fn writes_atomically_with_mode() {

@@ -778,7 +778,7 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             // Nom unique : deux envois simultanés ne doivent pas s'écraser.
             let path = m.paths().cache_dir.join(format!(
                 "upload-{}-{safe}",
-                chrono::Local::now().format("%H%M%S%f")
+                crate::TimestampFormat::Upload.now()
             ));
             std::fs::write(&path, bytes).at(&path)?;
             let result = m.tracked(
@@ -839,19 +839,36 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Wire {
     ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     data: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+}
+
+pub(crate) fn parse_request(line: &str) -> Result<Request> {
+    serde_json::from_str(line)
+        .map_err(|e| Error::Invalid(trf!("requête invalide : {e}", "invalid request: {e}")))
+}
+
+/// Enveloppe commune aux deux transports. Déplacer les données dans la réponse sans
+/// sérialiser une deuxième fois tout l'arbre JSON (journaux, mesures détaillées…).
+pub(crate) fn response(result: Result<Value>) -> Value {
+    let (ok, field, value) = match result {
+        Ok(data) => (true, "data", data),
+        Err(e) => (false, "error", Value::String(e.to_string())),
+    };
+    Value::Object(
+        [("ok".into(), Value::Bool(ok)), (field.into(), value)]
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// Traite une ligne de requête et renvoie la réponse JSON (`{"ok":…}`).
 #[must_use]
 pub fn respond_value(manager: &Manager, line: &str) -> Value {
-    serde_json::to_value(respond(manager, line)).unwrap_or(Value::Null)
+    response(parse_request(line).and_then(|req| handle(manager, req)))
 }
 
 /// Interprète une ligne de réponse.
@@ -872,22 +889,13 @@ pub fn parse_wire(line: &str) -> Result<Value> {
     }
 }
 
-fn respond(manager: &Manager, line: &str) -> Wire {
-    let result = serde_json::from_str::<Request>(line)
-        .map_err(|e| Error::Invalid(trf!("requête invalide : {e}", "invalid request: {e}")))
-        .and_then(|req| handle(manager, req));
-    match result {
-        Ok(data) => Wire {
-            ok: true,
-            data: Some(data),
-            error: None,
-        },
-        Err(e) => Wire {
-            ok: false,
-            data: None,
-            error: Some(e.to_string()),
-        },
-    }
+/// Regroupe les petits fragments JSON avant de les confier à TLS ou au socket Unix.
+/// Même un gros envoi en base64 ne nécessite pas une deuxième copie du message.
+pub(crate) fn write_json_line(w: &mut impl Write, value: &impl Serialize) -> std::io::Result<()> {
+    let mut writer = std::io::BufWriter::new(w);
+    serde_json::to_writer(&mut writer, value)?;
+    writer.write_all(b"\n")?;
+    writer.flush()
 }
 
 /// Publie le gestionnaire sur le socket Unix (thread en arrière-plan).
@@ -921,9 +929,8 @@ pub fn serve(manager: &Arc<Manager>) -> Result<()> {
                         let Some(m) = manager.upgrade() else {
                             return Err(());
                         };
-                        let wire = respond(&m, &line);
-                        let text = serde_json::to_string(&wire).map_err(drop)?;
-                        writeln!(writer, "{text}").map_err(drop)
+                        let wire = respond_value(&m, &line);
+                        write_json_line(&mut writer, &wire).map_err(drop)
                     })
                     // Fin normale : client déconnecté ou application en cours d'arrêt.
                     .ok();
@@ -984,6 +991,36 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_response_is_sent_as_one_complete_json_line() {
+        #[derive(Default)]
+        struct Frames {
+            bytes: Vec<u8>,
+            writes: usize,
+            flushed: bool,
+        }
+
+        impl Write for Frames {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.bytes.extend_from_slice(buf);
+                self.writes = self.writes.saturating_add(1);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.flushed = true;
+                Ok(())
+            }
+        }
+
+        let mut frames = Frames::default();
+        let reply = json!({"ok":true,"data":["log 1","log 2\nescaped"]});
+        write_json_line(&mut frames, &reply).unwrap();
+        assert_eq!(frames.bytes, format!("{reply}\n").as_bytes());
+        assert!(frames.flushed);
+        assert_eq!(frames.writes, 1);
+    }
 
     #[test]
     fn classifies_writes_and_file_ops() {

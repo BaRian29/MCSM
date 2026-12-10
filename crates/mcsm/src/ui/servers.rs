@@ -1,16 +1,18 @@
 //! Page « Serveurs » : liste, console, configuration, mods/plugins, sauvegardes.
 
 use mcsm_core::{tr, trf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui::{self, RichText, Sense, Stroke};
 use mcsm_core::backup::BackupInfo;
+use mcsm_core::console::ConsoleBuffer;
 use mcsm_core::control::Request;
 use mcsm_core::manager::ServerDetail;
 use mcsm_core::model::{ContentItem, Game, LogLine, ServerId, ServerSummary};
 use mcsm_core::modrinth::Hit;
 
-use super::{App, Remote, create, theme};
+use super::{App, Remote, create, poller::Refresh, theme};
+use crate::target::Target;
 
 mod backups;
 mod config;
@@ -36,20 +38,15 @@ enum Tab {
 pub struct ServerView {
     tab: Tab,
     for_server: Option<ServerId>,
-    console: Vec<LogLine>,
-    last_seq: u64,
+    console: ConsoleBuffer<MAX_CONSOLE>,
     input: String,
-    detail: Option<(Instant, ServerDetail)>,
-    /// Dernière tentative de chargement du détail / du formulaire (même en cas d'échec,
-    /// pour ne pas réessayer à chaque image, surtout à distance).
-    detail_tried: Option<Instant>,
-    config_tried: Option<Instant>,
-    config: Option<ConfigForm>,
-    content: Option<(Instant, Vec<ContentItem>)>,
+    pub(super) detail: Refresh<ServerDetail>,
+    config: Refresh<ConfigForm>,
+    content: Refresh<Vec<ContentItem>>,
     query: String,
     results: Remote<Vec<Hit>>,
-    backups: Option<(Instant, Vec<BackupInfo>)>,
-    logs_at: Option<Instant>,
+    backups: Refresh<Vec<BackupInfo>>,
+    logs: Refresh<Vec<LogLine>>,
     pub resources: super::resources::ResourcesView,
     confirm_delete: Option<bool>,
 }
@@ -57,25 +54,10 @@ pub struct ServerView {
 impl ServerView {
     /// Oublie les données en cache pour les recharger à la prochaine image.
     pub fn invalidate(&mut self) {
-        self.detail = None;
-        self.detail_tried = None;
-        self.content = None;
-        self.config = None;
-        self.config_tried = None;
+        self.detail = Refresh::default();
+        self.content = Refresh::default();
+        self.config = Refresh::default();
     }
-}
-
-/// `true` (et note l'instant) si la dernière tentative date de plus de `secs` secondes.
-pub fn due(tried: &mut Option<Instant>, secs: u64) -> bool {
-    let stale = tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(secs));
-    if stale {
-        *tried = Some(Instant::now());
-    }
-    stale
-}
-
-fn fresh<T>(slot: Option<&(Instant, T)>, secs: u64) -> bool {
-    slot.is_some_and(|(t, _)| t.elapsed() < Duration::from_secs(secs))
 }
 
 /// Affiche la page.
@@ -241,14 +223,9 @@ fn reset_if_changed(view: &mut ServerView, id: &ServerId) {
 
 fn server_page(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
     reset_if_changed(&mut app.server_view, &s.id);
-    if due(&mut app.server_view.detail_tried, 2) {
-        match app.target.detail(&s.id.0) {
-            Ok(d) => app.server_view.detail = Some((Instant::now(), d)),
-            // Garder le dernier détail connu : l'erreur s'affiche déjà en tête de page.
-            Err(_) if app.server_view.detail.is_some() => {}
-            Err(_) => app.server_view.detail = None,
-        }
-    }
+    let (view, source) = app.server_reads(&s.id);
+    view.detail
+        .update(&source, Duration::from_secs(2), Target::detail);
     header(app, ui, s);
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -320,7 +297,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             }
         });
     });
-    if let Some((_, d)) = &app.server_view.detail {
+    if let Some(d) = &app.server_view.detail.value {
         ui.horizontal_wrapped(|ui| {
             let muted = |t: String| RichText::new(t).small().color(theme::MUTED);
             let (proto, default_port) = match s.flavor.game() {
@@ -400,5 +377,31 @@ fn delete_dialog(app: &mut App, ctx: &egui::Context, s: &ServerSummary) {
         Some(false) => app.server_view.confirm_delete = None,
         None if !open => app.server_view.confirm_delete = None,
         None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mcsm_core::model::{LogLine, Stream};
+
+    #[test]
+    fn desktop_console_limits_text_across_polls() {
+        let mut view = ServerView::default();
+        for range in [1..=100, 101..=200, 201..=300] {
+            view.console.extend(range.map(|seq| LogLine {
+                seq,
+                stream: Stream::Out,
+                text: "x".repeat(32 * 1024),
+            }));
+        }
+        let bytes: usize = view
+            .console
+            .lines()
+            .iter()
+            .map(|line| line.text.capacity())
+            .sum();
+        assert!(bytes <= 8 * 1024 * 1024, "{bytes}");
+        assert_eq!(view.console.last_seq(), 300);
     }
 }

@@ -1,8 +1,8 @@
 # Vérification des pull requests, et fusion automatique des mises à jour Dependabot.
 #
-# - toute pull request : clippy (profil du workspace) et tests ;
-# - pull request de Dependabot, mise à jour mineure ou corrective : fusionnée (squash) dès que
-#   les vérifications passent. Les mises à jour majeures restent ouvertes pour relecture.
+# - toute pull request : formatage, clippy, tests, version minimale de Rust et audit RustSec ;
+# - Dependabot : fusion après succès de ces contrôles pour les correctifs et les mises à jour
+#   mineures à partir de la version 1.0. Chaque dépendance du groupe doit remplir ces conditions.
 #
 # `pull_request` (et non `pull_request_target`) : le code de la pull request tourne sans aucun
 # secret du dépôt. Pour Dependabot, GitHub n'accorde l'écriture qu'aux droits déclarés ci-dessous.
@@ -24,6 +24,12 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
+
+      - name: Délai de publication des dépendances
+        run: bash .github/tests/dependency-cooldown.sh
+
+      - name: Règles de fusion Dependabot
+        run: bash .github/tests/automerge.sh
 
       - name: Rust
         run: |
@@ -48,8 +54,21 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked
 
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compiler avec la version minimale déclarée
+        run: |
+          version=$(yq -oy -r '.workspace.package.rust-version' Cargo.toml)
+          rustup toolchain install "$version" --profile minimal
+          cargo +"$version" check --workspace --all-targets --locked
+
+  audit:
+    uses: ./.github/workflows/audit.yml
+
   automerge:
-    needs: check
+    needs: [check, msrv, audit]
     if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
     permissions:
@@ -72,7 +91,7 @@ jobs:
           safe=$(jq -r 'length > 0 and all(.[];
             .updateType == "version-update:semver-patch"
             or (.updateType == "version-update:semver-minor"
-                and ((.prevVersion // "0.") | test("^0\\.") | not)))' <<< "$DEPS")
+                and ((.prevVersion // "") | test("^v?[1-9][0-9]*(\\.|$)"))))' <<< "$DEPS")
           echo "safe=$safe" >> "$GITHUB_OUTPUT"
           echo "fusion automatique : $safe"
 
@@ -81,7 +100,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge "$PR" --squash --delete-branch
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: gh pr merge "$PR" --match-head-commit "$HEAD_SHA" --squash --delete-branch
 
       - name: "À relire : majeure ou crate 0.x"
         if: steps.decide.outputs.safe != 'true'

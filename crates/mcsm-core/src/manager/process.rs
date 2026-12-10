@@ -161,6 +161,7 @@ impl Manager {
         guard.stop_deadline = None;
         guard.started_at = Some(Instant::now());
         guard.players.clear();
+        guard.login_requested = None;
         guard.auth_url = None;
         guard.auth_status = hytale::AuthStatus::Unknown;
         guard.persist_sent = false;
@@ -189,9 +190,10 @@ impl Manager {
             let mut buf = Vec::new();
             while let Ok(Some(truncated)) = read_capped(&mut reader, &mut buf, MAX_LINE) {
                 // Couleurs de la console retirées avant toute analyse (lien d'autorisation…).
-                let mut line = crate::ansi::strip(&String::from_utf8_lossy(&buf))
-                    .trim_end()
-                    .to_owned();
+                let raw = String::from_utf8_lossy(&buf);
+                // Sans le retour à la ligne, le cas courant reste emprunté dans strip.
+                let mut line = crate::ansi::strip(raw.trim_end_matches(['\r', '\n'])).into_owned();
+                line.truncate(line.trim_end().len());
                 if truncated {
                     line.push_str(tr!(" … [tronquée]", " … [truncated]"));
                 }
@@ -351,11 +353,7 @@ impl Manager {
         if !guard.state.is_alive() {
             return Err(Error::NotRunning(entry.config.name));
         }
-        guard.push(Stream::Mcsm, format!("> {command}"));
-        if command.to_ascii_lowercase().starts_with("auth login") {
-            guard.login_requested = Some(Instant::now());
-        }
-        guard.write_line(command).at(&entry.dir)?;
+        guard.send_command(command).at(&entry.dir)?;
         drop(guard);
         self.notify();
         Ok(())
@@ -366,21 +364,8 @@ impl Manager {
     /// # Errors
     /// Serveur inconnu.
     pub fn logs(&self, key: &str, since: u64, max: usize) -> Result<Vec<LogLine>> {
-        let (id, _) = self.entry(key)?;
-        let rt = self.runtime(&id);
-        let guard = lock(&rt);
-        // Les numéros sont croissants : on ne parcourt que la fin du tampon.
-        let mut fresh: Vec<LogLine> = guard
-            .log
-            .iter()
-            .rev()
-            .take_while(|l| l.seq > since)
-            .take(max)
-            .cloned()
-            .collect();
-        drop(guard);
-        fresh.reverse();
-        Ok(fresh)
+        let id = lock(&self.registry).resolve(key)?.0.clone();
+        Ok(self.read_runtime(&id, |rt| rt.logs(since, max)))
     }
 
     /// Lit `logs/latest.log` (utile quand le serveur a été lancé hors de MCSM).
@@ -390,14 +375,19 @@ impl Manager {
     pub fn latest_log_file(&self, key: &str, max_lines: usize) -> Result<Vec<String>> {
         let (_, entry) = self.entry(key)?;
         let logs = entry.dir.join("logs");
+        // Les journaux, comme les fichiers ordinaires, restent dans le dossier du serveur.
+        if !logs.symlink_metadata().at(&logs)?.is_dir() {
+            return Err(Error::UnsafePath("logs".into()));
+        }
         let latest = logs.join("latest.log");
         // Hytale n'écrit pas de latest.log : on prend le journal le plus récent.
-        let file = if latest.is_file() {
+        let file = if latest.symlink_metadata().is_ok_and(|m| m.is_file()) {
             latest
         } else {
             std::fs::read_dir(&logs)
                 .at(&logs)?
                 .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
                 .map(|e| e.path())
                 .filter(|p| p.extension().is_some_and(|x| x == "log"))
                 .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
@@ -410,14 +400,15 @@ impl Manager {
                 })?
         };
         let text = tail(&file, LOG_TAIL_BYTES)?;
-        let lines: Vec<&str> = text.lines().collect();
-        let skip = lines.len().saturating_sub(max_lines);
-        // Lignes géantes (fichier corrompu, spam) tronquées : la réponse reste légère.
-        Ok(lines
-            .into_iter()
-            .skip(skip)
+        // Ne pas indexer les millions de lignes possibles des 4 derniers Mio.
+        let mut lines: Vec<String> = text
+            .lines()
+            .rev()
+            .take(max_lines)
             .map(|l| l.chars().take(MAX_LOG_LINE_CHARS).collect())
-            .collect())
+            .collect();
+        lines.reverse();
+        Ok(lines)
     }
 
     /// Arrête proprement tous les serveurs (fermeture de l'application).
@@ -463,7 +454,9 @@ fn tail(file: &std::path::Path, max: u64) -> Result<String> {
     f.seek(SeekFrom::Start(len.saturating_sub(max))).at(file)?;
     let mut bytes = Vec::new();
     f.take(max).read_to_end(&mut bytes).at(file)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    // Le début du fragment peut tomber au milieu d'un caractère UTF-8.
+    Ok(String::from_utf8(bytes)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 /// Caractère refusé dans une commande console : contrôles (dont `\r`, `\n`) et séparateurs
@@ -476,6 +469,52 @@ pub fn is_forbidden_in_command(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_successful_login_command_arms_hytale_authentication() {
+        use std::os::fd::OwnedFd;
+        let (_root, m, dir) = super::super::tests::test_server();
+        let rt = m.runtime(&ServerId::from("test"));
+        {
+            let mut guard = lock(&rt);
+            guard.state = RunState::Running;
+            guard.auth_file = Some(dir.join(hytale::AUTH_FILE));
+            guard.persist_sent = true;
+        }
+        assert!(m.send_command("test", "auth login device").is_err());
+        assert!(lock(&rt).login_requested.is_none());
+        let (_reader, writer) = std::io::pipe().unwrap();
+        lock(&rt).stdin = Some(OwnedFd::from(writer).into());
+        m.send_command("test", "auth loginOther").unwrap();
+        assert!(lock(&rt).login_requested.is_none());
+        m.send_command("test", "/AUTH  LOGIN DEVICE").unwrap();
+        let guard = lock(&rt);
+        assert!(guard.login_requested.is_some());
+        assert!(!guard.persist_sent);
+        drop(guard);
+    }
+
+    #[test]
+    fn reading_a_stopped_server_keeps_only_the_requested_log_tail() {
+        let (_root, m, dir) = super::super::tests::test_server();
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        assert_eq!(
+            m.detail("test").unwrap().summary.players,
+            Vec::<String>::new()
+        );
+        assert_eq!(m.logs("test", 0, 100).unwrap(), Vec::<LogLine>::new());
+        assert_eq!(lock(&m.runtimes).len(), 0);
+
+        std::fs::write(logs.join("server.log"), "old\r\n\nlast\n").unwrap();
+        assert_eq!(m.latest_log_file("test", 2).unwrap(), ["", "last"]);
+        assert_eq!(m.latest_log_file("test", 0).unwrap(), Vec::<String>::new());
+        std::fs::write(logs.join("latest.log"), "first\nend").unwrap();
+        assert_eq!(m.latest_log_file("test", 1).unwrap(), ["end"]);
+        std::fs::remove_file(logs.join("latest.log")).unwrap();
+        std::os::unix::fs::symlink(dir.join("mcsm.toml"), logs.join("latest.log")).unwrap();
+        assert_eq!(m.latest_log_file("test", 1).unwrap(), ["last"]);
+    }
 
     #[test]
     fn long_lines_are_capped() {

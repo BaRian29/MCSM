@@ -2,7 +2,7 @@
 
 use crate::{tr, trf};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,7 +57,7 @@ fn lockout_duration(lockouts: u32) -> Duration {
 }
 
 /// Blocage le plus long, et durée pendant laquelle une récidive est retenue.
-const MAX_LOCKOUT: Duration = Duration::from_secs(24 * 60 * 60);
+const MAX_LOCKOUT: Duration = Duration::from_hours(24);
 
 /// Nouvelles connexions acceptées par adresse et par minute (avant même TLS) : un client
 /// légitime en ouvre quelques-unes, un scanner ou une inondation bien plus.
@@ -179,7 +179,11 @@ fn hostname() -> String {
 /// Réglages relus sur disque : un code régénéré par une autre instance (`mcsm host code`)
 /// révoque aussitôt les sessions de l'hôte en cours d'exécution.
 fn current_settings(m: &Manager) -> HostSettings {
-    crate::registry::GlobalConfig::load(m.paths()).map_or_else(|_| m.global().remote, |g| g.remote)
+    // Si les droits ne sont plus vérifiables, refuser la connexion plutôt que de
+    // réutiliser des autorisations en cache. Par défaut, aucun code n'est actif.
+    crate::registry::GlobalConfig::load(m.paths())
+        .unwrap_or_default()
+        .remote
 }
 
 /// Code Admin accepté depuis cette adresse ? Hors du réseau local ou d'un VPN, seulement si
@@ -254,7 +258,7 @@ impl Journal {
         }
         let line = format!(
             "{}  {:<39}  {event}\n",
-            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            crate::TimestampFormat::Journal.now(),
             ip
         );
         let file = std::fs::OpenOptions::new()
@@ -402,7 +406,7 @@ fn refused_remotely(
 }
 
 /// Délai minimal entre deux sauvegardes d'un même serveur demandées par un code non Admin.
-const REMOTE_BACKUP_INTERVAL: Duration = Duration::from_secs(10 * 60);
+const REMOTE_BACKUP_INTERVAL: Duration = Duration::from_mins(10);
 
 fn recent_backup(m: &Manager, server: &str) -> bool {
     m.backups(server).is_ok_and(|all| {
@@ -466,9 +470,7 @@ fn too_many_requests() -> Value {
 type TlsServer = StreamOwned<ServerConnection, TcpStream>;
 
 fn send_line(stream: &mut BufReader<TlsServer>, value: &Value) -> std::io::Result<()> {
-    let w = stream.get_mut();
-    writeln!(w, "{value}")?;
-    w.flush()
+    control::write_json_line(stream.get_mut(), value)
 }
 
 /// Taille maximale de la ligne d'authentification (avant authentification).
@@ -699,6 +701,9 @@ fn session(
     // auquel le client envoie ses octets (poignée de main TLS comprise).
     let Some(m) = manager.upgrade() else { return };
     let settings = current_settings(&m);
+    if !settings.enabled {
+        return;
+    }
     let journal = Journal::new(&m);
     drop(m);
     let Some(deadline) = auth_deadline(
@@ -746,7 +751,7 @@ fn session(
     let _ = stream
         .get_ref()
         .sock
-        .set_read_timeout(Some(Duration::from_secs(30 * 60)));
+        .set_read_timeout(Some(Duration::from_mins(30)));
     let mut role = grant.role;
     // Largement au-dessus de ce qu'envoie un client (rafraîchissements de l'interface).
     let mut pace = Pace::new(200, Duration::from_secs(10));
@@ -794,7 +799,7 @@ fn answer(
     line: &str,
     online: &mut Pace,
 ) -> Value {
-    match serde_json::from_str::<Request>(line) {
+    match control::parse_request(line) {
         Ok(Request::WhoAmI) => json!({"ok": true, "data": grant}),
         Ok(req) if !grant.role.allows(&req) => json!({
             "ok": false,
@@ -809,17 +814,20 @@ fn answer(
         Ok(req) if grant.role != Role::Admin && calls_online_service(&req) && !online.allow() => {
             too_many_requests()
         }
-        Ok(req) => refused_remotely(m, current, &req, grant.role).map_or_else(
-            || {
-                let mut response = control::respond_value(m, line);
-                if grant.role != Role::Admin {
-                    super::redact::for_limited_role(&req, &mut response);
-                }
-                response
-            },
-            |why| json!({"ok": false, "error": why}),
-        ),
-        Err(_) => control::respond_value(m, line),
+        Ok(req) => {
+            if let Some(why) = refused_remotely(m, current, &req, grant.role) {
+                return json!({"ok": false, "error": why});
+            }
+            let redaction =
+                (grant.role != Role::Admin).then(|| super::redact::Redaction::for_request(&req));
+            // Exécuter exactement la requête qui vient d'être autorisée.
+            let mut response = control::response(control::handle(m, req));
+            if let Some(redaction) = redaction {
+                redaction.apply(&mut response);
+            }
+            response
+        }
+        Err(e) => control::response(Err(e)),
     }
 }
 
@@ -929,6 +937,68 @@ pub fn serve(manager: &Arc<Manager>) -> Result<Listener> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write as _;
+
+    #[test]
+    fn open_session_checks_permissions_on_disk_and_fails_closed() {
+        use crate::remote::{Client, Profile, verifier_of};
+        let root = tempfile::tempdir().unwrap();
+        let m = Manager::open(crate::Paths::rooted(root.path())).unwrap();
+        m.update_global(|g| {
+            g.remote.enabled = true;
+            g.remote.bind = "127.0.0.1:0".into();
+            g.remote.verifier = verifier_of(&[1; 32]);
+        })
+        .unwrap();
+        let listener = serve(&m).unwrap();
+        let profile = Profile {
+            name: "test".into(),
+            address: listener.addr.to_string(),
+            fingerprint: listener.fingerprint.clone(),
+            token: "01".repeat(32),
+            role: None,
+        };
+        let mut client = Client::connect(&profile, Some(Duration::from_secs(5))).unwrap();
+        client.call(&Request::ClearJobs).unwrap();
+        m.update_global(|g| g.remote.set_role("initial", Role::Viewer))
+            .unwrap();
+        assert!(client.call(&Request::ClearJobs).is_err());
+        assert_eq!(client.call(&Request::ListServers).unwrap(), json!([]));
+        std::fs::write(m.paths().config_file(), "[remote").unwrap();
+        assert!(client.call(&Request::ListServers).is_err());
+    }
+
+    #[test]
+    fn both_property_read_routes_mask_logical_java_values() {
+        let (_root, m, dir) = crate::manager::tests::test_server();
+        let text = "motd=ok\nrcon.password first\nrcon.pass\\u0077ord=second\\\n  part\n";
+        std::fs::write(dir.join("server.properties"), text).unwrap();
+        let settings = HostSettings::default();
+        let grant = Grant {
+            id: "a".into(),
+            label: "test".into(),
+            role: Role::Viewer,
+        };
+        let mut pace = Pace::new(10, Duration::from_secs(60));
+        for req in [
+            Request::GetProperties {
+                server: "test".into(),
+            },
+            Request::ReadFile {
+                server: "test".into(),
+                path: "server.properties".into(),
+            },
+        ] {
+            let line = serde_json::to_string(&req).unwrap();
+            let reply = answer(&m, &settings, &grant, &line, &mut pace);
+            assert_eq!(reply["ok"], true);
+            let visible = reply["data"].to_string();
+            assert!(visible.contains("motd") && visible.contains("ok"));
+            for value in ["first", "second", "part"] {
+                assert!(!visible.contains(value), "{visible}");
+            }
+        }
+    }
 
     #[test]
     fn sessions_are_capped_per_address() {
@@ -1057,9 +1127,9 @@ mod tests {
 
     #[test]
     fn lockouts_grow_and_connections_are_rate_limited() {
-        assert_eq!(lockout_duration(1), Duration::from_secs(15 * 60));
-        assert_eq!(lockout_duration(2), Duration::from_secs(30 * 60));
-        assert_eq!(lockout_duration(3), Duration::from_secs(60 * 60));
+        assert_eq!(lockout_duration(1), Duration::from_mins(15));
+        assert_eq!(lockout_duration(2), Duration::from_mins(30));
+        assert_eq!(lockout_duration(3), Duration::from_hours(1));
         assert_eq!(lockout_duration(30), MAX_LOCKOUT);
         let limits = Limits::default();
         let ip: IpAddr = "198.51.100.9".parse().expect("ip");
@@ -1072,7 +1142,7 @@ mod tests {
         let blocked: Vec<_> = (0..MAX_FAILURES)
             .filter_map(|_| limits.record_failure(ip))
             .collect();
-        assert_eq!(blocked, [Duration::from_secs(15 * 60)]);
+        assert_eq!(blocked, [Duration::from_mins(15)]);
     }
 
     #[test]

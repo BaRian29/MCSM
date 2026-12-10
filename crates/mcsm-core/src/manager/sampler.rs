@@ -2,82 +2,101 @@
 
 use crate::trf;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
 
-use super::{Manager, ServerMetrics, lock};
+use super::{Manager, Runtime, ServerMetrics, lock};
 use crate::error::{Error, Result};
 use crate::metrics;
-use crate::model::{CpuAllocation, ServerId, Stream};
+use crate::model::{CpuAllocation, Stream};
 use crate::registry;
 use crate::topology;
+
+/// La date et la mesure disparaissent ensemble quand le serveur est retiré.
+pub(super) struct StorageSample {
+    at: Instant,
+    usage: metrics::Storage,
+}
 
 impl Manager {
     /// Thread d'échantillonnage des ressources (toutes les 2 s ; stockage toutes les 2 min).
     pub(super) fn spawn_sampler(&self) {
         let me = Weak::clone(&self.me);
         std::thread::spawn(move || {
-            let mut storage_at: HashMap<ServerId, Instant> = HashMap::new();
             loop {
                 let Some(m) = me.upgrade() else { return };
                 m.sample_all();
-                let due = lock(&m.registry)
-                    .iter()
-                    .find(|(id, _)| {
-                        storage_at
-                            .get(*id)
-                            .is_none_or(|t| t.elapsed() > Duration::from_secs(120))
-                    })
-                    .map(|(id, e)| (id.clone(), e.dir.clone()));
-                if let Some((id, dir)) = due {
-                    let usage = metrics::storage(&dir, &m.backup_dir(&id));
-                    lock(&m.storage).insert(id.clone(), usage);
-                    storage_at.insert(id, Instant::now());
-                }
+                m.sample_storage();
                 drop(m);
                 std::thread::sleep(metrics::SAMPLE_INTERVAL);
             }
         });
     }
 
+    fn sample_storage(&self) {
+        let due = {
+            let registry = lock(&self.registry);
+            let storage = lock(&self.storage);
+            registry
+                .iter()
+                .find(|(id, _)| {
+                    storage
+                        .get(*id)
+                        .is_none_or(|sample| sample.at.elapsed() > Duration::from_secs(120))
+                })
+                .map(|(id, entry)| (id.clone(), entry.dir.clone()))
+        };
+        let Some((id, dir)) = due else { return };
+        // Le parcours du disque peut être long. Relâcher les verrous, puis vérifier
+        // que le serveur n'a pas été retiré ou remplacé entre-temps.
+        let usage = metrics::storage(&dir, &self.backup_dir(&id));
+        let registry = lock(&self.registry);
+        if registry
+            .resolve(&id.0)
+            .is_ok_and(|(key, entry)| key == &id && entry.dir == dir)
+        {
+            lock(&self.storage).insert(
+                id,
+                StorageSample {
+                    at: Instant::now(),
+                    usage,
+                },
+            );
+        }
+        drop(registry);
+    }
+
     pub(super) fn sample_all(&self) {
-        let running: Vec<(ServerId, u32, Option<PathBuf>)> = {
+        let running: HashMap<_, _> = {
             lock(&self.registry)
                 .iter()
                 .filter_map(|(id, e)| {
-                    let pid = self.snapshot(id).pid?;
+                    let pid = self.read_runtime(id, Runtime::pid)?;
                     // Le chemin Java ne sert qu'à créer un nouveau suivi (jcmd).
                     let known = lock(&self.trackers).get(id).is_some_and(|t| t.pid() == pid);
-                    Some((
-                        id.clone(),
-                        pid,
-                        (!known).then(|| self.java_for(&e.config).ok()).flatten(),
-                    ))
+                    let java = if known {
+                        None
+                    } else {
+                        self.java_for(&e.config).ok()
+                    };
+                    Some((id.clone(), (pid, java)))
                 })
                 .collect()
         };
         let mut trackers = lock(&self.trackers);
-        trackers.retain(|id, t| {
-            running
-                .iter()
-                .any(|(rid, pid, _)| rid == id && *pid == t.pid())
-        });
-        let fresh: Vec<(ServerId, Option<metrics::Live>)> = running
+        trackers.retain(|id, t| running.get(id).is_some_and(|(pid, _)| *pid == t.pid()));
+        let fresh: HashMap<_, _> = running
             .into_iter()
-            .map(|(id, pid, java)| {
+            .filter_map(|(id, (pid, java))| {
                 let tracker = trackers
                     .entry(id.clone())
                     .or_insert_with(|| metrics::Tracker::new(pid, java));
-                (id, tracker.sample())
+                tracker.sample().map(|sample| (id, sample))
             })
             .collect();
         drop(trackers);
-        let mut live = lock(&self.live);
-        live.clear();
-        live.extend(fresh.into_iter().filter_map(|(id, l)| l.map(|l| (id, l))));
-        drop(live);
+        *lock(&self.live) = fresh;
         self.notify();
     }
 
@@ -88,7 +107,7 @@ impl Manager {
     pub fn metrics(&self, key: &str) -> Result<ServerMetrics> {
         let (id, entry) = self.entry(key)?;
         let live = lock(&self.live).get(&id).cloned();
-        let started = self.snapshot(&id).started_at;
+        let started = self.read_runtime(&id, |rt| rt.started_at);
         let findings = live.as_ref().map_or_else(Vec::new, |l| {
             metrics::diagnose(
                 l,
@@ -97,9 +116,10 @@ impl Manager {
                 started.map(|s| s.elapsed().as_secs()),
             )
         });
+        let storage = lock(&self.storage).get(&id).map(|s| s.usage.clone());
         Ok(ServerMetrics {
             live,
-            storage: lock(&self.storage).get(&id).cloned(),
+            storage,
             findings,
             memory: entry.config.memory,
             cpu: entry.config.cpu,
@@ -129,7 +149,7 @@ impl Manager {
         if let Some(e) = lock(&self.registry).get_mut(&id) {
             e.config.cpu = entry.config.cpu.clone();
         }
-        if let Some(pid) = self.snapshot(&id).pid {
+        if let Some(pid) = self.read_runtime(&id, Runtime::pid) {
             let list = topology::format_cpu_list(entry.config.cpu.cores().unwrap_or(&online));
             let out = Command::new("taskset")
                 .args(["-a", "-p", "-c", &list, &pid.to_string()])
@@ -148,5 +168,25 @@ impl Manager {
         }
         self.notify();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn reused_server_id_gets_a_fresh_storage_sample() {
+        let (_root, m, dir) = crate::manager::tests::test_server();
+        m.sample_storage();
+        let before = m.metrics("test").unwrap().storage.unwrap().total_bytes;
+        m.delete("test", false).unwrap();
+        std::fs::write(dir.join("data"), [1_u8; 1024]).unwrap();
+        m.import_existing(&dir, None).unwrap();
+        m.sample_storage();
+        let after = m.metrics("test").unwrap().storage;
+        assert_eq!(
+            after.map(|s| s.total_bytes),
+            Some(before.saturating_add(1024))
+        );
     }
 }

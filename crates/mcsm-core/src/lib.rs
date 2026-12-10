@@ -7,6 +7,7 @@
 pub mod adoptium;
 pub mod ansi;
 pub mod backup;
+pub mod console;
 pub mod control;
 pub mod error;
 pub mod files;
@@ -28,9 +29,11 @@ pub mod properties;
 pub mod registry;
 pub mod remote;
 pub mod sync;
+mod timestamp;
 pub mod topology;
 
 pub use error::{Error, Result};
 pub use i18n::Lang;
 pub use manager::Manager;
 pub use paths::Paths;
+pub(crate) use timestamp::TimestampFormat;

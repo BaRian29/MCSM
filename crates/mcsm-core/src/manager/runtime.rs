@@ -1,7 +1,7 @@
 //! État d'exécution d'un serveur (processus, console, joueurs, authentification Hytale).
 
 use crate::{tr, trf};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin};
@@ -11,10 +11,14 @@ use std::time::{Duration, Instant};
 /// Délai pendant lequel une URL d'autorisation est attendue après `auth login device`.
 const LOGIN_WINDOW: Duration = Duration::from_secs(120);
 
-use super::{LOG_CAPACITY, MAX_AUTO_RESTARTS, lock};
+use super::{MAX_AUTO_RESTARTS, lock};
+use crate::console::ConsoleBuffer;
 use crate::hytale;
 use crate::logparse::{self, Event};
 use crate::model::{LogLine, RunState, Stream};
+
+const LOG_CAPACITY: usize = 5000;
+
 /// Joueurs connectés suivis au plus (bien au-delà d'un vrai serveur).
 const MAX_PLAYERS: usize = 10_000;
 
@@ -24,8 +28,8 @@ pub(super) struct Runtime {
     pub(super) state: RunState,
     pub(super) child: Option<Child>,
     pub(super) stdin: Option<ChildStdin>,
-    pub(super) log: VecDeque<LogLine>,
-    pub(super) next_seq: u64,
+    log: ConsoleBuffer<LOG_CAPACITY>,
+    next_seq: u64,
     pub(super) players: BTreeSet<String>,
     pub(super) stop_requested: bool,
     pub(super) stop_deadline: Option<Instant>,
@@ -51,7 +55,7 @@ impl Default for Runtime {
             state: RunState::Stopped,
             child: None,
             stdin: None,
-            log: VecDeque::with_capacity(LOG_CAPACITY),
+            log: ConsoleBuffer::default(),
             next_seq: 1,
             players: BTreeSet::new(),
             stop_requested: false,
@@ -68,11 +72,27 @@ impl Default for Runtime {
 }
 
 impl Runtime {
+    pub(super) fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
+    pub(super) fn logs(&self, since: u64, max: usize) -> Vec<LogLine> {
+        // Les numéros sont croissants : ne parcourir que la fin du tampon.
+        let mut fresh: Vec<_> = self
+            .log
+            .lines()
+            .iter()
+            .rev()
+            .take_while(|line| line.seq > since)
+            .take(max)
+            .cloned()
+            .collect();
+        fresh.reverse();
+        fresh
+    }
+
     pub(super) fn push(&mut self, stream: Stream, text: String) {
-        if self.log.len() >= LOG_CAPACITY {
-            self.log.pop_front();
-        }
-        self.log.push_back(LogLine {
+        self.log.push(LogLine {
             seq: self.next_seq,
             stream,
             text,
@@ -82,7 +102,7 @@ impl Runtime {
 
     /// Suit l'authentification Hytale ; rend les identifiants persistants dès qu'elle réussit
     /// (Hytale ne garde sinon les jetons qu'en mémoire).
-    pub(super) fn track_auth(&mut self, line: &str) {
+    fn track_auth(&mut self, line: &str) {
         use hytale::{AuthSignal, AuthStatus};
         let Some(signal) = hytale::auth_signal(line) else {
             return;
@@ -145,7 +165,9 @@ impl Runtime {
     }
 
     pub(super) fn apply(&mut self, line: &str) {
-        self.track_auth(line);
+        if self.auth_file.is_some() {
+            self.track_auth(line);
+        }
         match logparse::parse(line) {
             Some(Event::Ready) if self.state == RunState::Starting => {
                 self.state = RunState::Running;
@@ -160,6 +182,23 @@ impl Runtime {
             }
             Some(Event::Ready | Event::Joined(_)) | None => {}
         }
+    }
+
+    /// Commande saisie dans la console ou envoyée par le bouton de connexion.
+    pub(super) fn send_command(&mut self, command: &str) -> std::io::Result<()> {
+        self.push(Stream::Mcsm, format!("> {command}"));
+        self.write_line(command)?;
+        let mut words = command.split_ascii_whitespace();
+        if self.auth_file.is_some()
+            && words.next().is_some_and(|s| s.eq_ignore_ascii_case("auth"))
+            && words
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case("login"))
+        {
+            self.persist_sent = false;
+            self.login_requested = Some(Instant::now());
+        }
+        Ok(())
     }
 
     pub(super) fn write_line(&mut self, line: &str) -> std::io::Result<()> {
@@ -207,6 +246,9 @@ pub(super) fn poll_exit(rt: &Mutex<Runtime>) -> Option<bool> {
     guard.child = None;
     guard.stdin = None;
     guard.players.clear();
+    guard.login_requested = None;
+    guard.auth_url = None;
+    guard.auth_file = None;
     guard.started_at = None;
     let clean = guard.stop_requested || code == Some(0);
     guard.state = if clean {
@@ -232,4 +274,39 @@ pub(super) fn poll_exit(rt: &Mutex<Runtime>) -> Option<bool> {
     }
     drop(guard);
     Some(!clean && restarts < MAX_AUTO_RESTARTS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn console_keeps_the_newest_lines_within_both_limits() {
+        let mut rt = Runtime::default();
+        for _ in 0..=LOG_CAPACITY {
+            rt.push(Stream::Out, "small".into());
+        }
+        assert_eq!(rt.log.lines().len(), LOG_CAPACITY);
+        assert_eq!(rt.log.lines().front().unwrap().seq, 2);
+        rt.push(Stream::Out, "a".repeat(crate::console::MAX_TEXT_BYTES));
+        rt.push(Stream::Err, "b".into());
+        rt.push(Stream::Out, "c".into());
+        let remaining = rt.logs(0, usize::MAX);
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].text, "b");
+        assert_eq!(rt.logs(remaining[0].seq, 2), remaining[1..]);
+        assert_eq!(rt.logs(0, 1), remaining[1..]);
+        assert_eq!(rt.logs(0, 0), Vec::<LogLine>::new());
+    }
+
+    #[test]
+    fn minecraft_output_cannot_trigger_hytale_authentication() {
+        let mut rt = Runtime::default();
+        rt.apply("Authentication successful!");
+        assert_eq!(rt.auth_status, hytale::AuthStatus::Unknown);
+        assert!(!rt.persist_sent);
+        rt.auth_file = Some("auth.enc".into());
+        rt.apply("Authentication successful!");
+        assert_eq!(rt.auth_status, hytale::AuthStatus::MemoryOnly);
+    }
 }

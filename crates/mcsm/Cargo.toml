@@ -14,17 +14,16 @@ path = "src/main.rs"
 [dependencies]
 ksni = { version = "0.3.7", default-features = false, features = ["blocking", "async-io"] }
 mcsm-core.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 clap.workspace = true
-eframe.workspace = true
+eframe = { workspace = true, features = ["clipboard", "wayland", "x11"] }
 egui.workspace = true
 rfd.workspace = true
 dirs.workspace = true
 base64.workspace = true
 # Arrêt propre des serveurs quand MCSM reçoit SIGTERM / SIGINT / SIGHUP.
-signal-hook = "0.3"
+signal-hook = "0.4"
 
 [lints]
 workspace = true

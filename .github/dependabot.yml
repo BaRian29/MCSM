@@ -1,6 +1,6 @@
 # Mises à jour automatiques des dépendances (pull requests ouvertes par Dependabot).
-# Les mises à jour mineures et correctives sont fusionnées toutes seules par .github/workflows/ci.yml
-# quand clippy et les tests passent ; les mises à jour majeures attendent une relecture.
+# Après les contrôles de CI et l’audit RustSec, seules les versions correctives et les versions
+# mineures à partir de 1.0 sont fusionnées automatiquement (voir .github/workflows/ci.yml).
 version: 2
 updates:
   - package-ecosystem: cargo

@@ -3,10 +3,9 @@
 use crate::tr;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +20,6 @@ use crate::model::{
     ServerSummary,
 };
 use crate::paths::Paths;
-use crate::properties::Properties;
 use crate::registry::{Entry, GlobalConfig, Registry};
 
 mod catalog;
@@ -39,7 +37,6 @@ pub use process::is_forbidden_in_command;
 
 use runtime::Runtime;
 
-const LOG_CAPACITY: usize = 5000;
 const STOP_GRACE: Duration = Duration::from_secs(60);
 const MAX_AUTO_RESTARTS: u32 = 3;
 
@@ -93,15 +90,6 @@ pub struct ServerDetail {
 
 type Notify = Box<dyn Fn() + Send + Sync>;
 
-/// Vue instantanée de l'exécution d'un serveur.
-#[derive(Debug, Default)]
-struct Snapshot {
-    state: RunState,
-    players: Vec<String>,
-    pid: Option<u32>,
-    started_at: Option<Instant>,
-}
-
 /// Point d'entrée unique pour toutes les opérations.
 pub struct Manager {
     paths: Paths,
@@ -116,7 +104,7 @@ pub struct Manager {
     notify: Mutex<Option<Notify>>,
     trackers: Mutex<HashMap<ServerId, metrics::Tracker>>,
     live: Mutex<HashMap<ServerId, metrics::Live>>,
-    storage: Mutex<HashMap<ServerId, metrics::Storage>>,
+    storage: Mutex<HashMap<ServerId, sampler::StorageSample>>,
     /// Serveurs dont une sauvegarde est en cours.
     backups_running: Mutex<std::collections::HashSet<ServerId>>,
     /// Une seule installation de Java à la fois (dossier temporaire partagé, gros téléchargement).
@@ -153,6 +141,10 @@ impl Manager {
     /// # Errors
     /// Répertoires impossibles à créer ou configuration invalide.
     pub fn open(paths: Paths) -> Result<Arc<Self>> {
+        Self::load(paths).inspect(|m| m.spawn_sampler())
+    }
+
+    fn load(paths: Paths) -> Result<Arc<Self>> {
         paths.ensure()?;
         let (global, recovered) = GlobalConfig::load_or_recover(&paths);
         let stamp = config_mtime(&paths);
@@ -177,7 +169,6 @@ impl Manager {
             remote_limits: Arc::default(),
             me: Weak::clone(me),
         }))
-        .inspect(|m| m.spawn_sampler())
     }
 
     /// État anti-abus partagé par les écoutes distantes successives.
@@ -217,7 +208,6 @@ impl Manager {
     }
 
     /// Relit `config.toml` s'il a changé sur le disque (une autre instance, `mcsm host code`…).
-    /// Appelé à chaque requête distante : la date de modification évite de relire pour rien.
     fn reload_global(&self, global: &mut (GlobalConfig, Option<SystemTime>)) {
         let stamp = config_mtime(&self.paths);
         if stamp != global.1
@@ -233,10 +223,12 @@ impl Manager {
     /// Erreur d'écriture.
     pub fn update_global(&self, f: impl FnOnce(&mut GlobalConfig)) -> Result<()> {
         let mut global = lock(&self.global);
-        self.reload_global(&mut global);
-        f(&mut global.0);
-        global.0.save(&self.paths)?;
-        global.1 = config_mtime(&self.paths);
+        // Une autre instance a pu changer les droits. Ne jamais écraser une configuration
+        // illisible avec une ancienne copie en cache, même si sa date semble inchangée.
+        let mut next = GlobalConfig::load(&self.paths)?;
+        f(&mut next);
+        next.save(&self.paths)?;
+        *global = (next, config_mtime(&self.paths));
         drop(global);
         Ok(())
     }
@@ -340,30 +332,20 @@ impl Manager {
         Arc::clone(lock(&self.runtimes).entry(id.clone()).or_default())
     }
 
-    fn snapshot(&self, id: &ServerId) -> Snapshot {
+    /// Consultation sans créer de console pour un serveur jamais démarré.
+    /// Ne pas garder le verrou de la table pendant la lecture d'un serveur.
+    fn read_runtime<T: Default>(&self, id: &ServerId, read: impl FnOnce(&Runtime) -> T) -> T {
         let runtime = lock(&self.runtimes).get(id).map(Arc::clone);
-        runtime.map_or_else(Snapshot::default, |rt| {
-            let rt = lock(&rt);
-            Snapshot {
-                state: rt.state,
-                players: rt.players.iter().cloned().collect(),
-                pid: rt.child.as_ref().map(Child::id),
-                started_at: rt.started_at,
-            }
-        })
+        runtime.map_or_else(T::default, |rt| read(&lock(&rt)))
     }
 
     fn state(&self, id: &ServerId) -> RunState {
-        self.snapshot(id).state
+        self.read_runtime(id, |rt| rt.state)
     }
 
     fn summarize(&self, id: &ServerId, entry: &Entry) -> ServerSummary {
-        let Snapshot { state, players, .. } = self.snapshot(id);
-        let port = entry.config.launch.port().or_else(|| {
-            std::fs::read_to_string(entry.dir.join("server.properties"))
-                .ok()
-                .and_then(|t| Properties::parse(&t).port())
-        });
+        let (state, players) =
+            self.read_runtime(id, |rt| (rt.state, rt.players.iter().cloned().collect()));
         ServerSummary {
             id: id.clone(),
             name: entry.config.name.clone(),
@@ -372,7 +354,7 @@ impl Manager {
             loader_version: entry.config.flavor.loader_version(),
             state,
             players,
-            port,
+            port: ports::configured_port(entry).ok().flatten(),
             dir: entry.dir.clone(),
         }
     }
@@ -396,15 +378,9 @@ impl Manager {
     /// Serveur inconnu.
     pub fn detail(&self, key: &str) -> Result<ServerDetail> {
         let (id, entry) = self.entry(key)?;
-        let Snapshot {
-            pid, started_at, ..
-        } = self.snapshot(&id);
-        // Verrou relâché avant de construire le détail (summarize le reprend).
-        let (auth_url, observed) = {
-            let rt = self.runtime(&id);
-            let guard = lock(&rt);
-            (guard.auth_url.clone(), guard.auth_status)
-        };
+        let (pid, started_at, auth_url, observed) = self.read_runtime(&id, |rt| {
+            (rt.pid(), rt.started_at, rt.auth_url.clone(), rt.auth_status)
+        });
         let auth_status = is_hytale(&entry).then(|| match observed {
             // Rien vu depuis le démarrage : on se fie au fichier d'identifiants.
             hytale::AuthStatus::Unknown if entry.dir.join(hytale::AUTH_FILE).is_file() => {
@@ -428,7 +404,7 @@ impl Manager {
     fn java_for(&self, config: &ServerConfig) -> Result<PathBuf> {
         config.java_path.clone().map_or_else(
             || {
-                let javas = self.javas();
+                let javas = lock(&self.javas);
                 config.java_major.map_or_else(
                     || {
                         javas
@@ -459,7 +435,7 @@ fn is_hytale(entry: &Entry) -> bool {
 }
 
 fn eula_accepted(dir: &Path) -> bool {
-    std::fs::read_to_string(dir.join("eula.txt")).is_ok_and(|t| {
+    config::read_config(dir, "eula.txt").is_ok_and(|t| {
         t.lines()
             .any(|l| l.trim().eq_ignore_ascii_case("eula=true"))
     })
@@ -470,5 +446,44 @@ fn content_kind(entry: &Entry) -> Option<ContentKind> {
         FlavorKind::Custom if entry.dir.join("mods").is_dir() => Some(ContentKind::Mods),
         FlavorKind::Custom if entry.dir.join("plugins").is_dir() => Some(ContentKind::Plugins),
         kind => kind.content(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub fn test_server() -> (tempfile::TempDir, Arc<Manager>, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(root.path());
+        let dir = paths.servers_dir.join("test");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("server.jar"), []).unwrap();
+        let manager = Manager::load(paths).unwrap();
+        manager.import_existing(&dir, None).unwrap();
+        (root, manager, dir)
+    }
+
+    #[test]
+    fn unrelated_save_cannot_restore_stale_access_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = Manager::open(Paths::rooted(dir.path())).unwrap();
+        m.update_global(|g| g.remote.enabled = true).unwrap();
+        let path = m.paths().config_file();
+        std::fs::write(&path, "[remote").unwrap();
+        assert!(m.update_global(|g| g.claude_model = "test".into()).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "[remote");
+    }
+
+    #[test]
+    fn failed_save_keeps_previous_settings() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let m = Manager::open(Paths::rooted(dir.path())).unwrap();
+        let before = m.global();
+        // Un chemin non UTF-8 ne peut pas être enregistré en TOML.
+        let bad = std::ffi::OsString::from_vec(vec![0xff]);
+        assert!(m.update_global(|g| g.imported.push(bad.into())).is_err());
+        assert_eq!(m.global(), before);
     }
 }

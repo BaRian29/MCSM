@@ -7,9 +7,11 @@ use eframe::egui::{self, RichText, Stroke};
 use mcsm_core::manager::Settings;
 use mcsm_core::model::{Game, Memory, ServerSummary};
 
-use super::{delete_dialog, due};
+use super::{Refresh, delete_dialog};
+use crate::target::Target;
 use crate::ui::hytale::{self, HytaleAction, HytaleForm};
 use crate::ui::{App, theme};
+use std::time::Duration;
 
 /// Formulaire de configuration en cours d'édition.
 pub(super) struct ConfigForm {
@@ -25,10 +27,10 @@ pub(super) struct ConfigForm {
     javas: Vec<mcsm_core::java::JavaInstall>,
 }
 
-fn load_form(app: &App, id: &str) -> Option<ConfigForm> {
-    let detail = app.target.detail(id).ok()?;
-    Some(ConfigForm {
-        props: app.target.properties(id).unwrap_or_default(),
+fn load_form(target: &Target, id: &str) -> mcsm_core::Result<ConfigForm> {
+    let detail = target.detail(id)?;
+    Ok(ConfigForm {
+        props: target.properties(id).unwrap_or_default(),
         filter: String::new(),
         min_mb: detail.config.memory.min_mb(),
         max_mb: detail.config.memory.max_mb(),
@@ -36,27 +38,40 @@ fn load_form(app: &App, id: &str) -> Option<ConfigForm> {
         jvm_args: detail.config.jvm_args.join(" "),
         auto_restart: detail.config.auto_restart,
         hytale: HytaleForm::from_launch(&detail.config.launch),
-        javas: app.target.javas(),
+        javas: target.javas(),
     })
 }
 
+fn config_placeholder(ui: &mut egui::Ui, loading: bool) {
+    if loading {
+        ui.spinner();
+    } else {
+        ui.label(tr!("Configuration illisible.", "Unreadable configuration."));
+    }
+}
+
 pub(super) fn config(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
-    if app.server_view.config.is_none() && due(&mut app.server_view.config_tried, 3) {
-        app.server_view.config = load_form(app, &s.id.0);
+    let (view, source) = app.server_reads(&s.id);
+    if view.config.value.is_none() {
+        view.config
+            .update(&source, Duration::from_secs(3), load_form);
     }
     let eula = app
         .server_view
         .detail
+        .value
         .as_ref()
-        .is_some_and(|(_, d)| d.eula_accepted);
+        .is_none_or(|d| d.eula_accepted);
     let java_major = app
         .server_view
         .detail
+        .value
         .as_ref()
-        .and_then(|(_, d)| d.config.java_major);
+        .and_then(|d| d.config.java_major);
     let javas = app
         .server_view
         .config
+        .value
         .as_ref()
         .map(|f| f.javas.clone())
         .unwrap_or_default();
@@ -85,8 +100,8 @@ pub(super) fn config(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             });
             ui.add_space(8.0);
         }
-        let Some(form) = app.server_view.config.as_mut() else {
-            ui.label(tr!("Configuration illisible.", "Unreadable configuration."));
+        let Some(form) = app.server_view.config.value.as_mut() else {
+            config_placeholder(ui, app.server_view.config.is_loading());
             return;
         };
         ui.add_enabled_ui(admin, |ui| launch_card(ui, form, &javas, java_major, &mut actions));
@@ -120,6 +135,7 @@ pub(super) fn config(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         let form = app
             .server_view
             .config
+            .value
             .as_ref()
             .and_then(|f| f.hytale.clone());
         hytale::apply(app, s, form.as_ref(), a);
@@ -334,11 +350,11 @@ fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
     match action {
         ConfigAction::AcceptEula => {
             let r = app.target.accept_eula(id);
-            app.server_view.detail = None;
+            app.server_view.detail = Refresh::default();
             app.report(tr!("EULA acceptée", "EULA accepted"), r);
         }
         ConfigAction::SaveSettings => {
-            let Some(form) = app.server_view.config.as_ref() else {
+            let Some(form) = app.server_view.config.value.as_ref() else {
                 return;
             };
             let result = Memory::new(form.min_mb, form.max_mb)
@@ -358,20 +374,21 @@ fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
                         },
                     )
                 });
-            app.server_view.detail = None;
+            app.server_view.detail = Refresh::default();
             app.report(tr!("Lancement enregistré", "Launch settings saved"), result);
         }
         ConfigAction::SaveProperties => {
             let props = app
                 .server_view
                 .config
+                .value
                 .as_ref()
                 .map(|f| f.props.clone())
                 .unwrap_or_default();
             let r = app.target.set_properties(id, &props);
             app.report(tr!("Propriétés enregistrées", "Properties saved"), r);
         }
-        ConfigAction::Reload => app.server_view.config = None,
+        ConfigAction::Reload => app.server_view.config = Refresh::default(),
         ConfigAction::AskDelete => app.server_view.confirm_delete = Some(false),
         ConfigAction::InstallJava(major) => {
             app.target
@@ -381,5 +398,31 @@ fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
                 "Java {major} download started — follow the job at the bottom, then “Reload”"
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_config_form_does_not_display_a_read_error() {
+        let ctx = egui::Context::default();
+        let shows_error = |loading| {
+            let frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+                config_placeholder(ui, loading);
+            });
+            let message = tr!("Configuration illisible.", "Unreadable configuration.");
+            let visible = frame.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == message)
+            });
+            frame.drop_without_applying_deltas();
+            visible
+        };
+        assert!(shows_error(false), "erreur de lecture masquée");
+        assert!(
+            !shows_error(true),
+            "erreur affichée avant la réponse de l'hôte"
+        );
     }
 }

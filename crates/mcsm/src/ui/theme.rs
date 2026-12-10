@@ -72,13 +72,14 @@ pub fn apply(ctx: &egui::Context) {
         v.menu_corner_radius = radius(10);
         v.extreme_bg_color = BG_DEEP;
         v.faint_bg_color = PANEL;
-        v.code_bg_color = BG_DEEP;
+        v.code.bg_color = BG_DEEP;
         v.hyperlink_color = ACCENT_2;
         v.warn_fg_color = WARN;
         v.error_fg_color = ERR;
         v.selection.bg_fill = ACCENT.gamma_multiply(0.35);
         v.selection.stroke = Stroke::new(1.0, ACCENT);
-        v.striped = true;
+        v.grid.striped = true;
+        v.table.striped = true;
 
         let w = &mut v.widgets;
         w.noninteractive.bg_fill = PANEL;

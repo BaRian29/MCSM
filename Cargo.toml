@@ -7,12 +7,12 @@ version = "1.0.2"
 edition = "2024"
 license = "MIT"
 authors = ["BaRian29"]
-rust-version = "1.88"
+rust-version = "1.95"
 
 [workspace.dependencies]
 mcsm-core = { path = "crates/mcsm-core" }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 toml = "1.2"
 thiserror = "2"
 anyhow = "1"
@@ -20,17 +20,18 @@ ureq = { version = "3", features = ["json", "platform-verifier"] }
 sha2 = "0.11"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
-argon2 = "0.5"
-getrandom = "0.3"
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+getrandom = "0.4"
 base64 = "0.23"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 sha1 = "0.11"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+jiff = { version = "1.1", default-features = false, features = ["tz-system", "tzdb-zoneinfo", "tzdb-concatenated"] }
 dirs = "7"
+tempfile = "3.27"
 clap = "4"
-eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "links", "wayland", "x11"] }
-egui = { version = "0.37", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
-rfd = "0.15"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "links"] }
+egui = { version = "0.38", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
+rfd = "0.18"
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }

@@ -1,7 +1,7 @@
 //! Côté client : hôtes mémorisés, appairage et connexion épinglée.
 
 use crate::{tr, trf};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,6 +9,7 @@ use std::time::Duration;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -247,13 +248,7 @@ impl Client {
     }
 
     fn write(&mut self, value: &impl Serialize) -> Result<()> {
-        let text = serde_json::to_string(value).map_err(|source| Error::Json {
-            context: tr!("envoi distant", "remote send").into(),
-            source,
-        })?;
-        let w = self.stream.get_mut();
-        writeln!(w, "{text}")
-            .and_then(|()| w.flush())
+        control::write_json_line(self.stream.get_mut(), value)
             .map_err(|e| Error::Remote(trf!("envoi impossible : {e}", "cannot send: {e}")))
     }
 
@@ -357,7 +352,7 @@ impl Link {
         }
     }
 
-    /// Requête courte (reconnexion automatique une fois).
+    /// Requête courte. Seules les lectures sont réessayées une fois en cas de coupure.
     ///
     /// # Errors
     /// Hôte injoignable ou erreur renvoyée.
@@ -367,6 +362,17 @@ impl Link {
         let result = Self::call_on(&mut guard, &self.profile, req);
         drop(guard);
         self.remember(result)
+    }
+
+    /// Exécute une requête courte et décode les données renvoyées par l'hôte.
+    ///
+    /// # Errors
+    /// Erreur de [`Self::call`] ou réponse incompatible avec le type attendu.
+    pub fn call_typed<T: DeserializeOwned>(&self, req: &Request) -> Result<T> {
+        serde_json::from_value(self.call(req)?).map_err(|source| Error::Json {
+            context: tr!("réponse distante", "remote response").into(),
+            source,
+        })
     }
 
     fn check_rejected(&self) -> Result<()> {
@@ -383,26 +389,22 @@ impl Link {
     }
 
     fn call_on(slot: &mut Option<Client>, profile: &Profile, req: &Request) -> Result<Value> {
-        for attempt in 0..2_u8 {
-            if slot.is_none() {
-                *slot = Some(Client::connect(profile, Some(Duration::from_secs(20)))?);
-            }
-            let Some(client) = slot.as_mut() else {
-                continue;
-            };
-            match client.call(req) {
-                // L'hôte écrit dans sa propre langue : « accès révoqué » ou « access revoked ».
-                Err(Error::Remote(msg))
-                    if attempt == 0 && !msg.contains("révoqué") && !msg.contains("revoked") =>
-                {
-                    *slot = None;
-                }
-                other => return other,
-            }
+        let connect = || Client::connect(profile, Some(Duration::from_secs(20)));
+        let mut client = match slot.take() {
+            Some(client) => client,
+            None => connect()?,
+        };
+        let mut result = client.call(req);
+        // Une réponse perdue ne dit pas si la commande a été exécutée.
+        if matches!(result, Err(Error::Remote(_))) && safe_to_retry(req) {
+            client = connect()?;
+            result = client.call(req);
         }
-        Err(Error::Remote(
-            tr!("hôte injoignable", "host unreachable").into(),
-        ))
+        // Ne pas réutiliser un flux interrompu, même après le dernier essai.
+        if !matches!(result, Err(Error::Remote(_) | Error::Json { .. })) {
+            *slot = Some(client);
+        }
+        result
     }
 
     /// Droits accordés par l'hôte à ce client.
@@ -423,6 +425,32 @@ impl Link {
         let result = Client::connect(&self.profile, None).and_then(|mut c| c.call(req));
         self.remember(result)
     }
+}
+
+/// Liste positive, indépendante du rôle : une nouvelle opération ne sera jamais
+/// rejouée implicitement après une interruption.
+const fn safe_to_retry(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::ListServers
+            | Request::ServerInfo { .. }
+            | Request::WaitUntilReady { .. }
+            | Request::GetLogs { .. }
+            | Request::ReadLogFile { .. }
+            | Request::GetProperties { .. }
+            | Request::ListContent { .. }
+            | Request::SearchContent { .. }
+            | Request::ListBackups { .. }
+            | Request::ListVersions { .. }
+            | Request::SearchModpacks { .. }
+            | Request::ListJava
+            | Request::ListJobs
+            | Request::ListFiles { .. }
+            | Request::ReadFile { .. }
+            | Request::GetMetrics { .. }
+            | Request::CpuTopology
+            | Request::WhoAmI
+    )
 }
 
 /// Nom d'hôte reçu, nettoyé (caractères de contrôle retirés, 64 caractères au plus).
@@ -447,5 +475,90 @@ fn host_label(hello: &Hello, address: &str) -> String {
             .to_owned()
     } else {
         clean_host_name(&hello.host)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::Identity;
+    use serde_json::json;
+    use std::io::Write as _;
+    use std::net::TcpListener;
+
+    fn host_dropping_first_reply() -> (Link, std::thread::JoinHandle<Vec<Request>>) {
+        let root = tempfile::tempdir().unwrap();
+        let identity = Identity::load_or_create(&Paths::rooted(root.path())).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let link = Link::new(Profile {
+            name: "test".into(),
+            address: listener.local_addr().unwrap().to_string(),
+            fingerprint: identity.fingerprint(),
+            token: "00".into(),
+            role: None,
+        });
+        // Le premier envoi est bien reçu, mais la connexion tombe avant sa réponse.
+        let host = std::thread::spawn(move || {
+            let config = identity.server_config().unwrap();
+            let mut received = Vec::new();
+            for attempt in 0..2 {
+                let (tcp, _) = listener.accept().unwrap();
+                tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let tls = rustls::ServerConnection::new(Arc::clone(&config)).unwrap();
+                let mut stream = BufReader::new(StreamOwned::new(tls, tcp));
+                let hello = json!({"mcsm":"","salt":"","host":"mcsm"});
+                writeln!(stream.get_mut(), "{hello}").unwrap();
+                let mut buffer = String::new();
+                stream.read_line(&mut buffer).unwrap();
+                let welcome = json!({"ok":true,"data":{"id":"a","label":"test","role":"operator"}});
+                writeln!(stream.get_mut(), "{welcome}").unwrap();
+                buffer.clear();
+                stream.read_line(&mut buffer).unwrap();
+                received.push(serde_json::from_str::<Request>(&buffer).unwrap());
+                if attempt == 1 {
+                    writeln!(stream.get_mut(), "{}", json!({"ok":true,"data":[]})).unwrap();
+                }
+            }
+            received
+        });
+        (link, host)
+    }
+
+    #[test]
+    fn lost_reply_retries_a_read_once() {
+        let (link, host) = host_dropping_first_reply();
+        let servers: Vec<crate::model::ServerSummary> =
+            link.call_typed(&Request::ListServers).unwrap();
+        assert_eq!(servers.len(), 0);
+        assert_eq!(
+            host.join().unwrap(),
+            [Request::ListServers, Request::ListServers]
+        );
+    }
+
+    #[test]
+    fn typed_call_reports_an_incompatible_host_response() {
+        let (link, host) = host_dropping_first_reply();
+        let result = link.call_typed::<Grant>(&Request::WhoAmI);
+        assert!(matches!(
+            result,
+            Err(Error::Json { context, source })
+                if context == tr!("réponse distante", "remote response") && source.is_data()
+        ));
+        assert_eq!(host.join().unwrap(), [Request::WhoAmI, Request::WhoAmI]);
+    }
+
+    #[test]
+    fn lost_reply_never_replays_a_command_and_the_next_query_reconnects() {
+        let (link, host) = host_dropping_first_reply();
+        let send = Request::SendCommand {
+            server: "test".into(),
+            command: "say Hello".into(),
+            no_wait: true,
+        };
+        let result = link.call(&send);
+        assert!(matches!(result, Err(Error::Remote(_))));
+        assert_eq!(link.call(&Request::ListServers).unwrap(), json!([]));
+        assert_eq!(host.join().unwrap(), [send, Request::ListServers]);
     }
 }

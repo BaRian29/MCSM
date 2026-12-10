@@ -63,9 +63,10 @@ fn key_words(key: &str) -> Vec<String> {
 #[must_use]
 pub fn is_secret_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase().replace(['-', ' '], "_");
+    let compact = k.replace('_', "");
     SECRET_WORDS
         .iter()
-        .any(|w| k.contains(w) || k.replace('_', "").contains(w))
+        .any(|w| k.contains(w) || compact.contains(w))
         || key_words(key)
             .last()
             .is_some_and(|w| SECRET_TAILS.contains(&w.as_str()))
@@ -106,22 +107,24 @@ pub fn is_secret_file(path: &Path) -> bool {
 /// Masque la valeur des lignes `clé = valeur` / `clé: valeur` sensibles.
 #[must_use]
 pub fn redact_text(text: &str) -> String {
-    text.lines()
-        .map(|line| {
-            let sep = line.find(['=', ':']);
-            match sep.and_then(|i| line.get(..i).map(|k| (i, k))) {
-                Some((i, key))
-                    if is_secret_key(key) || line.get(i..).is_some_and(is_secret_value) =>
-                {
-                    let (head, _) = line.split_at(i.saturating_add(1));
-                    format!("{head} {MASK}")
-                }
-                _ if is_secret_value(line) => MASK.to_owned(),
-                _ => line.to_owned(),
+    let mut out = String::with_capacity(text.len());
+    for (index, line) in text.lines().enumerate() {
+        if index != 0 {
+            out.push('\n');
+        }
+        if let Some(i) = line.find(['=', ':']) {
+            let (key, value) = line.split_at(i);
+            if is_secret_key(key) || is_secret_value(value) {
+                let (head, _) = line.split_at(i.saturating_add(1));
+                out.push_str(head);
+                out.push(' ');
+                out.push_str(MASK);
+                continue;
             }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+        }
+        out.push_str(if is_secret_value(line) { MASK } else { line });
+    }
+    out
 }
 
 /// Marqueurs suivis d'un code d'autorisation « device » (Hytale, téléchargeur).
@@ -135,10 +138,7 @@ const CODE_MARKERS: [&str; 3] = ["user_code=", "enter code:", "user code:"];
 pub fn mask_device_codes(text: &str) -> Cow<'_, str> {
     let lower = text.to_ascii_lowercase();
     // Prochaine fin de marqueur à partir de `from`, pour chaque marqueur.
-    let mut next: Vec<Option<usize>> = CODE_MARKERS
-        .iter()
-        .map(|m| lower.find(m).map(|i| i.saturating_add(m.len())))
-        .collect();
+    let mut next = CODE_MARKERS.map(|m| lower.find(m).map(|i| i.saturating_add(m.len())));
     if next.iter().all(Option::is_none) {
         return Cow::Borrowed(text);
     }
@@ -337,11 +337,12 @@ fn looks_like_token(word: &str) -> bool {
         ("sk-", 32),
         ("akia", 20),
     ];
-    let lower = word.to_ascii_lowercase();
-    if prefixed
-        .iter()
-        .any(|(p, min)| lower.starts_with(p) && word.len() >= *min)
-    {
+    if prefixed.iter().any(|(p, min)| {
+        word.len() >= *min
+            && word
+                .get(..p.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(p))
+    }) {
         return true;
     }
     // Jeton de bot Discord : trois parties base64url séparées par des points.
@@ -349,10 +350,11 @@ fn looks_like_token(word: &str) -> bool {
         p.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     };
-    let parts: Vec<&str> = word.split('.').collect();
-    matches!(parts.as_slice(), [a, b, c]
+    let mut parts = word.split('.');
+    matches!((parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(a), Some(b), Some(c), None)
         if a.len() >= 23 && (6..=7).contains(&b.len()) && c.len() >= 27
-            && [a, b, c].iter().all(|p| base64url(p)))
+            && [a, b, c].into_iter().all(base64url))
 }
 
 /// Masque les secrets d'un texte libre (journaux, sortie de commande).
@@ -412,43 +414,34 @@ fn drop_auth_urls(value: &mut Value) {
 /// - code d'autorisation Hytale retiré : approuvé le premier par un autre compte, il lierait
 ///   le serveur à ce compte.
 pub fn for_limited_role(req: &Request, response: &mut Value) {
-    // Couleurs ANSI retirées d'abord (journaux lus sur disque) : `user_code=\x1b[1mABCD`
-    // échapperait sinon au masquage. Les retours à la ligne des fichiers sont conservés.
-    each_string(response, &|s| match crate::ansi::strip_escapes(s) {
-        Cow::Owned(clean) => Some(clean),
-        Cow::Borrowed(_) => None,
-    });
-    if let Some(data) = response.get_mut("data") {
+    Redaction::for_request(req).apply(response);
+}
+
+/// Ce dont le masquage a besoin après que le gestionnaire a consommé la requête.
+pub(super) enum Redaction {
+    Generic,
+    Properties,
+    File,
+    SecretFile,
+    PropertiesFile,
+}
+
+impl Redaction {
+    pub(super) fn for_request(req: &Request) -> Self {
         match req {
-            Request::GetProperties { .. } => {
-                if let Some(map) = data.as_object_mut() {
-                    map.iter_mut()
-                        .filter(|(k, v)| {
-                            v.as_str().is_some_and(|s| {
-                                !s.is_empty() && (is_secret_key(k) || is_secret_value(s))
-                            })
-                        })
-                        .for_each(|(_, v)| *v = json!(MASK));
+            Request::GetProperties { .. } => Self::Properties,
+            Request::ReadFile { path, .. } => match crate::files::check_relative(path) {
+                Ok(rel) if is_secret_file(&rel) => Self::SecretFile,
+                Ok(rel)
+                    if rel
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("properties")) =>
+                {
+                    Self::PropertiesFile
                 }
-            }
-            Request::ReadFile { path, .. } => {
-                let whole = is_secret_file(Path::new(path));
-                if let Some(content) = data.get_mut("content") {
-                    let redacted = content.as_str().map(|text| {
-                        if whole {
-                            trf!(
-                                "{MASK} (fichier secret masqué pour ce code)",
-                                "{MASK} (secret file masked for this code)"
-                            )
-                        } else {
-                            redact_text(text)
-                        }
-                    });
-                    if let Some(text) = redacted {
-                        *content = json!(text);
-                    }
-                }
-            }
+                Ok(_) => Self::File,
+                Err(_) => Self::SecretFile,
+            },
             // Réponses sans secret structuré : seul le masquage générique ci-dessous s'applique.
             // Liste exhaustive : une nouvelle requête doit dire si sa réponse en contient.
             Request::ListServers
@@ -494,18 +487,61 @@ pub fn for_limited_role(req: &Request, response: &mut Value) {
             | Request::ClearJobs
             | Request::Rescan
             | Request::InstallJava { .. }
-            | Request::WhoAmI => {}
+            | Request::WhoAmI => Self::Generic,
         }
     }
-    drop_auth_urls(response);
-    // Codes « device » et secrets écrits dans les journaux (jeton affiché par un mod…).
-    each_string(response, &|s| {
-        let codes = mask_device_codes(s);
-        match mask_inline_secrets(&codes) {
-            Cow::Owned(masked) => Some(masked),
-            Cow::Borrowed(_) => matches!(codes, Cow::Owned(_)).then(|| codes.into_owned()),
+
+    pub(super) fn apply(self, response: &mut Value) {
+        // Couleurs ANSI retirées d'abord (journaux lus sur disque) : `user_code=\x1b[1mABCD`
+        // échapperait sinon au masquage. Les retours à la ligne des fichiers sont conservés.
+        each_string(response, &|s| match crate::ansi::strip_escapes(s) {
+            Cow::Owned(clean) => Some(clean),
+            Cow::Borrowed(_) => None,
+        });
+        if let Some(data) = response.get_mut("data") {
+            match self {
+                Self::Properties => {
+                    if let Some(map) = data.as_object_mut() {
+                        map.iter_mut()
+                            .filter(|(k, v)| {
+                                v.as_str().is_some_and(|s| {
+                                    !s.is_empty() && (is_secret_key(k) || is_secret_value(s))
+                                })
+                            })
+                            .for_each(|(_, v)| *v = json!(MASK));
+                    }
+                }
+                Self::File | Self::SecretFile | Self::PropertiesFile => {
+                    if let Some(Value::String(text)) = data.get_mut("content") {
+                        *text = if matches!(self, Self::SecretFile) {
+                            trf!(
+                                "{MASK} (fichier secret masqué pour ce code)",
+                                "{MASK} (secret file masked for this code)"
+                            )
+                        } else if matches!(self, Self::PropertiesFile) {
+                            // Décoder les clés et joindre les continuations avant le masquage.
+                            let masked = crate::properties::mask_values(text, MASK, |k, v| {
+                                is_secret_key(k) || is_secret_value(v)
+                            });
+                            redact_text(&masked)
+                        } else {
+                            redact_text(text)
+                        };
+                    }
+                }
+                Self::Generic => {}
+            }
         }
-    });
+        drop_auth_urls(response);
+        // Codes « device » et secrets écrits dans les journaux (jeton affiché par un mod…).
+        each_string(response, &|s| {
+            let codes = mask_device_codes(s);
+            match mask_inline_secrets(&codes) {
+                Cow::Owned(masked) => Some(masked),
+                Cow::Borrowed(_) => matches!(codes, Cow::Owned(_)).then(|| codes.into_owned()),
+            }
+        });
+    }
 }
 
 #[cfg(test)]
@@ -606,6 +642,22 @@ mod tests {
         };
         for_limited_role(&req, &mut resp);
         assert!(!resp.to_string().contains("a1b2c3"));
+    }
+
+    #[test]
+    fn file_masking_uses_the_same_path_as_the_reader() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(".env"), "private-value").unwrap();
+        for path in [".env", "./.env", " .env "] {
+            let file = crate::files::read(root.path(), path).unwrap();
+            let req = Request::ReadFile {
+                server: "test".into(),
+                path: path.into(),
+            };
+            let mut response = json!({"ok": true, "data": file});
+            for_limited_role(&req, &mut response);
+            assert!(!response.to_string().contains("private-value"));
+        }
     }
 
     #[test]
