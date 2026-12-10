@@ -476,14 +476,9 @@ mod tests {
 
     #[test]
     fn reading_a_stopped_server_keeps_only_the_requested_log_tail() {
-        let root = tempfile::tempdir().unwrap();
-        let paths = crate::Paths::rooted(root.path());
-        let dir = paths.servers_dir.join("test");
+        let (_root, m, dir) = super::super::tests::test_server();
         let logs = dir.join("logs");
         std::fs::create_dir_all(&logs).unwrap();
-        std::fs::write(dir.join("server.jar"), []).unwrap();
-        let m = Manager::open(paths).unwrap();
-        m.import_existing(&dir, None).unwrap();
         assert_eq!(
             m.detail("test").unwrap().summary.players,
             Vec::<String>::new()

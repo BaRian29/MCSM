@@ -52,10 +52,10 @@ impl GlobalConfig {
     /// Fichier illisible ou TOML invalide.
     pub fn load(paths: &Paths) -> Result<Self> {
         let file = paths.config_file();
-        if !file.exists() {
-            return Ok(Self::default());
-        }
-        let text = std::fs::read_to_string(&file).at(&file)?;
+        let text = match std::fs::read_to_string(&file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            result => result.at(&file)?,
+        };
         toml::from_str(&text).map_err(|source| Error::TomlDe { path: file, source })
     }
 

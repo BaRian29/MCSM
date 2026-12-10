@@ -16,11 +16,15 @@ pub const MINECRAFT_DEFAULT_PORT: u16 = 25565;
 /// Port de jeu d'un serveur : celui de la commande de lancement (Hytale), sinon `server-port`
 /// de `server.properties` (25565 si absent).
 pub(super) fn game_port(entry: &Entry) -> u16 {
-    entry.config.launch.port().unwrap_or_else(|| {
-        std::fs::read_to_string(entry.dir.join("server.properties"))
+    configured_port(entry).unwrap_or(MINECRAFT_DEFAULT_PORT)
+}
+
+/// Même lecture pour le résumé et pour la détection des conflits de ports.
+pub(super) fn configured_port(entry: &Entry) -> Option<u16> {
+    entry.config.launch.port().or_else(|| {
+        super::config::read_config(&entry.dir, "server.properties")
             .ok()
             .and_then(|t| Properties::parse(&t).port())
-            .unwrap_or(MINECRAFT_DEFAULT_PORT)
     })
 }
 

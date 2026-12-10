@@ -23,6 +23,12 @@ pub fn normal_parts(rel: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Temporaires de MCSM : le nom aléatoire ne révèle pas si le contenu est secret.
+pub(crate) fn is_temporary(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|x| x == "mcsm-part" || x == "mcsm-tmp")
+}
+
 /// Supprime un fichier temporaire ou partiel (archive téléchargée, `.part`, envoi décodé…).
 ///
 /// Nettoyage au mieux : l'opération principale a déjà réussi ou échoué, et un reste dans le

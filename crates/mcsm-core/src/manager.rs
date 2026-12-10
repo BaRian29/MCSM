@@ -20,7 +20,6 @@ use crate::model::{
     ServerSummary,
 };
 use crate::paths::Paths;
-use crate::properties::Properties;
 use crate::registry::{Entry, GlobalConfig, Registry};
 
 mod catalog;
@@ -221,9 +220,9 @@ impl Manager {
     /// Erreur d'écriture.
     pub fn update_global(&self, f: impl FnOnce(&mut GlobalConfig)) -> Result<()> {
         let mut global = lock(&self.global);
-        self.reload_global(&mut global);
-        // Ne publier les nouveaux réglages en mémoire qu'une fois l'écriture réussie.
-        let mut next = global.0.clone();
+        // Une autre instance a pu changer les droits. Ne jamais écraser une configuration
+        // illisible avec une ancienne copie en cache, même si sa date semble inchangée.
+        let mut next = GlobalConfig::load(&self.paths)?;
         f(&mut next);
         next.save(&self.paths)?;
         *global = (next, config_mtime(&self.paths));
@@ -344,11 +343,6 @@ impl Manager {
     fn summarize(&self, id: &ServerId, entry: &Entry) -> ServerSummary {
         let (state, players) =
             self.read_runtime(id, |rt| (rt.state, rt.players.iter().cloned().collect()));
-        let port = entry.config.launch.port().or_else(|| {
-            std::fs::read_to_string(entry.dir.join("server.properties"))
-                .ok()
-                .and_then(|t| Properties::parse(&t).port())
-        });
         ServerSummary {
             id: id.clone(),
             name: entry.config.name.clone(),
@@ -357,7 +351,7 @@ impl Manager {
             loader_version: entry.config.flavor.loader_version(),
             state,
             players,
-            port,
+            port: ports::configured_port(entry),
             dir: entry.dir.clone(),
         }
     }
@@ -438,7 +432,7 @@ fn is_hytale(entry: &Entry) -> bool {
 }
 
 fn eula_accepted(dir: &Path) -> bool {
-    std::fs::read_to_string(dir.join("eula.txt")).is_ok_and(|t| {
+    config::read_config(dir, "eula.txt").is_ok_and(|t| {
         t.lines()
             .any(|l| l.trim().eq_ignore_ascii_case("eula=true"))
     })
@@ -456,13 +450,37 @@ fn content_kind(entry: &Entry) -> Option<ContentKind> {
 mod tests {
     use super::*;
 
+    pub(super) fn test_server() -> (tempfile::TempDir, Arc<Manager>, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(root.path());
+        let dir = paths.servers_dir.join("test");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("server.jar"), []).unwrap();
+        let manager = Manager::open(paths).unwrap();
+        manager.import_existing(&dir, None).unwrap();
+        (root, manager, dir)
+    }
+
+    #[test]
+    fn unrelated_save_cannot_restore_stale_access_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = Manager::open(Paths::rooted(dir.path())).unwrap();
+        m.update_global(|g| g.remote.enabled = true).unwrap();
+        let path = m.paths().config_file();
+        std::fs::write(&path, "[remote").unwrap();
+        assert!(m.update_global(|g| g.claude_model = "test".into()).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "[remote");
+    }
+
     #[test]
     fn failed_save_keeps_previous_settings() {
         let dir = tempfile::tempdir().unwrap();
         let m = Manager::open(Paths::rooted(dir.path())).unwrap();
         let before = m.global();
-        std::fs::create_dir(m.paths().config_file()).unwrap();
-        assert!(m.update_global(|g| g.remote.enabled = true).is_err());
+        // Un chemin non UTF-8 ne peut pas être enregistré en TOML.
+        use std::os::unix::ffi::OsStringExt as _;
+        let bad = std::ffi::OsString::from_vec(vec![0xff]);
+        assert!(m.update_global(|g| g.imported.push(bad.into())).is_err());
         assert_eq!(m.global(), before);
     }
 }
