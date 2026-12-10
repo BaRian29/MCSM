@@ -12,6 +12,7 @@ impl Manager {
 
     pub(super) fn hytale_entry(&self, key: &str) -> Result<(ServerId, Entry)> {
         let (id, entry) = self.entry(key)?;
+        self.ensure_not_restoring(&id)?;
         if is_hytale(&entry) {
             Ok((id, entry))
         } else {

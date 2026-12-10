@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, RichText};
 use mcsm_core::manager::{JobInfo, JobStatus};
 use mcsm_core::model::{ServerId, ServerSummary};
-use mcsm_core::remote::{self, Grant, Link, Profiles};
+use mcsm_core::remote::{self, Link, Profiles};
 use mcsm_core::{Manager, Paths, control};
 
 use crate::target::Target;
@@ -116,8 +116,8 @@ pub struct App {
     /// Cible affichée : ce PC ou un hôte distant.
     target: Target,
     target_error: Option<String>,
-    /// Droits sur l'hôte distant (`None` = ce PC, tous les droits).
-    grant: Option<Grant>,
+    /// Droits et fonctions de l'hôte distant (`None` = ce PC : tous les droits, tout à jour).
+    session: Option<remote::Session>,
     profiles: Profiles,
     listener: Option<remote::Listener>,
     listener_error: Option<String>,
@@ -160,7 +160,7 @@ impl App {
         let mut app = Self {
             target: Target::Local(Arc::clone(&manager)),
             target_error: None,
-            grant: None,
+            session: None,
             profiles,
             listener: None,
             listener_error: None,
@@ -283,14 +283,21 @@ impl App {
 
     /// L'opération `op` est-elle permise sur la cible ? (l'hôte vérifie de toute façon)
     fn can(&self, op: &str) -> bool {
-        self.grant.as_ref().is_none_or(|g| g.role.allows_op(op))
+        self.session
+            .as_ref()
+            .is_none_or(|s| s.grant.role.allows_op(op))
+    }
+
+    /// L'hôte propose-t-il cette fonction ? (faux pour un hôte plus ancien que ce PC)
+    fn supports(&self, feature: &str) -> bool {
+        self.session.as_ref().is_none_or(|s| s.supports(feature))
     }
 
     /// Change la cible affichée.
     fn set_target(&mut self, target: Target) {
-        self.grant = match &target {
+        self.session = match &target {
             Target::Local(_) => None,
-            Target::Remote(link) => link.grant().ok(),
+            Target::Remote(link) => link.session().ok(),
         };
         self.target = target;
         self.target_error = None;
@@ -479,7 +486,7 @@ impl App {
                             if running > 0 { theme::OK } else { theme::MUTED },
                         );
                         self.target_picker(ui);
-                        if let Some(g) = &self.grant {
+                        if let Some(g) = self.session.as_ref().map(|s| &s.grant) {
                             let color = match g.role {
                                 remote::Role::Viewer => theme::MUTED,
                                 remote::Role::Operator => theme::ACCENT_2,

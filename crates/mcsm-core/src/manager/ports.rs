@@ -162,6 +162,7 @@ mod tests {
                 jvm_args: Vec::new(),
                 auto_restart: false,
                 cpu: crate::model::CpuAllocation::All,
+                backup: crate::model::BackupPolicy::default(),
             };
             crate::registry::save_config(&dir, &config).unwrap();
             std::fs::write(

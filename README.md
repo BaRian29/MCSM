@@ -14,7 +14,7 @@ A Rust (egui) application to manage the Minecraft and Hytale servers installed o
 - **Automatic Java**: when creating a server, MCSM downloads the exact Java version it needs (Eclipse Temurin from Adoptium) if it is missing, without a password. See [Java](#java).
 - **Mods / plugins**: Modrinth search filtered on the server's loader and version. Required dependencies are installed too, each file checked against its published hash (SHA-512, or SHA-1). A mod can be enabled or disabled (`.jar.disabled`) or removed.
 - **Per-server resources**, measured against what is **allocated** to the server (see below): CPU, RAM, disk, lag diagnosis, and choice of the server's CPU cores.
-- **Zip backups**: world, configuration and mods. If a Minecraft server is running, `save-off` then `save-all flush` are sent before copying. Re-downloadable files (libraries, `Assets.zip` and Hytale binaries) are excluded, and already-compressed archives are stored as is.
+- **Zip backups**: world, configuration and mods. If a Minecraft server is running, `save-off` then `save-all flush` are sent before copying. Re-downloadable files (libraries, `Assets.zip` and Hytale binaries) are excluded, and already-compressed archives are stored as is. See [Backups and restore](#backups-and-restore).
 - **Claude**: a built-in chat tab, plus an MCP server so that `claude` in your terminal can drive the application.
 - **Remote access**: from another PC running MCSM, manage the host's servers (console, configuration, mods, backups, creation). The connection is TLS-encrypted and protected by an access code that is never stored in clear.
 - **Android app**: the same remote access from a smartphone (console, start/stop, resources and lag diagnosis, configuration, mods, backups, Hytale authentication and updates). See [Android app](#android-app).
@@ -163,6 +163,32 @@ Thresholds and advice depend on the game (Minecraft: 20 TPS, Hytale: 30 TPS).
 
 Claude has the same information: `get_metrics` (with the diagnosis), `cpu_topology` and `set_cpu_cores`. Ask it for example "my server is lagging, find out why".
 
+## Backups and restore
+
+A server's **Backups** tab (PC and Android), or `mcsm backup` on the command line.
+
+- **Rotation**: each server keeps its **10 latest backups** by default (0 = all). The oldest are deleted after each new backup. Only the backups MCSM made for this server count: a zip dropped into the folder by hand is never deleted.
+- **Pin** (📌, Admin code remotely): a pinned backup is never deleted by rotation and does not count among the kept backups. Someone chaining backups with an Operator code therefore cannot make a pinned good backup disappear.
+- **Backup on stop** (off by default): a backup after each requested stop (button, `stop`, remote command). Not after a crash, a restart or when MCSM closes, nor if the last backup is less than 10 minutes old.
+- **Restore**, with the server stopped, either:
+  - **the whole server**: world, configuration and mods go back to the backup (a mod added since is removed);
+  - **the world only**: the world folders (`level-name`, its Nether and End; `universe` for Hytale) are replaced, current mods and configuration stay.
+
+  Never replaced in either case: the server's MCSM settings (`mcsm.toml`: memory, Java, JVM arguments, rotation), the Hytale credentials and what backups leave out (libraries, logs).
+- **Undo a restore**: the current state is backed up first (`…-pre-restore.zip`, “before restore” badge). Restoring that copy undoes the restore. The 3 latest copies are kept, on top of the rotation.
+- **Safety**: the archive is extracted aside before the server is touched, then folders are swapped by renaming, undone on error. An archive with `../` or absolute paths or symbolic links is refused as a whole. The extracted size is checked and 2 GiB always stay free. The server cannot start during a backup or a restore. Restoring is refused if a program runs in the server's folder (including a server started by another MCSM instance).
+- **Remotely**: making backups needs an Operator code (Viewer can list them); restoring, deleting, pinning and changing the rotation need an **Admin** code. These actions are not offered to Claude.
+- During a restore the server's files are frozen: file tools, mods, `server.properties`, the EULA and Hytale settings are refused until it ends.
+
+```bash
+mcsm backup create <server>
+mcsm backup list <server>
+mcsm backup restore <server> <file.zip> [--world]
+mcsm backup delete <server> <file.zip>
+mcsm backup pin <server> <file.zip> [--off]
+mcsm backup policy <server> --keep 10 --on-stop true
+```
+
 ## Claude integration
 
 ### 1. The “Claude” tab in the application
@@ -214,7 +240,7 @@ Each `XXXX-XXXX-XXXX-XXXX` code (80 bits) is **shown only once**. The screen als
 |---|---|
 | **Viewer** | see servers, their state, the console, resources and lag diagnosis, `server.properties`, mods, backups, read files |
 | **Operator** | everything Viewer does, plus start, stop, restart and kill a server, send console commands, make backups |
-| **Admin** | everything: create servers, configure (properties, memory, Java, JVM arguments), mods, files, EULA, deletion |
+| **Admin** | everything: create servers, configure (properties, memory, Java, JVM arguments), mods, files, EULA, restore, delete and pin backups, rotation, deletion |
 
 - The role is checked **by the host on every request**. Changing it in the code list applies immediately, even to open sessions.
 - The client's Claude only sees the tools its role allows: 17 for Viewer, 23 for Operator, 40 for Admin (metrics are available from the Viewer role; choosing cores, adding mods, installing Java and the Hytale tools remain Admin-only).
@@ -319,6 +345,7 @@ mcsm list
 mcsm start <server> | stop | restart
 mcsm cmd <server> say Hello
 mcsm logs <server> -f
+mcsm backup list <server>    # create | restore | delete | pin | policy (see Backups)
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless        # host without interface (see systemctl --user enable --now mcsm-headless)
 ```
@@ -374,7 +401,7 @@ crates/
     i18n.rs         interface language (French / English): tr!/trf! macros, every text written in both languages side by side
     metrics.rs      resources (metrics/): threads (roles, abbreviated names, Hytale worlds), procfs,
                     jvm (hsperfdata, jcmd), storage, diagnose
-    topology.rs, files.rs, backup.rs, fsutil.rs (atomic writes, confined paths), sync.rs,
+    topology.rs, files.rs, backup.rs, archive.rs (safe extraction), fsutil.rs (atomic writes, confined paths), sync.rs,
     ansi.rs, modrinth, mrpack…
   mcsm/             binary: egui GUI (slate and teal theme, server tabs in ui/servers/),
                     tray icon (ksni), stdio MCP server, CLI, `claude` driver
@@ -395,7 +422,7 @@ crates/
 - While `mcsm headless` is running, the GUI cannot host the local socket: use one or the other on a given PC. The interface can, however, connect to another PC's headless through remote access.
 - Remotely, the Claude tab cannot read or modify the host's files directly. It only goes through MCSM's tools.
 - Metrics rely on `/proc`: Linux only. The server's share shown per core is an approximation (last core used by each thread). The exact TPS is not read: use `spark` for fine profiling. Java virtual threads are not system threads: they run on the `ForkJoinPool-N-worker` workers, and their load is counted under "parallel pool", without per-task detail.
-- Quilt modpacks are not supported. There is no one-click backup restore yet (the zip has to be extracted by hand).
+- Quilt modpacks are not supported.
 - Hytale: the list of connected players is not detected yet (undocumented log format), and the downloader URL is found heuristically (`user_code=`). The official downloader only exists for x86_64 and arm64.
 - Old Forge versions (< 1.17) are launched through their universal jar; they need Java 8 exactly (downloaded automatically on creation, or from the Configuration tab).
 - The Android app does not create servers, import modpacks, edit server files or have a Claude tab: these features stay on the PC. The APK targets 64-bit ARM phones (Android 8 and later).

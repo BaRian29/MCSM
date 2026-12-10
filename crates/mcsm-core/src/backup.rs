@@ -6,7 +6,24 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 
-use crate::error::{IoContext, Result};
+use crate::archive::{self, Extracted, Limits};
+use crate::error::{Error, IoContext, Result};
+use crate::trf;
+
+/// Suffixe des copies faites automatiquement juste avant une restauration.
+const PRE_RESTORE: &str = "-pre-restore";
+/// Copies « avant restauration » gardées, en plus de la rotation ordinaire.
+pub const PRE_RESTORE_KEEP: usize = 3;
+/// Rotation maximale réglable (au-delà, autant tout garder : 0).
+pub const MAX_KEEP: u32 = 1000;
+/// Fichiers jamais remplacés par une restauration complète : la configuration de MCSM
+/// (lancement, Java, mémoire, rotation) doit rester cohérente avec les bibliothèques actuelles,
+/// qui ne sont pas dans la sauvegarde, et les identifiants Hytale actuels restent valables.
+const PRESERVED: [&str; 3] = ["mcsm.toml", "auth.enc", "auth.key"];
+/// Liste des sauvegardes épinglées (un nom par ligne), dans le dossier des sauvegardes.
+const PINNED_FILE: &str = "pinned.txt";
+/// Nombre maximal de fichiers restaurés.
+const MAX_RESTORE_FILES: usize = 2_000_000;
 
 /// Dossiers et fichiers régénérables ignorés (premier élément du chemin relatif).
 const SKIP: [&str; 13] = [
@@ -54,6 +71,15 @@ fn compression_for(path: &Path) -> zip::CompressionMethod {
 pub struct BackupInfo {
     pub file: PathBuf,
     pub size_bytes: u64,
+    /// Nom du fichier : identifie la sauvegarde dans les requêtes (restaurer, supprimer).
+    #[serde(default)]
+    pub name: String,
+    /// Copie faite automatiquement juste avant une restauration.
+    #[serde(default)]
+    pub pre_restore: bool,
+    /// Épinglée : jamais supprimée par la rotation, et hors du compte des sauvegardes gardées.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 /// Parcourt et compresse au fil de l'eau, sans garder la liste de tous les chemins.
@@ -96,9 +122,29 @@ fn append_dir(
 /// # Errors
 /// Erreur d'E/S, d'écriture zip ou sauvegarde du même nom déjà présente.
 pub fn create(server_dir: &Path, dest_dir: &Path, id: &str) -> Result<PathBuf> {
+    create_tagged(server_dir, dest_dir, id, false)
+}
+
+/// Comme [`create`] ; `pre_restore` nomme la copie `<id>-AAAAMMJJ-HHMMSS-pre-restore.zip`.
+///
+/// # Errors
+/// Voir [`create`].
+pub fn create_tagged(
+    server_dir: &Path,
+    dest_dir: &Path,
+    id: &str,
+    pre_restore: bool,
+) -> Result<PathBuf> {
     std::fs::create_dir_all(dest_dir).at(dest_dir)?;
-    let stamp = crate::TimestampFormat::File.now();
-    let dest = dest_dir.join(format!("{id}-{stamp}.zip"));
+    let tag = if pre_restore { PRE_RESTORE } else { "" };
+    let name = || format!("{id}-{}{tag}.zip", crate::TimestampFormat::File.now());
+    // Nom à la seconde : deux sauvegardes rapprochées (annuler aussitôt une restauration)
+    // attendent la seconde suivante plutôt que d'échouer.
+    let mut dest = dest_dir.join(name());
+    if dest.symlink_metadata().is_ok() {
+        std::thread::sleep(std::time::Duration::from_millis(1050));
+        dest = dest_dir.join(name());
+    }
     create_archive(server_dir, dest_dir, &dest)?;
     Ok(dest)
 }
@@ -119,18 +165,327 @@ fn create_archive(server_dir: &Path, dest_dir: &Path, dest: &Path) -> Result<()>
 /// Liste les sauvegardes d'un serveur, les plus récentes d'abord.
 #[must_use]
 pub fn list(dest_dir: &Path) -> Vec<BackupInfo> {
+    let pinned = pinned_names(dest_dir);
     let mut all: Vec<BackupInfo> = std::fs::read_dir(dest_dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "zip"))
-        .map(|e| BackupInfo {
-            size_bytes: e.metadata().map_or(0, |m| m.len()),
-            file: e.path(),
+        .map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            BackupInfo {
+                size_bytes: e.metadata().map_or(0, |m| m.len()),
+                file: e.path(),
+                pre_restore: stamp_of(&name).is_some_and(|(_, pre)| pre),
+                pinned: pinned.contains(&name),
+                name,
+            }
         })
         .collect();
     all.sort_by(|a, b| b.file.cmp(&a.file));
     all
+}
+
+/// `AAAAMMJJ-HHMMSS` ?
+fn is_stamp(text: &str) -> bool {
+    text.len() == 15
+        && text.bytes().enumerate().all(|(i, c)| {
+            if i == 8 {
+                c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
+}
+
+/// Horodatage d'un nom de sauvegarde de MCSM (`…-AAAAMMJJ-HHMMSS[-pre-restore].zip`) et
+/// s'il s'agit d'une copie d'avant restauration.
+fn stamp_of(name: &str) -> Option<(&str, bool)> {
+    let stem = name.strip_suffix(".zip")?;
+    let (stem, pre) = stem
+        .strip_suffix(PRE_RESTORE)
+        .map_or((stem, false), |s| (s, true));
+    let stamp = stem.get(stem.len().checked_sub(15)?..)?;
+    is_stamp(stamp).then_some((stamp, pre))
+}
+
+/// Sauvegarde créée par MCSM pour ce serveur : `<id>-AAAAMMJJ-HHMMSS[-pre-restore].zip`.
+/// Les autres zips du dossier (déposés à la main) ne sont jamais supprimés par la rotation.
+fn made_by_mcsm(name: &str, id: &str) -> Option<bool> {
+    let (stamp, pre) = stamp_of(name)?;
+    let prefix = name.strip_suffix(".zip")?;
+    let prefix = prefix.strip_suffix(if pre { PRE_RESTORE } else { "" })?;
+    (prefix.strip_suffix(stamp)? == format!("{id}-")).then_some(pre)
+}
+
+/// Rotation : garde les `keep` sauvegardes ordinaires les plus récentes (0 = toutes) et les
+/// [`PRE_RESTORE_KEEP`] dernières copies d'avant restauration. Renvoie les fichiers supprimés.
+#[must_use = "le nombre de sauvegardes supprimées est à signaler"]
+pub fn prune(dest_dir: &Path, id: &str, keep: u32) -> Vec<PathBuf> {
+    let keep = usize::try_from(keep).unwrap_or(usize::MAX);
+    let mut regular: usize = 0;
+    let mut pre: usize = 0;
+    let mut removed = Vec::new();
+    for backup in list(dest_dir).into_iter().filter(|b| !b.pinned) {
+        let excess = match made_by_mcsm(&backup.name, id) {
+            Some(false) => {
+                regular = regular.saturating_add(1);
+                keep != 0 && regular > keep
+            }
+            Some(true) => {
+                pre = pre.saturating_add(1);
+                pre > PRE_RESTORE_KEEP
+            }
+            None => false,
+        };
+        if excess && std::fs::remove_file(&backup.file).is_ok() {
+            removed.push(backup.file);
+        }
+    }
+    removed
+}
+
+/// Chemin d'une sauvegarde désignée par son nom de fichier (jamais un chemin : `../x.zip` ou
+/// `/etc/x.zip` sont refusés), fichier ordinaire présent dans `dest_dir`.
+///
+/// # Errors
+/// Nom invalide ou sauvegarde absente.
+pub fn find(dest_dir: &Path, name: &str) -> Result<PathBuf> {
+    let plain = Path::new(name).file_name().is_some_and(|f| f == name);
+    let path = dest_dir.join(name);
+    if !plain
+        || !Path::new(name)
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("zip"))
+        || !path.symlink_metadata().is_ok_and(|m| m.is_file())
+    {
+        return Err(Error::Invalid(trf!(
+            "sauvegarde introuvable : {name}",
+            "backup not found: {name}"
+        )));
+    }
+    Ok(path)
+}
+
+/// Supprime une sauvegarde.
+///
+/// # Errors
+/// Voir [`find`], ou suppression impossible.
+pub fn delete(dest_dir: &Path, name: &str) -> Result<()> {
+    let path = find(dest_dir, name)?;
+    std::fs::remove_file(&path).at(&path)?;
+    if pinned_names(dest_dir).contains(name) {
+        set_pinned_names(dest_dir, |names| {
+            names.remove(name);
+        })?;
+    }
+    Ok(())
+}
+
+/// Noms épinglés (lignes du fichier qui désignent bien un fichier simple). Un fichier absent ou
+/// illisible vaut « aucune » : au pire, la rotation s'applique comme avant l'épinglage.
+fn pinned_names(dest_dir: &Path) -> std::collections::BTreeSet<String> {
+    let path = dest_dir.join(PINNED_FILE);
+    let readable = path
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() < 1024 * 1024);
+    if !readable {
+        return std::collections::BTreeSet::new();
+    }
+    std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|n| Path::new(n).file_name().is_some_and(|f| f == *n))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn set_pinned_names(
+    dest_dir: &Path,
+    change: impl FnOnce(&mut std::collections::BTreeSet<String>),
+) -> Result<()> {
+    let mut names = pinned_names(dest_dir);
+    change(&mut names);
+    // Les noms de sauvegardes disparues ne s'accumulent pas.
+    names.retain(|n| {
+        dest_dir
+            .join(n)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+    });
+    let mut text = String::new();
+    for name in &names {
+        text.push_str(name);
+        text.push('\n');
+    }
+    crate::fsutil::write_atomic(&dest_dir.join(PINNED_FILE), text.as_bytes(), 0o600)
+}
+
+/// Épingle (ou désépingle) une sauvegarde : la rotation ne la supprime jamais.
+///
+/// # Errors
+/// Sauvegarde introuvable ou écriture impossible.
+pub fn set_pinned(dest_dir: &Path, name: &str, pinned: bool) -> Result<()> {
+    find(dest_dir, name)?;
+    set_pinned_names(dest_dir, |names| {
+        if pinned {
+            names.insert(name.to_owned());
+        } else {
+            names.remove(name);
+        }
+    })
+}
+
+/// Fichier ou dossier que la restauration complète laisse en place : ce que la sauvegarde
+/// n'emporte pas (bibliothèques, journaux…), la configuration de MCSM et les identifiants.
+fn kept_on_restore(rel: &Path) -> bool {
+    skipped(rel)
+        || rel
+            .components()
+            .next()
+            .is_some_and(|c| PRESERVED.iter().any(|p| c.as_os_str() == *p))
+}
+
+/// Restaure `zip` dans `server_dir` (serveur arrêté : à vérifier par l'appelant).
+///
+/// - `worlds = None` : tout le serveur, sauf ce que la sauvegarde n'emporte pas, `mcsm.toml`
+///   et les identifiants Hytale ; un fichier apparu depuis la sauvegarde disparaît.
+/// - `worlds = Some(dossiers)` : seulement ces dossiers de monde, remplacés en entier (un
+///   dossier absent de la sauvegarde, comme un Nether pas encore généré, est retiré).
+///
+/// L'archive est d'abord extraite à part ; le serveur n'est touché qu'ensuite, par des
+/// renommages annulés en cas d'erreur. `max_bytes` borne la taille extraite (espace libre).
+///
+/// # Errors
+/// Archive illisible ou dangereuse, rien à restaurer, place insuffisante ou erreur d'E/S.
+pub fn restore(
+    server_dir: &Path,
+    zip: &Path,
+    worlds: Option<&[PathBuf]>,
+    max_bytes: u64,
+) -> Result<Extracted> {
+    let mut archive = archive::open(zip)?;
+    // Jamais `mcsm.toml`, les identifiants ni les bibliothèques, même si `level-name` les
+    // désigne : la restauration du monde seul ne doit pas devenir un moyen de les remettre.
+    let keep = |rel: &Path| {
+        !kept_on_restore(rel) && worlds.is_none_or(|dirs| dirs.iter().any(|w| rel.starts_with(w)))
+    };
+    let announced = archive::announced_size(&mut archive, &keep)?;
+    if announced > max_bytes {
+        return Err(Error::Invalid(trf!(
+            "pas assez d'espace disque : {} Mio à extraire, {} Mio disponibles en gardant 2 Gio libres",
+            "not enough disk space: {} MiB to extract, {} MiB available while keeping 2 GiB free",
+            announced / 1024 / 1024,
+            max_bytes / 1024 / 1024
+        )));
+    }
+    let temp = |prefix: &str| {
+        tempfile::Builder::new()
+            .prefix(prefix)
+            .suffix(".mcsm-tmp")
+            .tempdir_in(server_dir)
+            .at(server_dir)
+    };
+    let staging = temp(".restore-")?;
+    let limits = Limits {
+        max_bytes,
+        max_files: MAX_RESTORE_FILES,
+    };
+    let done = archive::extract(&mut archive, staging.path(), limits, &keep)?;
+    if done.files == 0 {
+        return Err(archive::nothing_to_extract());
+    }
+    let targets: Vec<PathBuf> = if let Some(dirs) = worlds {
+        dirs.iter()
+            .filter(|d| !kept_on_restore(d))
+            .cloned()
+            .collect()
+    } else {
+        let mut names = std::collections::BTreeSet::new();
+        for dir in [server_dir, staging.path()] {
+            for entry in std::fs::read_dir(dir).at(dir)? {
+                let name = PathBuf::from(entry.at(dir)?.file_name());
+                if !kept_on_restore(&name) && !crate::fsutil::is_temporary(&name) {
+                    names.insert(name);
+                }
+            }
+        }
+        names.into_iter().collect()
+    };
+    let replaced = temp(".replaced-")?;
+    if let Err(e) = swap(server_dir, staging.path(), replaced.path(), &targets) {
+        // Retour en arrière incomplet : ne jamais effacer ce qui n'a pas pu être remis.
+        let leftover = std::fs::read_dir(replaced.path()).is_ok_and(|mut d| d.next().is_some());
+        if leftover {
+            let kept = replaced.keep();
+            return Err(Error::Invalid(trf!(
+                "{e} (anciens fichiers conservés dans {})",
+                "{e} (old files kept in {})",
+                kept.display()
+            )));
+        }
+        return Err(e);
+    }
+    Ok(done)
+}
+
+/// Remplace chaque cible de `dir` par celle de `staging`, l'ancienne allant dans `old`. En cas
+/// d'erreur, les renommages déjà faits sont défaits.
+fn swap(dir: &Path, staging: &Path, old: &Path, targets: &[PathBuf]) -> Result<()> {
+    fn rename(from: &Path, to: &Path) -> Result<()> {
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).at(parent)?;
+        }
+        std::fs::rename(from, to).at(from)
+    }
+    let exists = |p: &Path| p.symlink_metadata().is_ok();
+    let mut moved_out: Vec<&PathBuf> = Vec::new();
+    let mut moved_in: Vec<&PathBuf> = Vec::new();
+    let mut result = Ok(());
+    for target in targets {
+        if exists(&dir.join(target)) {
+            result = rename(&dir.join(target), &old.join(target));
+            if result.is_err() {
+                break;
+            }
+            moved_out.push(target);
+        }
+    }
+    if result.is_ok() {
+        for target in targets {
+            if exists(&staging.join(target)) {
+                result = rename(&staging.join(target), &dir.join(target));
+                if result.is_err() {
+                    break;
+                }
+                moved_in.push(target);
+            }
+        }
+    }
+    if let Err(e) = result {
+        // Retour à l'état d'origine, au mieux : chaque échec est signalé.
+        let mut stuck = Vec::new();
+        for target in moved_in.into_iter().rev() {
+            if rename(&dir.join(target), &staging.join(target)).is_err() {
+                stuck.push(target.display().to_string());
+            }
+        }
+        for target in moved_out.into_iter().rev() {
+            if rename(&old.join(target), &dir.join(target)).is_err() {
+                stuck.push(target.display().to_string());
+            }
+        }
+        if !stuck.is_empty() {
+            return Err(Error::Invalid(trf!(
+                "{e} ; retour en arrière incomplet pour : {}",
+                "{e}; rollback incomplete for: {}",
+                stuck.join(", ")
+            )));
+        }
+        return Err(e);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -165,6 +520,146 @@ mod tests {
             .read_to_string(&mut saved)
             .unwrap();
         assert_eq!(saved, "world data");
+    }
+
+    fn touch(dir: &Path, names: &[String]) {
+        for name in names {
+            std::fs::write(dir.join(name), b"zip").unwrap();
+        }
+    }
+
+    #[test]
+    fn rotation_only_deletes_mcsm_backups_of_this_server() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let regular: Vec<String> = (10..22)
+            .map(|s| format!("srv-20261210-1000{s}.zip"))
+            .collect();
+        let pre: Vec<String> = (10..15)
+            .map(|s| format!("srv-20261210-1100{s}-pre-restore.zip"))
+            .collect();
+        let foreign = vec![
+            "manual.zip".to_owned(),
+            "srv2-20261210-100000.zip".to_owned(),
+            "srv-2026121-100000.zip".to_owned(),
+        ];
+        touch(dir, &regular);
+        touch(dir, &pre);
+        touch(dir, &foreign);
+        assert!(
+            prune(dir, "srv", 0).len() == 2,
+            "0 = toutes : seules les copies d'avant restauration en trop"
+        );
+        let removed = prune(dir, "srv", 10);
+        assert_eq!(removed.len(), 2);
+        let left: Vec<String> = list(dir).into_iter().map(|b| b.name).collect();
+        for name in regular
+            .iter()
+            .skip(2)
+            .chain(pre.iter().skip(2))
+            .chain(&foreign)
+        {
+            assert!(left.contains(name), "{name} doit rester");
+        }
+        assert_eq!(left.len(), 10 + PRE_RESTORE_KEEP + foreign.len());
+        let info = list(dir);
+        assert!(info.iter().find(|b| b.name == pre[4]).unwrap().pre_restore);
+        assert!(
+            !info
+                .iter()
+                .find(|b| b.name == regular[11])
+                .unwrap()
+                .pre_restore
+        );
+    }
+
+    #[test]
+    fn pinned_backups_survive_rotation_and_do_not_count() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let names: Vec<String> = (10..20)
+            .map(|s| format!("srv-20261210-1000{s}.zip"))
+            .collect();
+        touch(dir, &names);
+        set_pinned(dir, &names[0], true).unwrap();
+        set_pinned(dir, &names[1], true).unwrap();
+        assert!(set_pinned(dir, "absente.zip", true).is_err());
+        assert!(set_pinned(dir, "../pinned.txt", true).is_err());
+        // Garder 3 : les 3 plus récentes non épinglées, plus les 2 épinglées (les plus vieilles).
+        let removed = prune(dir, "srv", 3);
+        assert_eq!(removed.len(), 5);
+        let left: Vec<String> = list(dir).into_iter().map(|b| b.name).collect();
+        assert_eq!(left.len(), 5);
+        for name in [&names[0], &names[1], &names[7], &names[8], &names[9]] {
+            assert!(left.contains(name), "{name}");
+        }
+        assert!(
+            list(dir)
+                .iter()
+                .find(|b| b.name == names[0])
+                .unwrap()
+                .pinned
+        );
+        // Désépinglée : elle redevient une sauvegarde ordinaire, supprimée à la rotation suivante.
+        set_pinned(dir, &names[1], false).unwrap();
+        assert_eq!(prune(dir, "srv", 3).len(), 1);
+        // Supprimée : son nom quitte la liste des épinglées.
+        delete(dir, &names[0]).unwrap();
+        assert_eq!(pinned_names(dir).len(), 0);
+    }
+
+    #[test]
+    fn find_accepts_only_plain_backup_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("backups");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("a.zip"), b"zip").unwrap();
+        std::fs::write(tmp.path().join("b.zip"), b"zip").unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("b.zip"), dir.join("lien.zip")).unwrap();
+        assert!(find(&dir, "a.zip").is_ok());
+        for bad in [
+            "../b.zip",
+            "lien.zip",
+            ".",
+            "..",
+            "",
+            "a",
+            "/tmp/a.zip",
+            "./a.zip",
+        ] {
+            assert!(find(&dir, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn failed_swap_puts_everything_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, staging, old) = (
+            tmp.path().join("srv"),
+            tmp.path().join("new"),
+            tmp.path().join("old"),
+        );
+        for (base, text) in [(&dir, "actuel"), (&staging, "restauré")] {
+            for name in ["a", "b"] {
+                std::fs::create_dir_all(base.join(name)).unwrap();
+                std::fs::write(base.join(name).join("f"), text).unwrap();
+            }
+        }
+        // `old/b` existe déjà et n'est pas vide : le second renommage échoue.
+        std::fs::create_dir_all(old.join("b")).unwrap();
+        std::fs::write(old.join("b/occupé"), "x").unwrap();
+        let targets = [PathBuf::from("a"), PathBuf::from("b")];
+        assert!(swap(&dir, &staging, &old, &targets).is_err());
+        for name in ["a", "b"] {
+            assert_eq!(
+                std::fs::read_to_string(dir.join(name).join("f")).unwrap(),
+                "actuel"
+            );
+            assert_eq!(
+                std::fs::read_to_string(staging.join(name).join("f")).unwrap(),
+                "restauré"
+            );
+        }
     }
 
     #[test]

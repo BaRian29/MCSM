@@ -7,7 +7,7 @@ use egui::RichText;
 use mcsm_core::control::Request;
 use mcsm_core::manager::{JobInfo, JobStatus};
 use mcsm_core::model::ServerSummary;
-use mcsm_core::remote::{Grant, Profile, Role};
+use mcsm_core::remote::{Profile, Role, Session as HostSession};
 
 use crate::app::{Nav, Toasts};
 use crate::host::{Action, Host, HostError, Ops};
@@ -18,7 +18,7 @@ use crate::theme;
 /// Connexion ouverte sur un hôte.
 pub struct Session {
     host: Host,
-    grant: Live<Grant, HostError>,
+    grant: Live<HostSession, HostError>,
     servers: Live<Vec<ServerSummary>>,
     jobs: Live<Vec<JobInfo>>,
     actions: Vec<Action>,
@@ -43,7 +43,7 @@ impl Session {
         self.grant
             .value()
             .filter(|_| self.rejection().is_none())
-            .map(|g| g.role)
+            .map(|g| g.grant.role)
     }
 
     /// Motif du refus si le code a été révoqué.
@@ -56,7 +56,7 @@ impl Session {
 
     fn tick(&mut self, ctx: &egui::Context, toasts: &mut Toasts) {
         let host = self.host.clone();
-        self.grant.tick(ctx, move || host.grant());
+        self.grant.tick(ctx, move || host.session());
         let host = self.host.clone();
         self.servers
             .tick(ctx, move || host.call(&Request::ListServers));
@@ -134,10 +134,12 @@ pub fn show(s: &mut Session, ui: &mut egui::Ui, toasts: &mut Toasts, back: bool)
             jobs_bar(ui, s);
         });
     let role = s.role();
+    let features = s.grant.value().map_or(&[][..], |g| g.features.as_slice());
     let mut ops = Ops {
         ctx: &ctx,
         host: &s.host,
         role,
+        features,
         actions: &mut s.actions,
     };
     if let Some(view) = s.open.as_mut() {

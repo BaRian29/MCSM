@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::error::{Error, IoContext, Result};
 use crate::install::{self, CreateSpec};
 use crate::manager::{Manager, Settings};
-use crate::model::{FlavorKind, HytaleAuth, Memory};
+use crate::model::{FlavorKind, HytaleAuth, Memory, RestoreScope};
 use crate::modrinth;
 
 /// Une requête. Le nom de l'opération sert aussi de nom d'outil MCP.
@@ -131,6 +131,34 @@ pub enum Request {
     },
     ListBackups {
         server: String,
+    },
+    /// Restaure une sauvegarde (serveur arrêté). L'état actuel est d'abord sauvegardé
+    /// (`…-pre-restore.zip`), ce qui permet d'annuler.
+    RestoreBackup {
+        server: String,
+        /// Nom du fichier, tel que renvoyé par `list_backups`.
+        file: String,
+        #[serde(default)]
+        scope: RestoreScope,
+    },
+    /// Supprime une sauvegarde.
+    DeleteBackup {
+        server: String,
+        file: String,
+    },
+    /// Épingle une sauvegarde (jamais supprimée par la rotation) ou la désépingle.
+    PinBackup {
+        server: String,
+        file: String,
+        pinned: bool,
+    },
+    /// Rotation (sauvegardes gardées, 0 = toutes) et sauvegarde à l'arrêt.
+    SetBackupPolicy {
+        server: String,
+        #[serde(default)]
+        keep: Option<u32>,
+        #[serde(default)]
+        on_stop: Option<bool>,
     },
     ListVersions {
         flavor: FlavorKind,
@@ -278,6 +306,10 @@ impl Request {
             | Self::RemoveContent { .. }
             | Self::Backup { .. }
             | Self::ListBackups { .. }
+            | Self::RestoreBackup { .. }
+            | Self::DeleteBackup { .. }
+            | Self::PinBackup { .. }
+            | Self::SetBackupPolicy { .. }
             | Self::ListVersions { .. }
             | Self::SearchModpacks { .. }
             | Self::ListJava
@@ -326,6 +358,11 @@ impl Request {
             | Self::RemoveContent { .. }
             | Self::Backup { .. }
             | Self::ListBackups { .. }
+            // Sûr sans l'hôte : `restore_backup` refuse si un processus tourne dans le dossier.
+            | Self::RestoreBackup { .. }
+            | Self::DeleteBackup { .. }
+            | Self::PinBackup { .. }
+            | Self::SetBackupPolicy { .. }
             | Self::ListVersions { .. }
             | Self::SearchModpacks { .. }
             | Self::ListJava
@@ -382,6 +419,10 @@ impl Request {
             | Self::RemoveContent { .. }
             | Self::Backup { .. }
             | Self::ListBackups { .. }
+            | Self::RestoreBackup { .. }
+            | Self::DeleteBackup { .. }
+            | Self::PinBackup { .. }
+            | Self::SetBackupPolicy { .. }
             | Self::ListVersions { .. }
             | Self::SearchModpacks { .. }
             | Self::ListJava
@@ -436,6 +477,10 @@ impl Request {
             | Self::RemoveContent { .. }
             | Self::Backup { .. }
             | Self::ListBackups { .. }
+            | Self::RestoreBackup { .. }
+            | Self::DeleteBackup { .. }
+            | Self::PinBackup { .. }
+            | Self::SetBackupPolicy { .. }
             | Self::ListVersions { .. }
             | Self::SearchModpacks { .. }
             | Self::ListJava
@@ -679,6 +724,33 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             Ok(json!({"backup": file}))
         }
         Request::ListBackups { server } => to_value(&m.backups(&server)?),
+        Request::RestoreBackup {
+            server,
+            file,
+            scope,
+        } => {
+            let safety = m.tracked(
+                trf!("Restauration de {server}", "Restoring {server}"),
+                |step| m.restore_backup(&server, &file, scope, step),
+            )?;
+            let safety = safety.file_name().map(|n| n.to_string_lossy().into_owned());
+            Ok(json!({"restored": file, "scope": scope, "previous_state": safety}))
+        }
+        Request::DeleteBackup { server, file } => m
+            .delete_backup(&server, &file)
+            .map(|()| json!({"deleted": file})),
+        Request::PinBackup {
+            server,
+            file,
+            pinned,
+        } => m
+            .pin_backup(&server, &file, pinned)
+            .map(|()| json!({"file": file, "pinned": pinned})),
+        Request::SetBackupPolicy {
+            server,
+            keep,
+            on_stop,
+        } => to_value(&m.set_backup_policy(&server, keep, on_stop)?),
         Request::InstallJava { major } => {
             crate::adoptium::check_major(major)?;
             let installed = m.tracked(
@@ -831,7 +903,7 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             m.clear_finished_jobs();
             Ok(json!({"cleared": true}))
         }
-        Request::WhoAmI => Ok(json!({"id": "local", "label": "ce PC", "role": "admin"})),
+        Request::WhoAmI => to_value(&crate::remote::Session::local()),
         Request::Rescan => {
             m.rescan();
             Ok(json!({"rescanned": true}))

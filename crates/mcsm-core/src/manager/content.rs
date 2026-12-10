@@ -13,7 +13,8 @@ impl Manager {
     // ---------------------------------------------------------------- mods / plugins
 
     pub(super) fn content_dir(&self, key: &str) -> Result<(Entry, ContentKind, PathBuf)> {
-        let (_, entry) = self.entry(key)?;
+        let (id, entry) = self.entry(key)?;
+        self.ensure_not_restoring(&id)?;
         let kind = content_kind(&entry).ok_or_else(|| {
             Error::Invalid(trf!(
                 "« {} » est un serveur {} : pas de mods ni de plugins",

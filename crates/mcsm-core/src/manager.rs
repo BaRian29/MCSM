@@ -107,6 +107,10 @@ pub struct Manager {
     storage: Mutex<HashMap<ServerId, sampler::StorageSample>>,
     /// Serveurs dont une sauvegarde est en cours.
     backups_running: Mutex<std::collections::HashSet<ServerId>>,
+    /// Serveurs en cours de restauration : leurs fichiers ne doivent pas être modifiés.
+    restoring: Mutex<std::collections::HashSet<ServerId>>,
+    /// Sérialise l'épinglage et la rotation (liste des sauvegardes épinglées).
+    pins: Mutex<()>,
     /// Une seule installation de Java à la fois (dossier temporaire partagé, gros téléchargement).
     java_install: Mutex<()>,
     /// Anti-abus de l'accès distant, conservé d'une écoute à la suivante.
@@ -165,6 +169,8 @@ impl Manager {
             live: Mutex::new(HashMap::new()),
             storage: Mutex::new(HashMap::new()),
             backups_running: Mutex::new(std::collections::HashSet::new()),
+            restoring: Mutex::new(std::collections::HashSet::new()),
+            pins: Mutex::new(()),
             java_install: Mutex::new(()),
             remote_limits: Arc::default(),
             me: Weak::clone(me),

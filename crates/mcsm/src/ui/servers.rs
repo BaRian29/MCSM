@@ -8,7 +8,9 @@ use mcsm_core::backup::BackupInfo;
 use mcsm_core::console::ConsoleBuffer;
 use mcsm_core::control::Request;
 use mcsm_core::manager::ServerDetail;
-use mcsm_core::model::{ContentItem, Game, LogLine, ServerId, ServerSummary};
+use mcsm_core::model::{
+    BackupPolicy, ContentItem, Game, LogLine, RestoreScope, ServerId, ServerSummary,
+};
 use mcsm_core::modrinth::Hit;
 
 use super::{App, Remote, create, poller::Refresh, theme};
@@ -49,6 +51,12 @@ pub struct ServerView {
     logs: Refresh<Vec<LogLine>>,
     pub resources: super::resources::ResourcesView,
     confirm_delete: Option<bool>,
+    /// Restauration à confirmer : sauvegarde et étendue choisie.
+    confirm_restore: Option<(String, RestoreScope)>,
+    /// Sauvegarde à supprimer, à confirmer.
+    confirm_delete_backup: Option<String>,
+    /// Réglages de sauvegarde en cours d'édition (`None` : ceux du serveur).
+    backup_policy: Option<BackupPolicy>,
 }
 
 impl ServerView {

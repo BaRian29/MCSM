@@ -676,6 +676,7 @@ pub fn initial_config(
         jvm_args: Vec::new(),
         auto_restart: false,
         cpu: CpuAllocation::All,
+        backup: crate::model::BackupPolicy::default(),
     }
 }
 

@@ -6,6 +6,7 @@
 
 pub mod adoptium;
 pub mod ansi;
+pub mod archive;
 pub mod backup;
 pub mod console;
 pub mod control;

@@ -10,6 +10,7 @@ mod ui;
 use anyhow::Context as _;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use mcsm_core::control::{self, Request};
+use mcsm_core::model::RestoreScope;
 use mcsm_core::{Lang, Manager, Paths, i18n, remote, tr, trf};
 
 // Note : l'API « builder » de clap est utilisée plutôt que les dérivations, car ces dernières
@@ -113,8 +114,146 @@ fn cli() -> Command {
                 .about(tr!("Requête JSON brute du protocole de contrôle", "Raw JSON request of the control protocol"))
                 .arg(Arg::new("json").required(true)),
         )
-        .subcommand(remote_cmd())
-        .subcommand(host_cmd())
+        .subcommands([backup_cmd(server), remote_cmd(), host_cmd()])
+}
+
+fn backup_cmd(server: impl Fn() -> Arg) -> Command {
+    let file = || {
+        Arg::new("file").required(true).help(tr!(
+            "Nom du fichier de sauvegarde (voir `mcsm backup list`)",
+            "Backup file name (see `mcsm backup list`)"
+        ))
+    };
+    Command::new("backup")
+        .about(tr!("Sauvegardes d'un serveur", "Server backups"))
+        .subcommand_required(true)
+        .subcommand(
+            Command::new("create")
+                .about(tr!("Sauvegarde maintenant", "Back up now"))
+                .arg(server()),
+        )
+        .subcommand(
+            Command::new("list")
+                .about(tr!("Liste les sauvegardes", "List backups"))
+                .arg(server()),
+        )
+        .subcommand(
+            Command::new("restore")
+                .about(tr!(
+                    "Restaure une sauvegarde (serveur arrêté ; l'état actuel est d'abord sauvegardé)",
+                    "Restore a backup (server stopped; the current state is backed up first)"
+                ))
+                .arg(server())
+                .arg(file())
+                .arg(
+                    Arg::new("world")
+                        .long("world")
+                        .action(ArgAction::SetTrue)
+                        .help(tr!(
+                            "Monde seulement (garde les mods et la configuration actuels)",
+                            "World only (keeps the current mods and configuration)"
+                        )),
+                ),
+        )
+        .subcommand(
+            Command::new("delete")
+                .about(tr!("Supprime une sauvegarde", "Delete a backup"))
+                .arg(server())
+                .arg(file()),
+        )
+        .subcommand(
+            Command::new("pin")
+                .about(tr!(
+                    "Épingle une sauvegarde : la rotation ne la supprime jamais",
+                    "Pin a backup: rotation never deletes it"
+                ))
+                .arg(server())
+                .arg(file())
+                .arg(
+                    Arg::new("off")
+                        .long("off")
+                        .action(ArgAction::SetTrue)
+                        .help(tr!("Désépingler", "Unpin")),
+                ),
+        )
+        .subcommand(
+            Command::new("policy")
+                .about(tr!(
+                    "Rotation et sauvegarde à l'arrêt",
+                    "Rotation and backup on stop"
+                ))
+                .arg(server())
+                .arg(
+                    Arg::new("keep")
+                        .long("keep")
+                        .value_parser(clap::value_parser!(u32))
+                        .help(tr!(
+                            "Sauvegardes gardées (0 = toutes)",
+                            "Backups kept (0 = all)"
+                        )),
+                )
+                .arg(
+                    Arg::new("on-stop")
+                        .long("on-stop")
+                        .value_parser(clap::value_parser!(bool))
+                        .help(tr!(
+                            "Sauvegarder à chaque arrêt (true/false)",
+                            "Back up on every stop (true/false)"
+                        )),
+                ),
+        )
+}
+
+/// `mcsm backup …`
+fn backup(target: &cli::Target, m: &ArgMatches) -> anyhow::Result<()> {
+    match m.subcommand() {
+        Some(("create", b)) => cli::simple(
+            target,
+            &Request::Backup {
+                server: arg(b, "server"),
+            },
+        ),
+        Some(("list", b)) => cli::backups(target, &arg(b, "server")),
+        Some(("restore", b)) => cli::simple(
+            target,
+            &Request::RestoreBackup {
+                server: arg(b, "server"),
+                file: arg(b, "file"),
+                scope: if b.get_flag("world") {
+                    RestoreScope::World
+                } else {
+                    RestoreScope::All
+                },
+            },
+        ),
+        Some(("delete", b)) => cli::simple(
+            target,
+            &Request::DeleteBackup {
+                server: arg(b, "server"),
+                file: arg(b, "file"),
+            },
+        ),
+        Some(("pin", b)) => cli::simple(
+            target,
+            &Request::PinBackup {
+                server: arg(b, "server"),
+                file: arg(b, "file"),
+                pinned: !b.get_flag("off"),
+            },
+        ),
+        Some(("policy", b)) => cli::simple(
+            target,
+            &Request::SetBackupPolicy {
+                server: arg(b, "server"),
+                keep: b.get_one::<u32>("keep").copied(),
+                on_stop: b.get_one::<bool>("on-stop").copied(),
+            },
+        ),
+        _ => Err(anyhow::anyhow!(tr!(
+            "sous-commande requise",
+            "subcommand required"
+        ))),
+    }
 }
 
 fn remote_cmd() -> Command {
@@ -320,6 +459,7 @@ fn main() -> anyhow::Result<()> {
             )
         }
         Some(("logs", m)) => cli::logs(&target()?, &arg(m, "server"), m.get_flag("follow")),
+        Some(("backup", m)) => backup(&target()?, m),
         Some(("call", m)) => cli::raw(&target()?, &arg(m, "json")),
         Some(("remote", m)) => match m.subcommand() {
             Some(("pair", p)) => cli::remote_pair(

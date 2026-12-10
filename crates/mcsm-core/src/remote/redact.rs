@@ -467,6 +467,10 @@ impl Redaction {
             | Request::RemoveContent { .. }
             | Request::Backup { .. }
             | Request::ListBackups { .. }
+            | Request::RestoreBackup { .. }
+            | Request::DeleteBackup { .. }
+            | Request::PinBackup { .. }
+            | Request::SetBackupPolicy { .. }
             | Request::ListVersions { .. }
             | Request::SearchModpacks { .. }
             | Request::ListJava

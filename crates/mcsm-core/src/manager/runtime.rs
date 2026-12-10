@@ -32,6 +32,9 @@ pub(super) struct Runtime {
     next_seq: u64,
     pub(super) players: BTreeSet<String>,
     pub(super) stop_requested: bool,
+    /// Arrêt demandé par l'utilisateur (pas un redémarrage ni la fermeture de MCSM) : la
+    /// sauvegarde à l'arrêt peut s'appliquer.
+    pub(super) backup_after_stop: bool,
     pub(super) stop_deadline: Option<Instant>,
     pub(super) started_at: Option<Instant>,
     pub(super) restarts: u32,
@@ -59,6 +62,7 @@ impl Default for Runtime {
             next_seq: 1,
             players: BTreeSet::new(),
             stop_requested: false,
+            backup_after_stop: false,
             stop_deadline: None,
             started_at: None,
             restarts: 0,

@@ -416,6 +416,15 @@ impl Link {
             .map_err(|e| Error::Remote(trf!("rôle illisible : {e}", "unreadable role: {e}")))
     }
 
+    /// Droits accordés et fonctions proposées par l'hôte.
+    ///
+    /// # Errors
+    /// Hôte injoignable ou accès refusé.
+    pub fn session(&self) -> Result<crate::remote::Session> {
+        serde_json::from_value(self.call(&Request::WhoAmI)?)
+            .map_err(|e| Error::Remote(trf!("rôle illisible : {e}", "unreadable role: {e}")))
+    }
+
     /// Requête longue sur une connexion dédiée (création, installation…).
     ///
     /// # Errors

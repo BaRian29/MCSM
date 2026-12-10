@@ -48,7 +48,7 @@ fn read_capped(
 
 /// Processus (hors MCSM) dont le dossier de travail est `dir` : un serveur lancé par une
 /// instance de MCSM arrêtée brutalement, que cette instance-ci ne connaît pas.
-fn process_running_in(dir: &std::path::Path) -> Option<u32> {
+pub(super) fn process_running_in(dir: &std::path::Path) -> Option<u32> {
     let dir = dir.canonicalize().ok()?;
     let me = std::process::id();
     std::fs::read_dir("/proc")
@@ -67,6 +67,41 @@ fn process_running_in(dir: &std::path::Path) -> Option<u32> {
                 .unwrap_or(false);
             !is_mcsm && std::fs::read_link(proc_dir.join("cwd")).is_ok_and(|cwd| cwd == dir)
         })
+}
+
+/// Ligne de commande d'un serveur : Java (épinglé sur ses cœurs), mémoire, arguments, lancement.
+fn command_for(entry: &crate::registry::Entry, java: &std::path::Path) -> Command {
+    // Épinglage CPU : `taskset` exécute ensuite Java dans le même processus (même PID).
+    let mut cmd = entry.config.cpu.cores().map_or_else(
+        || Command::new(java),
+        |cores| {
+            let mut c = Command::new("taskset");
+            c.arg("-c").arg(topology::format_cpu_list(cores)).arg(java);
+            c
+        },
+    );
+    cmd.arg(format!("-Xms{}M", entry.config.memory.min_mb()))
+        .arg(format!("-Xmx{}M", entry.config.memory.max_mb()))
+        .args(&entry.config.jvm_args);
+    match &entry.config.launch {
+        Launch::Jar { jar } => cmd.arg("-jar").arg(jar).arg("nogui"),
+        Launch::ArgsFile { args_file } => cmd.arg(format!("@{}", args_file.display())).arg("nogui"),
+        Launch::Hytale {
+            jar,
+            assets,
+            port,
+            auth,
+            backup_minutes,
+        } => cmd.args(hytale::launch_args(
+            &entry.dir,
+            jar,
+            assets,
+            *port,
+            *auth,
+            *backup_minutes,
+        )),
+    };
+    cmd
 }
 
 impl Manager {
@@ -98,6 +133,16 @@ impl Manager {
             )));
         }
         let java = self.java_for(&entry.config)?;
+        // Tenu jusqu'au passage à `Starting` : une sauvegarde ou une restauration ne peut pas
+        // commencer entre cette vérification et le lancement (voir `restore_backup`).
+        let busy = lock(&self.backups_running);
+        if busy.contains(&id) {
+            return Err(Error::Invalid(trf!(
+                "une sauvegarde ou une restauration de « {} » est en cours : attends qu'elle se termine",
+                "a backup or restore of “{}” is running: wait for it to finish",
+                entry.config.name
+            )));
+        }
         let rt = self.runtime(&id);
         let mut guard = lock(&rt);
         if guard.state.is_alive() {
@@ -106,38 +151,7 @@ impl Manager {
         if manual {
             guard.restarts = 0;
         }
-        // Épinglage CPU : `taskset` exécute ensuite Java dans le même processus (même PID).
-        let mut cmd = entry.config.cpu.cores().map_or_else(
-            || Command::new(&java),
-            |cores| {
-                let mut c = Command::new("taskset");
-                c.arg("-c").arg(topology::format_cpu_list(cores)).arg(&java);
-                c
-            },
-        );
-        cmd.arg(format!("-Xms{}M", entry.config.memory.min_mb()))
-            .arg(format!("-Xmx{}M", entry.config.memory.max_mb()))
-            .args(&entry.config.jvm_args);
-        match &entry.config.launch {
-            Launch::Jar { jar } => cmd.arg("-jar").arg(jar).arg("nogui"),
-            Launch::ArgsFile { args_file } => {
-                cmd.arg(format!("@{}", args_file.display())).arg("nogui")
-            }
-            Launch::Hytale {
-                jar,
-                assets,
-                port,
-                auth,
-                backup_minutes,
-            } => cmd.args(hytale::launch_args(
-                &entry.dir,
-                jar,
-                assets,
-                *port,
-                *auth,
-                *backup_minutes,
-            )),
-        };
+        let mut cmd = command_for(&entry, &java);
         cmd.current_dir(&entry.dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -158,6 +172,7 @@ impl Manager {
         guard.child = Some(child);
         guard.state = RunState::Starting;
         guard.stop_requested = false;
+        guard.backup_after_stop = false;
         guard.stop_deadline = None;
         guard.started_at = Some(Instant::now());
         guard.players.clear();
@@ -167,6 +182,7 @@ impl Manager {
         guard.persist_sent = false;
         guard.auth_file = is_hytale(&entry).then(|| entry.dir.join(hytale::AUTH_FILE));
         drop(guard);
+        drop(busy);
         if let Some(out) = stdout {
             self.spawn_reader(Arc::clone(&rt), out, Stream::Out);
         }
@@ -221,11 +237,21 @@ impl Manager {
             };
             let Some(manager) = me.upgrade() else { return };
             manager.notify();
-            let auto = manager
-                .entry(&id.0)
-                .is_ok_and(|(_, e)| e.config.auto_restart);
+            let config = manager.entry(&id.0).ok().map(|(_, e)| e.config);
+            let auto = config.as_ref().is_some_and(|c| c.auto_restart);
+            let stopped_by_user = {
+                let g = lock(&rt);
+                g.backup_after_stop && g.state == crate::model::RunState::Stopped
+            };
+            if stopped_by_user && config.is_some_and(|c| c.backup.on_stop) {
+                manager.backup_on_stop(&id, &rt);
+            }
             if restart && auto {
                 std::thread::sleep(Duration::from_secs(5));
+                // Pas de relance pendant une sauvegarde ou une restauration du même serveur.
+                while manager.backup_running(&id) {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
                 lock(&rt).push(
                     Stream::Mcsm,
                     tr!("↻ Redémarrage automatique", "↻ Automatic restart").into(),
@@ -245,6 +271,12 @@ impl Manager {
     /// # Errors
     /// Serveur inconnu ou non démarré.
     pub fn stop(&self, key: &str) -> Result<()> {
+        self.request_stop(key, true)
+    }
+
+    /// Arrêt propre ; `by_user` autorise la sauvegarde à l'arrêt (faux pour un redémarrage ou
+    /// la fermeture de MCSM, qui ne doivent pas attendre une sauvegarde).
+    fn request_stop(&self, key: &str, by_user: bool) -> Result<()> {
         let (id, entry) = self.entry(key)?;
         let rt = self.runtime(&id);
         let mut guard = lock(&rt);
@@ -252,6 +284,7 @@ impl Manager {
             return Err(Error::NotRunning(entry.config.name));
         }
         guard.stop_requested = true;
+        guard.backup_after_stop = by_user;
         guard.state = RunState::Stopping;
         guard.stop_deadline = Instant::now().checked_add(STOP_GRACE);
         if guard.write_line("stop").is_err()
@@ -320,7 +353,7 @@ impl Manager {
     pub fn restart(&self, key: &str) -> Result<()> {
         let (id, entry) = self.entry(key)?;
         if self.state(&id).is_alive() {
-            self.stop(key)?;
+            self.request_stop(key, false)?;
             if !self.wait_stopped(&id, STOP_GRACE.saturating_add(Duration::from_secs(5))) {
                 return Err(Error::Invalid(trf!(
                     "« {} » ne s'arrête pas",
@@ -421,7 +454,7 @@ impl Manager {
         // Ignorés volontairement : un serveur peut s'être arrêté entre la liste et l'ordre
         // (`NotRunning`), ce qui est le but recherché ; l'attente ci-dessous fait foi.
         for id in &alive {
-            let _ = self.stop(&id.0);
+            let _ = self.request_stop(&id.0, false);
         }
         for id in &alive {
             if !self.wait_stopped(id, timeout) {

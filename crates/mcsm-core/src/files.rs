@@ -92,7 +92,11 @@ pub fn is_secret(rel: &Path) -> bool {
 /// Résout `rel` dans `root` en refusant toute sortie, y compris par lien symbolique.
 fn resolve(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf)> {
     let rel_path = check_relative(rel)?;
-    if crate::fsutil::is_temporary(&rel_path) {
+    // Ni un temporaire, ni ce qu'il contient (dossiers d'une restauration en cours).
+    if rel_path
+        .ancestors()
+        .any(|p| !p.as_os_str().is_empty() && crate::fsutil::is_temporary(p))
+    {
         return Err(Error::UnsafePath(rel.to_owned()));
     }
     if is_secret(&rel_path) {

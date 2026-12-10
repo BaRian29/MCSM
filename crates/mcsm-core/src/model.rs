@@ -433,6 +433,40 @@ pub struct ServerConfig {
     /// Cœurs CPU sur lesquels le serveur a le droit de tourner.
     #[serde(default)]
     pub cpu: CpuAllocation,
+    /// Rotation et sauvegarde à l'arrêt.
+    #[serde(default)]
+    pub backup: BackupPolicy,
+}
+
+/// Politique de sauvegarde d'un serveur (`[backup]` dans `mcsm.toml`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BackupPolicy {
+    /// Sauvegardes gardées, les plus récentes (0 = toutes). Appliquée après chaque sauvegarde.
+    pub keep: u32,
+    /// Sauvegarde après chaque arrêt propre demandé (pas après un crash, ni à la fermeture
+    /// de MCSM).
+    pub on_stop: bool,
+}
+
+impl Default for BackupPolicy {
+    fn default() -> Self {
+        Self {
+            keep: 10,
+            on_stop: false,
+        }
+    }
+}
+
+/// Ce que remet une restauration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreScope {
+    /// Monde, configuration et mods, tels qu'au moment de la sauvegarde.
+    #[default]
+    All,
+    /// Seulement les dossiers du monde (ex. annuler un grief sans défaire les mods).
+    World,
 }
 
 /// Cœurs alloués à un serveur.
