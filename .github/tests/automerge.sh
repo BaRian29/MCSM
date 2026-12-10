@@ -70,3 +70,37 @@ if [[ "$(yq '.env.HEAD_SHA' <<< "$merge")" != "\${{ github.event.pull_request.he
     echo "La fusion doit cibler le commit vérifié par la CI." >&2
     exit 1
 fi
+
+# Correction de Claude : relue seulement quand la CI repasse sur son propre commit.
+review_if=$(yq '.jobs["claude-review"].if' "$workflow")
+for cond in "github.actor == 'claude[bot]'" \
+            "github.event.pull_request.user.login == 'dependabot[bot]'" \
+            "github.event.pull_request.head.repo.full_name == github.repository"; do
+    if [[ "$review_if" != *"$cond"* ]]; then
+        echo "Le job claude-review doit exiger : $cond" >&2
+        exit 1
+    fi
+done
+if ! yq -o=json '.jobs' "$workflow" | jq -e '
+    .["claude-review"] as $r |
+    ([$r.needs] | flatten | contains(["check", "msrv", "audit"])) and
+    ($r.permissions == {"contents": "read", "pull-requests": "read"}) and
+    ($r.steps[] | select(.id == "guard") |
+        (.run | contains("git show \"$BASE_SHA:.github/scripts/claude_fix_guard.py\"")) and
+        (.run | contains("python3 -I \"$RUNNER_TEMP/guard.py\"")) and
+        .env.BASE_SHA == "${{ github.event.pull_request.base.sha }}") and
+    ($r.steps[] | select(.id == "review") |
+        .if == "steps.guard.outputs.safe == '"'"'true'"'"'" and
+        (.with.claude_args | test("--allowedTools Read,Grep,Glob\n")) and
+        (.with.claude_args | test("--disallowedTools Bash,Edit,Write,")) and
+        (.with.claude_args | test("bypassPermissions|dangerously|permission-mode") | not)) and
+    (.["claude-merge"].needs == ["claude-review"]) and
+    ([.["claude-merge"].steps[] | select(.run // "" | startswith("gh pr merge"))] | length == 1) and
+    (.["claude-merge"].steps[] | select(.run // "" | startswith("gh pr merge")) |
+        (.if | contains("needs.claude-review.outputs.guard == '"'"'true'"'"'")) and
+        (.if | contains("fromJSON(needs.claude-review.outputs.verdict || '"'"'{}'"'"').safe == true")) and
+        (.run | contains("--match-head-commit \"$HEAD_SHA\"")))
+' >/dev/null; then
+    echo "Correction de Claude : garde-fous de la base, relecture sans écriture, fusion du commit vérifié." >&2
+    exit 1
+fi
