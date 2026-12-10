@@ -11,6 +11,35 @@ if ! yq -o=json '.jobs' "$workflow" | jq -e '
     exit 1
 fi
 
+# Fusion automatique : uniquement les commits poussés par Dependabot lui-même, jamais ceux de Claude.
+if [[ "$(yq '.jobs.automerge.if' "$workflow")" != *"github.actor == 'dependabot[bot]'"* ]]; then
+    echo "Une correction de Claude ne doit pas être fusionnée sans relecture." >&2
+    exit 1
+fi
+
+# Claude : seulement après un échec, sur une branche Dependabot du dépôt, poussée par Dependabot.
+claude_if=$(yq '.jobs.claude.if' "$workflow")
+for cond in "failure()" \
+            "github.event.pull_request.user.login == 'dependabot[bot]'" \
+            "github.actor == 'dependabot[bot]'" \
+            "github.event.pull_request.head.repo.full_name == github.repository"; do
+    if [[ "$claude_if" != *"$cond"* ]]; then
+        echo "Le job claude doit exiger : $cond" >&2
+        exit 1
+    fi
+done
+if ! yq -o=json '.jobs.claude' "$workflow" | jq -e '
+    ([.needs] | flatten | contains(["check", "msrv", "audit"])) and
+    ([.steps[] | select(.uses // "" | startswith("anthropics/claude-code-action@"))] | length == 1) and
+    ([.steps[] | select(.uses // "" | startswith("anthropics/claude-code-action@")) | .with] | .[0] |
+        .allowed_bots == "dependabot[bot]" and
+        (has("github_token") | not) and
+        ((.claude_args // "") | test("bypassPermissions|dangerously|permission-mode|allowedTools") | not))
+' >/dev/null; then
+    echo "Claude : après les contrôles, Dependabot seul, sans droit d’exécuter le code de la pull request." >&2
+    exit 1
+fi
+
 decision=$(yq -e '.jobs.automerge.steps[] | select(.id == "decide") | .run' "$workflow")
 check() {
     local actual
