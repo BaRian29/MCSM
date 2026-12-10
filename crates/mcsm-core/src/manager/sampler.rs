@@ -9,36 +9,62 @@ use std::time::{Duration, Instant};
 use super::{Manager, Runtime, ServerMetrics, lock};
 use crate::error::{Error, Result};
 use crate::metrics;
-use crate::model::{CpuAllocation, ServerId, Stream};
+use crate::model::{CpuAllocation, Stream};
 use crate::registry;
 use crate::topology;
+
+/// La date et la mesure disparaissent ensemble quand le serveur est retiré.
+pub(super) struct StorageSample {
+    at: Instant,
+    usage: metrics::Storage,
+}
 
 impl Manager {
     /// Thread d'échantillonnage des ressources (toutes les 2 s ; stockage toutes les 2 min).
     pub(super) fn spawn_sampler(&self) {
         let me = Weak::clone(&self.me);
         std::thread::spawn(move || {
-            let mut storage_at: HashMap<ServerId, Instant> = HashMap::new();
             loop {
                 let Some(m) = me.upgrade() else { return };
                 m.sample_all();
-                let due = lock(&m.registry)
-                    .iter()
-                    .find(|(id, _)| {
-                        storage_at
-                            .get(*id)
-                            .is_none_or(|t| t.elapsed() > Duration::from_secs(120))
-                    })
-                    .map(|(id, e)| (id.clone(), e.dir.clone()));
-                if let Some((id, dir)) = due {
-                    let usage = metrics::storage(&dir, &m.backup_dir(&id));
-                    lock(&m.storage).insert(id.clone(), usage);
-                    storage_at.insert(id, Instant::now());
-                }
+                m.sample_storage();
                 drop(m);
                 std::thread::sleep(metrics::SAMPLE_INTERVAL);
             }
         });
+    }
+
+    fn sample_storage(&self) {
+        let due = {
+            let registry = lock(&self.registry);
+            let storage = lock(&self.storage);
+            registry
+                .iter()
+                .find(|(id, _)| {
+                    storage
+                        .get(*id)
+                        .is_none_or(|sample| sample.at.elapsed() > Duration::from_secs(120))
+                })
+                .map(|(id, entry)| (id.clone(), entry.dir.clone()))
+        };
+        let Some((id, dir)) = due else { return };
+        // Le parcours du disque peut être long. Relâcher les verrous, puis vérifier
+        // que le serveur n'a pas été retiré ou remplacé entre-temps.
+        let usage = metrics::storage(&dir, &self.backup_dir(&id));
+        let registry = lock(&self.registry);
+        if registry
+            .resolve(&id.0)
+            .is_ok_and(|(key, entry)| key == &id && entry.dir == dir)
+        {
+            lock(&self.storage).insert(
+                id,
+                StorageSample {
+                    at: Instant::now(),
+                    usage,
+                },
+            );
+        }
+        drop(registry);
     }
 
     pub(super) fn sample_all(&self) {
@@ -90,9 +116,10 @@ impl Manager {
                 started.map(|s| s.elapsed().as_secs()),
             )
         });
+        let storage = lock(&self.storage).get(&id).map(|s| s.usage.clone());
         Ok(ServerMetrics {
             live,
-            storage: lock(&self.storage).get(&id).cloned(),
+            storage,
             findings,
             memory: entry.config.memory,
             cpu: entry.config.cpu,
@@ -141,5 +168,25 @@ impl Manager {
         }
         self.notify();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn reused_server_id_gets_a_fresh_storage_sample() {
+        let (_root, m, dir) = crate::manager::tests::test_server();
+        m.sample_storage();
+        let before = m.metrics("test").unwrap().storage.unwrap().total_bytes;
+        m.delete("test", false).unwrap();
+        std::fs::write(dir.join("data"), [1_u8; 1024]).unwrap();
+        m.import_existing(&dir, None).unwrap();
+        m.sample_storage();
+        let after = m.metrics("test").unwrap().storage;
+        assert_eq!(
+            after.map(|s| s.total_bytes),
+            Some(before.saturating_add(1024))
+        );
     }
 }

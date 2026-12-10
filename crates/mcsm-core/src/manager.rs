@@ -104,7 +104,7 @@ pub struct Manager {
     notify: Mutex<Option<Notify>>,
     trackers: Mutex<HashMap<ServerId, metrics::Tracker>>,
     live: Mutex<HashMap<ServerId, metrics::Live>>,
-    storage: Mutex<HashMap<ServerId, metrics::Storage>>,
+    storage: Mutex<HashMap<ServerId, sampler::StorageSample>>,
     /// Serveurs dont une sauvegarde est en cours.
     backups_running: Mutex<std::collections::HashSet<ServerId>>,
     /// Une seule installation de Java à la fois (dossier temporaire partagé, gros téléchargement).
@@ -141,6 +141,10 @@ impl Manager {
     /// # Errors
     /// Répertoires impossibles à créer ou configuration invalide.
     pub fn open(paths: Paths) -> Result<Arc<Self>> {
+        Self::load(paths).inspect(|m| m.spawn_sampler())
+    }
+
+    fn load(paths: Paths) -> Result<Arc<Self>> {
         paths.ensure()?;
         let (global, recovered) = GlobalConfig::load_or_recover(&paths);
         let stamp = config_mtime(&paths);
@@ -165,7 +169,6 @@ impl Manager {
             remote_limits: Arc::default(),
             me: Weak::clone(me),
         }))
-        .inspect(|m| m.spawn_sampler())
     }
 
     /// État anti-abus partagé par les écoutes distantes successives.
@@ -456,7 +459,7 @@ pub(crate) mod tests {
         let dir = paths.servers_dir.join("test");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("server.jar"), []).unwrap();
-        let manager = Manager::open(paths).unwrap();
+        let manager = Manager::load(paths).unwrap();
         manager.import_existing(&dir, None).unwrap();
         (root, manager, dir)
     }
