@@ -57,7 +57,7 @@ fn lockout_duration(lockouts: u32) -> Duration {
 }
 
 /// Blocage le plus long, et durée pendant laquelle une récidive est retenue.
-const MAX_LOCKOUT: Duration = Duration::from_secs(24 * 60 * 60);
+const MAX_LOCKOUT: Duration = Duration::from_hours(24);
 
 /// Nouvelles connexions acceptées par adresse et par minute (avant même TLS) : un client
 /// légitime en ouvre quelques-unes, un scanner ou une inondation bien plus.
@@ -406,7 +406,7 @@ fn refused_remotely(
 }
 
 /// Délai minimal entre deux sauvegardes d'un même serveur demandées par un code non Admin.
-const REMOTE_BACKUP_INTERVAL: Duration = Duration::from_secs(10 * 60);
+const REMOTE_BACKUP_INTERVAL: Duration = Duration::from_mins(10);
 
 fn recent_backup(m: &Manager, server: &str) -> bool {
     m.backups(server).is_ok_and(|all| {
@@ -751,7 +751,7 @@ fn session(
     let _ = stream
         .get_ref()
         .sock
-        .set_read_timeout(Some(Duration::from_secs(30 * 60)));
+        .set_read_timeout(Some(Duration::from_mins(30)));
     let mut role = grant.role;
     // Largement au-dessus de ce qu'envoie un client (rafraîchissements de l'interface).
     let mut pace = Pace::new(200, Duration::from_secs(10));
@@ -1127,9 +1127,9 @@ mod tests {
 
     #[test]
     fn lockouts_grow_and_connections_are_rate_limited() {
-        assert_eq!(lockout_duration(1), Duration::from_secs(15 * 60));
-        assert_eq!(lockout_duration(2), Duration::from_secs(30 * 60));
-        assert_eq!(lockout_duration(3), Duration::from_secs(60 * 60));
+        assert_eq!(lockout_duration(1), Duration::from_mins(15));
+        assert_eq!(lockout_duration(2), Duration::from_mins(30));
+        assert_eq!(lockout_duration(3), Duration::from_hours(1));
         assert_eq!(lockout_duration(30), MAX_LOCKOUT);
         let limits = Limits::default();
         let ip: IpAddr = "198.51.100.9".parse().expect("ip");
@@ -1142,7 +1142,7 @@ mod tests {
         let blocked: Vec<_> = (0..MAX_FAILURES)
             .filter_map(|_| limits.record_failure(ip))
             .collect();
-        assert_eq!(blocked, [Duration::from_secs(15 * 60)]);
+        assert_eq!(blocked, [Duration::from_mins(15)]);
     }
 
     #[test]

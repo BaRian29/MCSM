@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc="Gestionnaire de serveurs Minecraft (moddés) et Hytale — interface graphique, intégration Claude Code"
 arch=('x86_64' 'x86_64_v3' 'x86_64_v4')
 license=('MIT')
-depends=('gcc-libs' 'glibc' 'libxkbcommon' 'libgl' 'tar' 'xdg-utils')
+depends=('dbus' 'gcc-libs' 'glibc' 'libxkbcommon' 'libgl' 'tar' 'xdg-utils')
 makedepends=('cargo')
 optdepends=(
   'gnome-shell-extension-appindicator: icône de notification sous GNOME'

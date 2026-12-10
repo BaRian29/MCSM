@@ -3,6 +3,7 @@
   lib,
   rustPlatform,
   makeWrapper,
+  dbus,
   # Chargées au démarrage par l'interface (egui / winit) : absentes du chemin de
   # recherche des bibliothèques sur NixOS, elles sont ajoutées par le lanceur.
   libGL,
@@ -63,6 +64,7 @@ rustPlatform.buildRustPackage {
     wrapProgram $out/bin/mcsm \
       --prefix LD_LIBRARY_PATH : ${
         lib.makeLibraryPath [
+          dbus
           libGL
           libxkbcommon
           wayland
@@ -81,6 +83,16 @@ rustPlatform.buildRustPackage {
           xdg-utils
         ]
       }
+  '';
+
+  # rfd charge libdbus par son nom lors de l'ouverture d'un sélecteur de fichiers.
+  # Vérifier sa résolution dans l'environnement du lanceur, sans session graphique.
+  doInstallCheck = true;
+  installCheckPhase = ''
+    runHook preInstallCheck
+    env -i LD_DEBUG=libs LD_PRELOAD=libdbus-1.so.3 "$out/bin/mcsm" --version 2>loader.log
+    grep -F 'calling init: ${lib.getLib dbus}/lib/libdbus-1.so.3' loader.log
+    runHook postInstallCheck
   '';
 
   meta = {

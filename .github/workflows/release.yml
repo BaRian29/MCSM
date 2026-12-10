@@ -71,7 +71,7 @@ jobs:
           Architecture: amd64
           Maintainer: BaRian29 <BaRian29@users.noreply.github.com>
           Installed-Size: $size
-          Depends: libc6 (>= 2.35), libgcc-s1, tar, util-linux, xdg-utils
+          Depends: libc6 (>= 2.35), libdbus-1-3, libgcc-s1, tar, util-linux, xdg-utils
           Recommends: xdg-desktop-portal
           Suggests: openjdk-21-jre-headless, openjdk-17-jre-headless
           Section: games
@@ -119,7 +119,7 @@ jobs:
       - name: makepkg
         run: |
           # Outils de construction + dépendances d'exécution du paquet (exigées par makepkg).
-          pacman -Syu --noconfirm --needed rust libxkbcommon libglvnd xdg-utils
+          pacman -Syu --noconfirm --needed rust dbus libxkbcommon libglvnd xdg-utils
           useradd -m builder
           chown -R builder "$GITHUB_WORKSPACE"
           su builder -c "cd '$GITHUB_WORKSPACE/packaging' && makepkg -f --noconfirm"

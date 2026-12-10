@@ -9,6 +9,7 @@ use std::time::Duration;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -363,6 +364,17 @@ impl Link {
         self.remember(result)
     }
 
+    /// Exécute une requête courte et décode les données renvoyées par l'hôte.
+    ///
+    /// # Errors
+    /// Erreur de [`Self::call`] ou réponse incompatible avec le type attendu.
+    pub fn call_typed<T: DeserializeOwned>(&self, req: &Request) -> Result<T> {
+        serde_json::from_value(self.call(req)?).map_err(|source| Error::Json {
+            context: tr!("réponse distante", "remote response").into(),
+            source,
+        })
+    }
+
     fn check_rejected(&self) -> Result<()> {
         lock(&self.rejected)
             .clone()
@@ -515,11 +527,25 @@ mod tests {
     #[test]
     fn lost_reply_retries_a_read_once() {
         let (link, host) = host_dropping_first_reply();
-        assert_eq!(link.call(&Request::ListServers).unwrap(), json!([]));
+        let servers: Vec<crate::model::ServerSummary> =
+            link.call_typed(&Request::ListServers).unwrap();
+        assert_eq!(servers.len(), 0);
         assert_eq!(
             host.join().unwrap(),
             [Request::ListServers, Request::ListServers]
         );
+    }
+
+    #[test]
+    fn typed_call_reports_an_incompatible_host_response() {
+        let (link, host) = host_dropping_first_reply();
+        let result = link.call_typed::<Grant>(&Request::WhoAmI);
+        assert!(matches!(
+            result,
+            Err(Error::Json { context, source })
+                if context == tr!("réponse distante", "remote response") && source.is_data()
+        ));
+        assert_eq!(host.join().unwrap(), [Request::WhoAmI, Request::WhoAmI]);
     }
 
     #[test]

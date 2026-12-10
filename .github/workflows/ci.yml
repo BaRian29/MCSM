@@ -1,6 +1,6 @@
 # Vérification des pull requests, et fusion automatique des mises à jour Dependabot.
 #
-# - toute pull request : formatage, clippy, tests et audit RustSec ;
+# - toute pull request : formatage, clippy, tests, version minimale de Rust et audit RustSec ;
 # - Dependabot : fusion après succès de ces contrôles pour les correctifs et les mises à jour
 #   mineures à partir de la version 1.0. Chaque dépendance du groupe doit remplir ces conditions.
 #
@@ -24,6 +24,9 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
+
+      - name: Délai de publication des dépendances
+        run: bash .github/tests/dependency-cooldown.sh
 
       - name: Règles de fusion Dependabot
         run: bash .github/tests/automerge.sh
@@ -51,11 +54,21 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked
 
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compiler avec la version minimale déclarée
+        run: |
+          version=$(yq -oy -r '.workspace.package.rust-version' Cargo.toml)
+          rustup toolchain install "$version" --profile minimal
+          cargo +"$version" check --workspace --all-targets --locked
+
   audit:
     uses: ./.github/workflows/audit.yml
 
   automerge:
-    needs: [check, audit]
+    needs: [check, msrv, audit]
     if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
     permissions:

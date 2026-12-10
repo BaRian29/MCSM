@@ -14,7 +14,6 @@ use mcsm_core::modrinth::Hit;
 use mcsm_core::remote::Link;
 use mcsm_core::topology::{self, CpuInfo};
 use mcsm_core::{Error, Manager, Result};
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 /// Où s'exécutent les actions de l'interface.
@@ -22,13 +21,6 @@ use serde_json::Value;
 pub enum Target {
     Local(Arc<Manager>),
     Remote(Arc<Link>),
-}
-
-fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
-    serde_json::from_value(value).map_err(|source| Error::Json {
-        context: tr!("réponse distante", "remote response").into(),
-        source,
-    })
 }
 
 impl Target {
@@ -43,10 +35,6 @@ impl Target {
             Self::Local(_) => tr!("Ce PC", "This PC").to_owned(),
             Self::Remote(link) => link.profile.name.clone(),
         }
-    }
-
-    fn remote<T: DeserializeOwned>(link: &Link, req: &Request) -> Result<T> {
-        decode(link.call(req)?)
     }
 
     /// Lance une opération longue en arrière-plan. Les opérations longues sont suivies
@@ -73,33 +61,27 @@ impl Target {
     pub fn list(&self) -> Result<Vec<ServerSummary>> {
         match self {
             Self::Local(m) => Ok(m.list()),
-            Self::Remote(l) => Self::remote(l, &Request::ListServers),
+            Self::Remote(l) => l.call_typed(&Request::ListServers),
         }
     }
 
     pub fn detail(&self, server: &str) -> Result<ServerDetail> {
         match self {
             Self::Local(m) => m.detail(server),
-            Self::Remote(l) => Self::remote(
-                l,
-                &Request::ServerInfo {
-                    server: server.to_owned(),
-                },
-            ),
+            Self::Remote(l) => l.call_typed(&Request::ServerInfo {
+                server: server.to_owned(),
+            }),
         }
     }
 
     pub fn logs(&self, server: &str, since: u64, max: usize) -> Result<Vec<LogLine>> {
         match self {
             Self::Local(m) => m.logs(server, since, max),
-            Self::Remote(l) => Self::remote(
-                l,
-                &Request::GetLogs {
-                    server: server.to_owned(),
-                    lines: Some(max),
-                    since: Some(since),
-                },
-            ),
+            Self::Remote(l) => l.call_typed(&Request::GetLogs {
+                server: server.to_owned(),
+                lines: Some(max),
+                since: Some(since),
+            }),
         }
     }
 
@@ -153,12 +135,10 @@ impl Target {
         match self {
             Self::Local(m) => m.properties(server),
             Self::Remote(l) => {
-                let map: std::collections::BTreeMap<String, String> = Self::remote(
-                    l,
-                    &Request::GetProperties {
+                let map: std::collections::BTreeMap<String, String> =
+                    l.call_typed(&Request::GetProperties {
                         server: server.to_owned(),
-                    },
-                )?;
+                    })?;
                 Ok(map.into_iter().collect())
             }
         }
@@ -219,12 +199,9 @@ impl Target {
     pub fn content(&self, server: &str) -> Result<Vec<ContentItem>> {
         match self {
             Self::Local(m) => m.content(server),
-            Self::Remote(l) => Self::remote(
-                l,
-                &Request::ListContent {
-                    server: server.to_owned(),
-                },
-            ),
+            Self::Remote(l) => l.call_typed(&Request::ListContent {
+                server: server.to_owned(),
+            }),
         }
     }
 
@@ -256,39 +233,33 @@ impl Target {
     pub fn search_content(&self, server: &str, query: &str) -> Result<Vec<Hit>> {
         match self {
             Self::Local(m) => m.search_content(server, query),
-            Self::Remote(l) => Self::remote(
-                l,
-                &Request::SearchContent {
-                    server: server.to_owned(),
-                    query: query.to_owned(),
-                },
-            ),
+            Self::Remote(l) => l.call_typed(&Request::SearchContent {
+                server: server.to_owned(),
+                query: query.to_owned(),
+            }),
         }
     }
 
     pub fn backups(&self, server: &str) -> Result<Vec<BackupInfo>> {
         match self {
             Self::Local(m) => m.backups(server),
-            Self::Remote(l) => Self::remote(
-                l,
-                &Request::ListBackups {
-                    server: server.to_owned(),
-                },
-            ),
+            Self::Remote(l) => l.call_typed(&Request::ListBackups {
+                server: server.to_owned(),
+            }),
         }
     }
 
     pub fn javas(&self) -> Vec<JavaInstall> {
         match self {
             Self::Local(m) => m.javas(),
-            Self::Remote(l) => Self::remote(l, &Request::ListJava).unwrap_or_default(),
+            Self::Remote(l) => l.call_typed(&Request::ListJava).unwrap_or_default(),
         }
     }
 
     pub fn jobs(&self) -> Vec<JobInfo> {
         match self {
             Self::Local(m) => m.jobs(),
-            Self::Remote(l) => Self::remote(l, &Request::ListJobs).unwrap_or_default(),
+            Self::Remote(l) => l.call_typed(&Request::ListJobs).unwrap_or_default(),
         }
     }
 
@@ -323,20 +294,17 @@ impl Target {
     pub fn metrics(&self, server: &str) -> Result<ServerMetrics> {
         match self {
             Self::Local(m) => m.metrics(server),
-            Self::Remote(l) => Self::remote(
-                l,
-                &Request::GetMetrics {
-                    server: server.to_owned(),
-                    detailed: true,
-                },
-            ),
+            Self::Remote(l) => l.call_typed(&Request::GetMetrics {
+                server: server.to_owned(),
+                detailed: true,
+            }),
         }
     }
 
     pub fn topology(&self) -> Vec<CpuInfo> {
         match self {
             Self::Local(_) => topology::detect(),
-            Self::Remote(l) => Self::remote(l, &Request::CpuTopology).unwrap_or_default(),
+            Self::Remote(l) => l.call_typed(&Request::CpuTopology).unwrap_or_default(),
         }
     }
 

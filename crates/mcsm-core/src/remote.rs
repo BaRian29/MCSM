@@ -41,7 +41,7 @@ const TLS_NAME: &str = "mcsm";
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const CODE_LEN: usize = 16;
 const MAX_FAILURES: u32 = 8;
-const FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
+const FAILURE_WINDOW: Duration = Duration::from_mins(15);
 
 /// Premier message de l'hôte.
 #[derive(Debug, Serialize, Deserialize)]
@@ -574,6 +574,20 @@ mod tests {
         assert_eq!(code.len(), 19);
         assert_eq!(normalize_code(&code).len(), CODE_LEN);
         assert_eq!(normalize_code("abcd-oil0 xyz"), "ABCD0110XYZ");
+    }
+
+    #[test]
+    fn token_and_verifier_match_existing_pairings() {
+        // Valeurs enregistrées avec argon2 0.5.3, avant la migration vers 0.6.
+        let token = derive_token("0123-4567-89ab-cdef", b"0123456789abcdef").expect("jeton");
+        assert_eq!(
+            to_hex(&token),
+            "16636e1e6edb61445d7213209e0c2b303bd4dd0463bdeb3c297cdc1c73b06be4"
+        );
+        assert_eq!(
+            verifier_of(&token),
+            "5540d101446e6c685dac01a57f4e1c445e04cfb60b5f44f721505ce832d3bc31"
+        );
     }
 
     #[test]

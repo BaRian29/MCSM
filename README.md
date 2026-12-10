@@ -62,8 +62,10 @@ On NixOS, **install Java with Nix** (`programs.java.enable = true;` or `pkgs.jdk
 
 ### From source
 
+Builds require Rust 1.95 or newer. Use Cargo 1.100 or newer when updating dependencies so the seven-day cooldown applies.
+
 ```bash
-cargo build --release -p mcsm && ./target/release/mcsm     # -p mcsm: the PC application only
+cargo build --release --locked -p mcsm && ./target/release/mcsm     # -p mcsm: the PC application only
 
 cd packaging && makepkg -si                                 # Arch: build and install the package
 cd packaging && makepkg -f                                  # … or only build it (the tests run during the build)
@@ -351,7 +353,7 @@ cargo run -p mcsm-android --example desktop  # Android app preview on PC
 
 - Every displayed text is written in both languages where it is used: `tr!("Démarrer", "Start")` for a fixed text, `trf!("{n} joueurs", "{n} players")` for a formatted one (`mcsm_core::i18n`). A new text without its translation does not compile.
 - A new protocol `Request` must be classified in the exhaustive `match`es of `control.rs`, `remote/host.rs` and `remote/redact.rs` (the compiler points them out), and in `CONFIG_TOOLS`/`CONSOLE_TOOLS` of `mcp.rs` if it changes the configuration or touches a process.
-- **Dependabot** checks Rust crates and GitHub Actions every Monday with a seven-day cooldown. CI checks formatting, Clippy, tests and the RustSec audit on every pull request. After all four pass, Dependabot updates merge automatically only if every change is a patch or a minor update to a dependency already at 1.0 or above. Major updates and changes like `0.3 → 0.4` need review. The audit also runs on pushes to `master` and every Monday.
+- **Dependabot** checks Rust crates and GitHub Actions every Monday with a seven-day cooldown. CI checks formatting, Clippy, tests, the minimum Rust version and the RustSec audit on every pull request. After all checks pass, Dependabot updates merge automatically only if every change is a patch or a minor update to a dependency already at 1.0 or above. Major updates and changes like `0.3 → 0.4` need review. The audit also runs on pushes to `master` and every Monday.
 - Version: bump `version` in `Cargo.toml` (`[workspace.package]`) and `pkgver` in `packaging/PKGBUILD` together.
 - Release: `git tag v<version> && git push origin v<version>` runs the **Release** workflow: clippy and tests, `.deb` (installed for real on Debian 12/13 and Ubuntu 22.04/24.04), Arch package (built and installed in an Arch container), portable archive, Nix flake build; it then creates a **draft** release with these files. Add the APK signed with your key (the `mcsm-apk` artifact of the tag's **Android** run once the signing secrets are set, or `crates/mcsm-android/build-apk.sh`), renamed `mcsm-<version>.apk` (`gh release upload v<version> mcsm-<version>.apk`), then publish the draft. *Actions → Release → Run workflow* runs the same checks without publishing anything.
 - `makepkg` leaves `packaging/pkg/`, `packaging/src/` and the `.pkg.tar.zst` behind: they are ignored by Git.
@@ -382,7 +384,7 @@ crates/
 
 - The code follows the workspace Clippy profile (`pedantic` + `nursery` as deny, `unwrap`/`expect`/`indexing_slicing`/`arithmetic_side_effects`/`as_conversions` forbidden, no `mod.rs`: modules as `module.rs` + `module/`). Errors are a hand-written `Error` enum in the core (its `Display` follows the interface language) and `anyhow` in `main`.
 - Request classifications used for security (remote access, masking, MCP locks) are exhaustive `match`es, without `_`: a new request does not compile until it is classified there.
-- Supply chain: `.cargo/config.toml` makes the resolver ignore crate versions published less than 3 days ago (Cargo ≥ 1.100).
+- Run `cargo update -p <crate>` from the repository to update one dependency. Cargo 1.100 and newer use `.cargo/config.toml` to skip releases less than seven days old. Older Cargo versions ignore this rule. Builds with `--locked` keep the reviewed versions in `Cargo.lock`, including any recent security fixes.
 - The CLI uses clap's *builder* API: clap derives generate an `allow(clippy::restriction)` incompatible with `forbid(undocumented_unsafe_blocks)`.
 - Robustness: configuration files are written atomically (`config.toml` as 0600), remote access limits line size (4 KiB before authentication, then 1 MiB for Viewer and Operator, 160 MiB for Admin) and the number of simultaneous connections (64), and the interface queries a remote host in a thread: a slow network or a powered-off host does not freeze the window.
 - Invalid states are unrepresentable: `Flavor` only carries the versions each loader needs, `Memory` guarantees `min ≤ max`, `Remote<T>` models the interface's asynchronous loads, and each protocol `Request` maps exactly to one MCP tool.

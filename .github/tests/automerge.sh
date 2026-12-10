@@ -5,9 +5,9 @@ set -euo pipefail
 workflow=.github/workflows/ci.yml
 if ! yq -o=json '.jobs' "$workflow" | jq -e '
     .audit.uses == "./.github/workflows/audit.yml" and
-    ([.automerge.needs] | flatten | contains(["check", "audit"]))
+    ([.automerge.needs] | flatten | contains(["check", "msrv", "audit"]))
 ' >/dev/null; then
-    echo "La fusion doit attendre les tests et l’audit RustSec." >&2
+    echo "La fusion doit attendre les tests, la version minimale de Rust et l’audit RustSec." >&2
     exit 1
 fi
 
