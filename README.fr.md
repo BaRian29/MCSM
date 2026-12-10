@@ -189,6 +189,27 @@ mcsm backup pin <serveur> <fichier.zip> [--off]
 mcsm backup policy <serveur> --keep 10 --on-stop true
 ```
 
+## Tâches planifiées
+
+Onglet **Planning** d'un serveur (PC et Android), ou `mcsm schedule` en ligne de commande. Les heures sont celles du PC hôte (changements d'heure compris : une heure qui n'existe pas au passage à l'heure d'été est décalée, une heure qui existe deux fois à l'automne ne compte qu'une fois).
+
+- **Quand** : chaque jour (ou certains jours) à `HH:MM`, ou toutes les N heures depuis minuit (6 : 0 h, 6 h, 12 h, 18 h).
+- **Quoi** : redémarrer, arrêter, démarrer, sauvegarder (avec la rotation), ou envoyer une commande console d'une ligne (pas de commande `auth`). Un redémarrage, un arrêt ou une commande ne font rien si le serveur est arrêté ; un démarrage ne fait rien s'il tourne déjà.
+- **Avertissements** : avant un redémarrage ou un arrêt planifié, les joueurs d'un serveur Minecraft sont prévenus 15, 5 et 1 minute avant (`say`, dans la langue de MCSM). Le redémarrage a lieu même s'il reste des joueurs. Retirer ou modifier la tâche pendant le compte à rebours l'annule.
+- **Tâches manquées** (MCSM fermé ou PC en veille à l'heure prévue) : une sauvegarde manquée est faite une fois au retour ; les autres tâches manquées sont seulement notées dans l'historique.
+- **Lancer maintenant** : exécute une tâche tout de suite, sans avertissement.
+- Le planning s'exécute dans l'application ouverte ou dans `mcsm headless`. Historique des 50 dernières exécutions par serveur.
+- **À distance** : le planning est visible par tous les codes ; un code **Opérateur** peut lancer une tâche existante (une sauvegarde reste limitée à une toutes les 10 minutes) ; créer, modifier ou supprimer une tâche demande un code **Admin**. Le planning n'est pas modifiable par Claude.
+
+```bash
+mcsm schedule list <serveur>
+mcsm schedule add <serveur> --at 04:00 --restart
+mcsm schedule add <serveur> --at 20:30 --days sat,sun --backup
+mcsm schedule add <serveur> --every 6 --command "say Pensez à voter !"
+mcsm schedule run <serveur> t2
+mcsm schedule remove <serveur> t2
+```
+
 ## Intégration Claude
 
 ### 1. L'onglet « Claude » dans l'application
@@ -238,9 +259,9 @@ Chaque code `XXXX-XXXX-XXXX-XXXX` (80 bits) n'est **affiché qu'une seule fois**
 ### Rôles
 | Rôle | Peut faire |
 |---|---|
-| **Lecture** | voir les serveurs, leur état, la console, les ressources et le diagnostic du lag, `server.properties`, les mods, les sauvegardes, lire les fichiers |
-| **Opérateur** | tout ce que fait Lecture, plus démarrer, arrêter, redémarrer et tuer un serveur, envoyer des commandes console, faire des sauvegardes |
-| **Admin** | tout : créer des serveurs, configurer (propriétés, mémoire, Java, arguments JVM), mods, fichiers, EULA, restaurer, supprimer et épingler des sauvegardes, rotation, suppression |
+| **Lecture** | voir les serveurs, leur état, la console, les ressources et le diagnostic du lag, `server.properties`, les mods, les sauvegardes, le planning, lire les fichiers |
+| **Opérateur** | tout ce que fait Lecture, plus démarrer, arrêter, redémarrer et tuer un serveur, envoyer des commandes console, faire des sauvegardes, lancer une tâche planifiée |
+| **Admin** | tout : créer des serveurs, configurer (propriétés, mémoire, Java, arguments JVM), mods, fichiers, EULA, restaurer, supprimer et épingler des sauvegardes, rotation, planning, suppression |
 
 - Le rôle est vérifié **par l'hôte à chaque requête**. Le changer dans la liste des codes s'applique immédiatement, même aux sessions ouvertes.
 - Le Claude du client ne voit que les outils permis par son rôle : 17 en Lecture, 23 en Opérateur, 40 en Admin (les mesures sont consultables dès le rôle Lecture ; choisir les cœurs, ajouter des mods, installer Java et les outils Hytale restent réservés à Admin).
@@ -346,6 +367,7 @@ mcsm start <serveur> | stop | restart
 mcsm cmd <serveur> say Bonjour
 mcsm logs <serveur> -f
 mcsm backup list <serveur>   # create | restore | delete | pin | policy (voir Sauvegardes)
+mcsm schedule list <serveur> # add | remove | run (voir Tâches planifiées)
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless        # hôte sans interface (cf. systemctl --user enable --now mcsm-headless)
 ```
@@ -401,7 +423,7 @@ crates/
     i18n.rs         langue de l'interface (français / anglais) : macros tr!/trf!, chaque texte écrit dans les deux langues côte à côte
     metrics.rs      ressources (metrics/) : threads (rôles, noms abrégés, mondes Hytale), procfs, jvm (hsperfdata,
                     jcmd), storage, diagnose
-    topology.rs, files.rs, backup.rs, archive.rs (extraction sûre), fsutil.rs (écritures atomiques, chemins confinés), sync.rs,
+    topology.rs, files.rs, backup.rs, archive.rs (extraction sûre), schedule.rs (planning), fsutil.rs (écritures atomiques, chemins confinés), sync.rs,
     ansi.rs, modrinth, mrpack…
   mcsm/             binaire : GUI egui (thème ardoise et sarcelle, onglets serveur dans ui/servers/),
                     icône de notification (ksni), serveur MCP stdio, CLI, pilotage de `claude`

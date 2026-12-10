@@ -114,10 +114,179 @@ fn cli() -> Command {
                 .about(tr!("Requête JSON brute du protocole de contrôle", "Raw JSON request of the control protocol"))
                 .arg(Arg::new("json").required(true)),
         )
-        .subcommands([backup_cmd(server), remote_cmd(), host_cmd()])
+        .subcommands([backup_cmd(&server), schedule_cmd(&server), remote_cmd(), host_cmd()])
 }
 
-fn backup_cmd(server: impl Fn() -> Arg) -> Command {
+fn schedule_cmd(server: &impl Fn() -> Arg) -> Command {
+    let id = || {
+        Arg::new("task").required(true).help(tr!(
+            "Identifiant de la tâche (t1, t2…)",
+            "Task id (t1, t2…)"
+        ))
+    };
+    let flag = |name: &'static str, help: &'static str| {
+        Arg::new(name)
+            .long(name)
+            .action(ArgAction::SetTrue)
+            .help(help)
+    };
+    Command::new("schedule")
+        .about(tr!(
+            "Tâches planifiées d'un serveur",
+            "Scheduled tasks of a server"
+        ))
+        .subcommand_required(true)
+        .subcommand(
+            Command::new("list")
+                .about(tr!(
+                    "Tâches, prochaines exécutions et historique",
+                    "Tasks, next runs and history"
+                ))
+                .arg(server()),
+        )
+        .subcommand(
+            Command::new("add")
+                .about(tr!(
+                    "Ajoute une tâche (heure de l'hôte)",
+                    "Add a task (host time)"
+                ))
+                .arg(server())
+                .arg(
+                    Arg::new("at")
+                        .long("at")
+                        .help(tr!("Chaque jour à HH:MM", "Every day at HH:MM")),
+                )
+                .arg(Arg::new("days").long("days").help(tr!(
+                    "Jours : mon,tue,wed,thu,fri,sat,sun (avec --at)",
+                    "Days: mon,tue,wed,thu,fri,sat,sun (with --at)"
+                )))
+                .arg(
+                    Arg::new("every")
+                        .long("every")
+                        .value_parser(clap::value_parser!(u32))
+                        .help(tr!(
+                            "Toutes les N heures depuis minuit",
+                            "Every N hours from midnight"
+                        )),
+                )
+                .arg(flag(
+                    "restart",
+                    tr!(
+                        "Redémarrer (joueurs prévenus 15, 5, 1 min avant)",
+                        "Restart (players warned 15, 5, 1 min ahead)"
+                    ),
+                ))
+                .arg(flag("stop", tr!("Arrêter", "Stop")))
+                .arg(flag("start", tr!("Démarrer", "Start")))
+                .arg(flag("backup", tr!("Sauvegarder", "Back up")))
+                .arg(
+                    Arg::new("command")
+                        .long("command")
+                        .help(tr!("Commande console", "Console command")),
+                )
+                .group(
+                    clap::ArgGroup::new("action")
+                        .args(["restart", "stop", "start", "backup", "command"])
+                        .required(true),
+                )
+                .group(
+                    clap::ArgGroup::new("moment")
+                        .args(["at", "every"])
+                        .required(true),
+                ),
+        )
+        .subcommand(
+            Command::new("remove")
+                .about(tr!("Supprime une tâche", "Remove a task"))
+                .arg(server())
+                .arg(id()),
+        )
+        .subcommand(
+            Command::new("run")
+                .about(tr!(
+                    "Lance une tâche maintenant, sans avertissement",
+                    "Run a task now, without warning"
+                ))
+                .arg(server())
+                .arg(id()),
+        )
+}
+
+/// `mcsm schedule …`
+fn schedule(target: &cli::Target, m: &ArgMatches) -> anyhow::Result<()> {
+    use mcsm_core::schedule::{Action, Day, Task, When};
+    match m.subcommand() {
+        Some(("list", s)) => cli::schedule(target, &arg(s, "server")),
+        Some(("add", s)) => {
+            let when = if let Some(hours) = s.get_one::<u32>("every") {
+                When::Every { hours: *hours }
+            } else {
+                let mut days = Vec::new();
+                for d in arg(s, "days")
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                {
+                    let day: Day =
+                        serde_json::from_value(serde_json::Value::String(d.to_lowercase()))
+                            .map_err(|_| {
+                                anyhow::anyhow!(trf!("jour inconnu : {d}", "unknown day: {d}"))
+                            })?;
+                    days.push(day);
+                }
+                When::Daily {
+                    time: arg(s, "at"),
+                    days,
+                }
+            };
+            let action = if s.get_flag("restart") {
+                Action::Restart
+            } else if s.get_flag("stop") {
+                Action::Stop
+            } else if s.get_flag("start") {
+                Action::Start
+            } else if s.get_flag("backup") {
+                Action::Backup
+            } else {
+                Action::Command {
+                    command: arg(s, "command"),
+                }
+            };
+            let server = arg(s, "server");
+            let mut tasks = cli::current_tasks(target, &server)?;
+            tasks.push(Task {
+                id: String::new(),
+                when,
+                action,
+                enabled: true,
+            });
+            cli::simple(target, &Request::SetSchedule { server, tasks })
+        }
+        Some(("remove", s)) => {
+            let (server, id) = (arg(s, "server"), arg(s, "task"));
+            let mut tasks = cli::current_tasks(target, &server)?;
+            let before = tasks.len();
+            tasks.retain(|t| t.id != id);
+            if tasks.len() == before {
+                anyhow::bail!(trf!("tâche inconnue : {id}", "unknown task: {id}"));
+            }
+            cli::simple(target, &Request::SetSchedule { server, tasks })
+        }
+        Some(("run", s)) => cli::simple(
+            target,
+            &Request::RunTask {
+                server: arg(s, "server"),
+                task: arg(s, "task"),
+            },
+        ),
+        _ => Err(anyhow::anyhow!(tr!(
+            "sous-commande requise",
+            "subcommand required"
+        ))),
+    }
+}
+
+fn backup_cmd(server: &impl Fn() -> Arg) -> Command {
     let file = || {
         Arg::new("file").required(true).help(tr!(
             "Nom du fichier de sauvegarde (voir `mcsm backup list`)",
@@ -350,6 +519,7 @@ fn headless(paths: Paths) -> anyhow::Result<()> {
     let manager = Manager::open(paths)?;
     signals::stop_servers_on_signal(&manager);
     control::serve(&manager)?;
+    manager.start_scheduler();
     eprintln!(
         "MCSM headless — socket {}",
         manager.paths().socket.display()
@@ -460,6 +630,7 @@ fn main() -> anyhow::Result<()> {
         }
         Some(("logs", m)) => cli::logs(&target()?, &arg(m, "server"), m.get_flag("follow")),
         Some(("backup", m)) => backup(&target()?, m),
+        Some(("schedule", m)) => schedule(&target()?, m),
         Some(("call", m)) => cli::raw(&target()?, &arg(m, "json")),
         Some(("remote", m)) => match m.subcommand() {
             Some(("pair", p)) => cli::remote_pair(

@@ -80,6 +80,7 @@ enum Tab {
     Config,
     Content,
     Backups,
+    Schedule,
 }
 
 /// Bouton « burger » (trois traits, dessinés : aucune police requise).
@@ -129,12 +130,13 @@ fn section_menu(ui: &mut egui::Ui, current: Tab) -> Option<Tab> {
 }
 
 impl Tab {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Console,
         Self::Resources,
         Self::Config,
         Self::Content,
         Self::Backups,
+        Self::Schedule,
     ];
 
     fn label(self) -> &'static str {
@@ -144,6 +146,7 @@ impl Tab {
             Self::Config => "Config",
             Self::Content => "Mods",
             Self::Backups => tr!("Sauvegardes", "Backups"),
+            Self::Schedule => tr!("Planning", "Schedule"),
         }
     }
 }
@@ -193,12 +196,14 @@ pub struct ServerView {
     content: Live<Vec<ContentItem>>,
     search: Search,
     backups: Live<Vec<BackupInfo>>,
+    schedule: Live<mcsm_core::manager::ScheduleView>,
     metrics: Live<ServerMetrics>,
     topology: Live<Vec<CpuInfo>>,
     /// Cœurs cochés mais pas encore appliqués.
     cpu_selection: Option<BTreeSet<u32>>,
     confirm: Option<Confirm>,
     backup_state: crate::backups::State,
+    schedule_state: crate::schedule::State,
 }
 
 impl ServerView {
@@ -213,12 +218,14 @@ impl ServerView {
             content: Live::once(),
             search: Search::default(),
             backups: Live::every(Duration::from_secs(15)),
+            schedule: Live::every(Duration::from_secs(10)),
             // L'hôte échantillonne toutes les 2 s.
             metrics: Live::every(Duration::from_secs(2)),
             topology: Live::once(),
             cpu_selection: None,
             confirm: None,
             backup_state: crate::backups::State::default(),
+            schedule_state: crate::schedule::State::default(),
         }
     }
 
@@ -233,6 +240,7 @@ impl ServerView {
             Refresh::State => {}
             Refresh::Content => self.content.invalidate(),
             Refresh::Backups => self.backups.invalidate(),
+            Refresh::Schedule => self.schedule.invalidate(),
             Refresh::Resources => {
                 self.metrics.invalidate();
                 self.cpu_selection = None;
@@ -281,6 +289,11 @@ impl ServerView {
                 let (h, server) = (host.clone(), self.id.clone());
                 self.backups
                     .tick(ctx, move || h.call(&Request::ListBackups { server }));
+            }
+            Tab::Schedule => {
+                let (h, server) = (host.clone(), self.id.clone());
+                self.schedule
+                    .tick(ctx, move || h.call(&Request::ListSchedule { server }));
             }
         }
     }
@@ -405,6 +418,14 @@ pub fn show(
                         running: summary.state.is_alive(),
                     };
                     crate::backups::show(ui, ops, &tab, &mut view.backup_state);
+                }
+                Tab::Schedule => {
+                    let tab = crate::schedule::Tab {
+                        server: &view.id,
+                        view: view.schedule.value(),
+                        error: view.schedule.error().map(String::as_str),
+                    };
+                    crate::schedule::show(ui, ops, &tab, &mut view.schedule_state);
                 }
             }
         });

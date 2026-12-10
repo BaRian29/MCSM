@@ -20,6 +20,7 @@ mod backups;
 mod config;
 mod console;
 mod content;
+mod schedule;
 
 use config::ConfigForm;
 
@@ -32,6 +33,7 @@ enum Tab {
     Config,
     Content,
     Backups,
+    Schedule,
     Resources,
 }
 
@@ -57,6 +59,8 @@ pub struct ServerView {
     confirm_delete_backup: Option<String>,
     /// Réglages de sauvegarde en cours d'édition (`None` : ceux du serveur).
     backup_policy: Option<BackupPolicy>,
+    schedule: Refresh<mcsm_core::manager::ScheduleView>,
+    task_form: schedule::TaskForm,
 }
 
 impl ServerView {
@@ -243,6 +247,7 @@ fn server_page(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             (Tab::Content, tr!("Mods / Plugins", "Mods / Plugins")),
             (Tab::Resources, tr!("Ressources", "Resources")),
             (Tab::Backups, tr!("Sauvegardes", "Backups")),
+            (Tab::Schedule, tr!("Planning", "Schedule")),
         ] {
             let on = app.server_view.tab == tab;
             let text = RichText::new(label).color(if on { theme::ACCENT } else { theme::TEXT });
@@ -257,6 +262,7 @@ fn server_page(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         Tab::Config => config::config(app, ui, s),
         Tab::Content => content::content(app, ui, s),
         Tab::Backups => backups::backups(app, ui, s),
+        Tab::Schedule => schedule::schedule(app, ui, s),
         Tab::Resources => super::resources::show(app, ui, s),
     }
 }

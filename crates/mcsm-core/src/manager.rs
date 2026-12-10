@@ -31,9 +31,11 @@ mod ports;
 mod process;
 mod runtime;
 mod sampler;
+mod scheduler;
 mod storage;
 
 pub use process::is_forbidden_in_command;
+pub use scheduler::{Entry as ScheduleEntry, Outcome as ScheduleOutcome, ScheduleView, TaskView};
 
 use runtime::Runtime;
 
@@ -111,6 +113,7 @@ pub struct Manager {
     restoring: Mutex<std::collections::HashSet<ServerId>>,
     /// Sérialise l'épinglage et la rotation (liste des sauvegardes épinglées).
     pins: Mutex<()>,
+    scheduler: Mutex<scheduler::Scheduler>,
     /// Une seule installation de Java à la fois (dossier temporaire partagé, gros téléchargement).
     java_install: Mutex<()>,
     /// Anti-abus de l'accès distant, conservé d'une écoute à la suivante.
@@ -171,6 +174,7 @@ impl Manager {
             backups_running: Mutex::new(std::collections::HashSet::new()),
             restoring: Mutex::new(std::collections::HashSet::new()),
             pins: Mutex::new(()),
+            scheduler: Mutex::default(),
             java_install: Mutex::new(()),
             remote_limits: Arc::default(),
             me: Weak::clone(me),

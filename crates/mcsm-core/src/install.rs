@@ -318,6 +318,7 @@ pub fn create(
         auto_restart: false,
         cpu: crate::model::CpuAllocation::All,
         backup: crate::model::BackupPolicy::default(),
+        schedule: Vec::new(),
     };
     registry::save_config(&dir, &config)?;
     step(tr!("Serveur prêt", "Server ready"));

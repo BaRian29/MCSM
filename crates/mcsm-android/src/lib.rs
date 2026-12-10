@@ -12,6 +12,7 @@ mod hosts;
 mod hytale;
 mod insets;
 mod resources;
+mod schedule;
 mod server;
 mod session;
 mod task;

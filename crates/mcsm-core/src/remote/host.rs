@@ -341,10 +341,15 @@ fn refused_remotely(
         }
         // Un code Opérateur divulgué pourrait sinon enchaîner les sauvegardes jusqu'à remplir
         // le disque (la limite des 2 Gio libres protège le système, pas le reste du disque).
-        Request::Backup { server } if role != Role::Admin && recent_backup(m, server) => Some(tr!(
-            "une sauvegarde de ce serveur date de moins de 10 minutes : réessaie plus tard (sans limite pour les codes Admin)",
-            "this server was backed up less than 10 minutes ago: try again later (no limit for Admin codes)"
-        )),
+        // Même limite pour une sauvegarde planifiée lancée à la main.
+        Request::Backup { server } | Request::RunTask { server, .. }
+            if role != Role::Admin && makes_backup(m, req) && recent_backup(m, server) =>
+        {
+            Some(tr!(
+                "une sauvegarde de ce serveur date de moins de 10 minutes : réessaie plus tard (sans limite pour les codes Admin)",
+                "this server was backed up less than 10 minutes ago: try again later (no limit for Admin codes)"
+            ))
+        }
         r if r.is_file_op() && !settings.allow_files => Some(tr!(
             "l'hôte n'autorise pas l'accès aux fichiers à distance (Paramètres → Ce PC comme hôte)",
             "the host does not allow remote file access (Settings → This PC as host)"
@@ -382,6 +387,9 @@ fn refused_remotely(
         | Request::ListBackups { .. }
         | Request::RestoreBackup { .. }
         | Request::DeleteBackup { .. }
+        | Request::ListSchedule { .. }
+        | Request::SetSchedule { .. }
+        | Request::RunTask { .. }
         | Request::PinBackup { .. }
         | Request::SetBackupPolicy { .. }
         | Request::ListVersions { .. }
@@ -406,6 +414,20 @@ fn refused_remotely(
         | Request::Rescan
         | Request::InstallJava { .. }
         | Request::WhoAmI => None,
+    }
+}
+
+/// La requête crée-t-elle une sauvegarde ? (`backup`, ou une tâche planifiée de sauvegarde)
+fn makes_backup(m: &Manager, req: &Request) -> bool {
+    match req {
+        Request::Backup { .. } => true,
+        Request::RunTask { server, task } => m.detail(server).is_ok_and(|d| {
+            d.config
+                .schedule
+                .iter()
+                .any(|t| &t.id == task && t.action == crate::schedule::Action::Backup)
+        }),
+        _ => false,
     }
 }
 
