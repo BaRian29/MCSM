@@ -67,6 +67,17 @@ impl Hasher {
     }
 }
 
+/// Certificats racines : ceux du système, sauf sur Android où le vérificateur du système
+/// demande un composant Java absent de l'APK (`NativeActivity`). Le téléphone utilise alors
+/// les racines de Mozilla livrées avec l'application.
+const fn root_certs() -> ureq::tls::RootCerts {
+    if cfg!(target_os = "android") {
+        ureq::tls::RootCerts::WebPki
+    } else {
+        ureq::tls::RootCerts::PlatformVerifier
+    }
+}
+
 fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
@@ -83,7 +94,7 @@ fn agent() -> &'static ureq::Agent {
             .timeout_per_read(Some(Duration::from_secs(60)))
             .tls_config(
                 ureq::tls::TlsConfig::builder()
-                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .root_certs(root_certs())
                     .build(),
             )
             .build()
@@ -141,6 +152,36 @@ pub fn get_text(url: &str) -> Result<String> {
 
 /// Taille maximale d'un fichier téléchargé (jars, mods, modpacks, téléchargeur Hytale).
 pub const MAX_DOWNLOAD: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Télécharge en mémoire une réponse d'au plus `max` octets (lien saisi sur le téléphone).
+///
+/// # Errors
+/// Adresse non HTTPS, erreur réseau, réponse plus grosse que `max`.
+pub fn get_capped(url: &str, max: u64) -> Result<Vec<u8>> {
+    let too_big = || {
+        Error::Invalid(trf!(
+            "téléchargement refusé : plus de {} Mio",
+            "download refused: more than {} MiB",
+            max / 1024 / 1024
+        ))
+    };
+    let mut response = agent().get(url).call().map_err(|e| http_err(url, &e))?;
+    if response.body().content_length().is_some_and(|t| t > max) {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::new();
+    // Un octet de plus que la limite suffit à savoir qu'elle est dépassée.
+    response
+        .body_mut()
+        .as_reader()
+        .take(max.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| Error::Invalid(trf!("{url} : {e}", "{url}: {e}")))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max {
+        return Err(too_big());
+    }
+    Ok(bytes)
+}
 
 /// Télécharge `url` vers `dest` (écriture atomique via un `.part`),
 /// en vérifiant éventuellement la somme de contrôle.

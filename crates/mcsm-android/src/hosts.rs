@@ -58,7 +58,13 @@ enum Step {
     Retry,
 }
 
-pub fn show(screen: &mut Hosts, ui: &mut egui::Ui, profiles: &Profiles, back: bool) -> Nav {
+pub fn show(
+    screen: &mut Hosts,
+    ui: &mut egui::Ui,
+    profiles: &Profiles,
+    back: bool,
+    received: Option<&str>,
+) -> Nav {
     let ctx = ui.ctx().clone();
     if back {
         screen.pairing = None;
@@ -85,6 +91,15 @@ pub fn show(screen: &mut Hosts, ui: &mut egui::Ui, profiles: &Profiles, back: bo
                     language = theme::language_button(ui);
                 });
             });
+            if let Some(name) = received {
+                ui.label(
+                    RichText::new(trf!(
+                        "📦 « {name} » reçu : ouvre le PC où créer le serveur.",
+                        "📦 “{name}” received: open the PC to create the server on."
+                    ))
+                    .color(theme::ACCENT),
+                );
+            }
         });
     egui::CentralPanel::default()
         .frame(

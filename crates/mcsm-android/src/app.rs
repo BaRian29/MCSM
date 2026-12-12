@@ -135,6 +135,8 @@ pub struct App {
     toasts: Toasts,
     /// Premier lancement : la langue n'a pas encore été choisie.
     choose_language: bool,
+    /// Modpack ouvert avec MCSM, en attente du choix d'un PC.
+    received: Option<crate::pack::PackFile>,
 }
 
 impl App {
@@ -168,6 +170,18 @@ impl App {
             installations: std::collections::BTreeMap::new(),
             toasts,
             choose_language: language.is_none(),
+            received: None,
+        }
+    }
+
+    /// Fichier transmis par Android au lancement (« Ouvrir avec », « Partager »).
+    pub fn receive(&mut self, file: Result<(String, Vec<u8>), String>) {
+        match file.and_then(|(name, bytes)| crate::pack::PackFile::new(&name, bytes)) {
+            Ok(pack) => self.received = Some(pack),
+            Err(error) => self.toasts.error(trf!(
+                "fichier reçu refusé : {error}",
+                "received file refused: {error}"
+            )),
         }
     }
 
@@ -276,8 +290,16 @@ impl eframe::App for App {
         }
         let nav = ui
             .scope_builder(safe, |ui| match &mut self.screen {
-                Screen::Hosts(screen) => hosts::show(screen, ui, &self.profiles, back),
-                Screen::Session(session) => session::show(session, ui, &mut self.toasts, back),
+                Screen::Hosts(screen) => hosts::show(
+                    screen,
+                    ui,
+                    &self.profiles,
+                    back,
+                    self.received.as_ref().map(|p| p.info.name.as_str()),
+                ),
+                Screen::Session(session) => {
+                    session::show(session, ui, &mut self.toasts, back, &mut self.received)
+                }
             })
             .inner;
         self.navigate(nav);
@@ -333,6 +355,7 @@ impl App {
             screen: Screen::Session(Box::new(session)),
             toasts: Toasts::default(),
             choose_language: false,
+            received: None,
         };
         app.navigate(Nav::Back);
         app.navigate(Nav::Open(profile));

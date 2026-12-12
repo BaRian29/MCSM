@@ -13,6 +13,7 @@ ui-tests = []
 [dependencies]
 mcsm-core.workspace = true
 egui.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [lints]

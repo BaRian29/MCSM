@@ -16,6 +16,7 @@ crate-type = ["cdylib", "rlib"]
 name = "desktop"
 
 [dependencies]
+base64.workspace = true
 mcsm-core.workspace = true
 mcsm-widgets.workspace = true
 serde.workspace = true
@@ -26,12 +27,15 @@ egui.workspace = true
 # links : ouverture du lien d'autorisation Hytale dans le navigateur du téléphone.
 eframe = { workspace = true, features = ["android-native-activity"] }
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
+# Lecture du fichier transmis par « Ouvrir avec MCSM » (même version qu'android-activity).
+jni = "0.22"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 eframe = { workspace = true, features = ["clipboard", "wayland", "x11"] }
 
 [dev-dependencies]
 mcsm-widgets = { workspace = true, features = ["ui-tests"] }
+zip.workspace = true
 
 [lints]
 workspace = true
@@ -65,3 +69,14 @@ theme = "@android:style/Theme.Black.NoTitleBar"
 config_changes = "orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
 launch_mode = "singleTask"
 orientation = "unspecified"
+
+# « Ouvrir avec MCSM » et « Partager → MCSM » pour un modpack .mrpack. Les gestionnaires de
+# fichiers n'annoncent pas tous le même type : l'application vérifie le contenu elle-même.
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.VIEW", "android.intent.action.SEND"]
+categories = ["android.intent.category.DEFAULT"]
+data = [
+    { mime_type = "application/x-modrinth-modpack+zip" },
+    { mime_type = "application/zip" },
+    { mime_type = "application/octet-stream" },
+]

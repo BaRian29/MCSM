@@ -75,7 +75,7 @@ fn open(path: &Path) -> Result<zip::ZipArchive<std::fs::File>> {
     Ok(zip::ZipArchive::new(file)?)
 }
 
-fn read_index(archive: &mut zip::ZipArchive<std::fs::File>) -> Result<Index> {
+fn read_index<R: Read + std::io::Seek>(archive: &mut zip::ZipArchive<R>) -> Result<Index> {
     let mut text = String::new();
     archive
         .by_name("modrinth.index.json")?
@@ -121,7 +121,19 @@ fn wanted_on_server(file: &PackFile) -> bool {
 /// # Errors
 /// Archive invalide.
 pub fn inspect(path: &Path) -> Result<PackInfo> {
-    let index = read_index(&mut open(path)?)?;
+    info_of(read_index(&mut open(path)?)?)
+}
+
+/// Comme [`inspect`], pour un `.mrpack` déjà en mémoire (reçu ou téléchargé par le téléphone).
+///
+/// # Errors
+/// Archive invalide, index absent ou chargeur non pris en charge.
+pub fn inspect_bytes(bytes: &[u8]) -> Result<PackInfo> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
+    info_of(read_index(&mut archive)?)
+}
+
+fn info_of(index: Index) -> Result<PackInfo> {
     Ok(PackInfo {
         mc_version: index
             .dependencies

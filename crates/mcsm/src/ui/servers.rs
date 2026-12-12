@@ -37,6 +37,7 @@ enum Tab {
     Backups,
     Schedule,
     Resources,
+    Files,
 }
 
 /// État de la vue d'un serveur ; réinitialisé quand la sélection change.
@@ -65,6 +66,7 @@ pub struct ServerView {
     backup_policy: Option<BackupPolicy>,
     schedule: Refresh<mcsm_core::manager::ScheduleView>,
     task_form: schedule::TaskForm,
+    files: mcsm_widgets::Files,
 }
 
 impl ServerView {
@@ -253,6 +255,7 @@ fn server_page(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             (Tab::Resources, tr!("Ressources", "Resources")),
             (Tab::Backups, tr!("Sauvegardes", "Backups")),
             (Tab::Schedule, tr!("Planning", "Schedule")),
+            (Tab::Files, tr!("Fichiers", "Files")),
         ] {
             let on = app.server_view.tab == tab;
             let text = RichText::new(label).color(if on { theme::ACCENT } else { theme::TEXT });
@@ -270,6 +273,13 @@ fn server_page(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         Tab::Backups => backups::backups(app, ui, s),
         Tab::Schedule => schedule::schedule(app, ui, s),
         Tab::Resources => super::resources::show(app, ui, s),
+        Tab::Files => {
+            let can_write = app.can("write_file");
+            let target = app.target.clone();
+            app.server_view
+                .files
+                .show(ui, &s.id.0, can_write, move |req| target.call(req));
+        }
     }
 }
 
