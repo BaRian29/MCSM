@@ -77,7 +77,13 @@ impl Session {
         if matches!(self.page, Page::Servers) {
             return Nav::Back;
         }
-        if matches!(self.page, Page::Create) && !self.creating() {
+        // Retour ne change les étapes que si l'assistant est visible.
+        if matches!(self.page, Page::Create)
+            && !self.creating()
+            && self
+                .role()
+                .is_some_and(|role| role.allows_op("create_server"))
+        {
             if self.form.as_deref_mut().is_some_and(Wizard::back) {
                 return Nav::Stay;
             }
@@ -203,6 +209,18 @@ fn show_page(s: &mut Session, ui: &mut egui::Ui, ctx: &egui::Context) {
         actions: &mut s.actions,
     };
     if matches!(s.page, Page::Create) && !ops.can("create_server") {
+        // À la réouverture, l'échec de l'installation peut arriver avant le rôle.
+        // Garder le brouillon masqué pendant la vérification des droits.
+        if role.is_none() {
+            egui::CentralPanel::default().show(ui, |ui| {
+                if let Some(error) = s.grant.error() {
+                    theme::error_card(ui, s.host.name(), &error.to_string());
+                } else {
+                    ui.spinner();
+                }
+            });
+            return;
+        }
         s.page = Page::Servers;
     }
     match &mut s.page {
@@ -450,15 +468,36 @@ mod tests {
 
     #[test]
     fn failed_installation_keeps_the_form_for_correction() {
-        submit_then_fail(false);
+        let (ctx, mut session, mut toasts) = submit_then_fail(false);
+        assert_draft_visible(&ctx, &mut session, &mut toasts);
     }
 
     #[test]
     fn reopening_host_recovers_pending_installation_and_draft() {
-        submit_then_fail(true);
+        let (ctx, mut session, mut toasts) = submit_then_fail(true);
+        session.grant = Live::loaded(HostSession::local());
+        assert_draft_visible(&ctx, &mut session, &mut toasts);
     }
 
-    fn submit_then_fail(reopen: bool) {
+    #[test]
+    fn back_while_checking_role_leaves_the_hidden_draft_intact() {
+        let (ctx, mut session, mut toasts) = submit_then_fail(true);
+        let labels = frame(&ctx, vec![], |ui| {
+            show(&mut session, ui, &mut toasts, true);
+        });
+        assert!(
+            labels.iter().any(|(t, _)| t == tr!("‹ Hôtes", "‹ Hosts")),
+            "Retour doit rouvrir la liste des serveurs en un seul appui"
+        );
+        session.grant = Live::loaded(HostSession::local());
+        session.servers = Live::loaded(vec![]);
+        tap(&ctx, tr!("Créer un serveur", "Create a server"), |ui| {
+            show(&mut session, ui, &mut toasts, false);
+        });
+        assert_draft_visible(&ctx, &mut session, &mut toasts);
+    }
+
+    fn submit_then_fail(reopen: bool) -> (egui::Context, Session, Toasts) {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let mut s = Session::new(profile());
@@ -485,7 +524,6 @@ mod tests {
             assert!(matches!(s.back(), Nav::Back));
             s = *crate::app::App::reopen(s, profile()).unwrap();
             assert!(s.creating(), "une seconde installation est proposée");
-            s.grant = Live::loaded(HostSession::local());
             s.servers = Live::loaded(vec![]);
             s.jobs = Live::loaded(vec![]);
         }
@@ -495,8 +533,19 @@ mod tests {
             std::thread::yield_now();
             s.tick(&ctx, &mut toasts);
         }
-        let labels = frame(&ctx, Vec::new(), |ui| {
-            show(&mut s, ui, &mut toasts, false);
+        if reopen {
+            // Le résultat de l'installation peut précéder la réponse de WhoAmI.
+            let pending = frame(&ctx, vec![], |ui| {
+                show(&mut s, ui, &mut toasts, false);
+            });
+            assert!(!pending.iter().any(|(t, _)| t == "Essai"));
+        }
+        (ctx, s, toasts)
+    }
+
+    fn assert_draft_visible(ctx: &egui::Context, session: &mut Session, toasts: &mut Toasts) {
+        let labels = frame(ctx, Vec::new(), |ui| {
+            show(session, ui, toasts, false);
         });
         assert!(
             labels.iter().any(|(t, _)| t == "Essai"),

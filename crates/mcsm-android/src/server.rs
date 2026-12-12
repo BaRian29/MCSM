@@ -403,11 +403,23 @@ pub fn show(
                 }
                 return;
             };
-            header(view, ui, ops, summary);
-            ui.add_space(6.0);
+            if view.tab != Tab::Players {
+                header(view, ui, ops, summary);
+                ui.add_space(6.0);
+            }
             match view.tab {
                 Tab::Console => console(view, ui, ops, summary),
-                Tab::Players => players(view, ui, ops, summary),
+                Tab::Players => {
+                    // En paysage ou avec le clavier, l'en-tête peut occuper tout l'écran.
+                    egui::ScrollArea::vertical()
+                        .id_salt(("players", &view.id))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            header(view, ui, ops, summary);
+                            ui.add_space(6.0);
+                            players(view, ui, ops, summary);
+                        });
+                }
                 Tab::Resources => {
                     let r = Resources {
                         metrics: view.metrics.value(),
@@ -443,7 +455,7 @@ pub fn show(
 }
 
 fn header(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>, s: &ServerSummary) {
-    // En-tête compact : il reste visible au-dessus de chaque onglet.
+    // En-tête compact au-dessus de chaque onglet.
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().interact_size.y = 26.0;
         ui.label(RichText::new(&s.name).heading().strong());
@@ -1245,6 +1257,80 @@ pub fn size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn players_actions_and_history_are_reachable_in_landscape() {
+        use mcsm_core::model::{RunState, ServerId};
+        use mcsm_core::remote::{Profile, Role};
+
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let host = Host::new(Profile {
+            name: "PC".into(),
+            address: "127.0.0.1:invalide".into(),
+            fingerprint: String::new(),
+            token: String::new(),
+            role: None,
+        });
+        let summary = ServerSummary {
+            id: ServerId::from("test"),
+            name: "Test".into(),
+            mc_version: "1.21".into(),
+            flavor: FlavorKind::Fabric,
+            loader_version: None,
+            state: RunState::Running,
+            players: vec!["Alex".into()],
+            port: None,
+            dir: std::path::PathBuf::new(),
+        };
+        let mut view = ServerView::new(summary.id.0.clone());
+        view.tab = Tab::Players;
+        view.history = Live::loaded(vec![mcsm_core::players::PlayerEvent {
+            name: "Sam".into(),
+            joined: false,
+            at: 1_700_000_000,
+        }]);
+        let mut ops = Ops {
+            ctx: &ctx,
+            host: &host,
+            role: Some(Role::Operator),
+            features: &["players".into()],
+            actions: &mut Vec::new(),
+        };
+        let mut missing = vec!["Alex", tr!("Choisir une action", "Choose an action"), "Sam"];
+        // 640 × 360 pt moins les barres système (88 pt) et celle de l'hôte (60 pt).
+        for _ in 0..40 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 212.0),
+                )),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(300.0, 110.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -16.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let frame = ctx.run_ui(input, |ui| show(&mut view, ui, &mut ops, Some(&summary)));
+            for shape in &frame.shapes {
+                if let egui::Shape::Text(text) = &shape.shape
+                    && shape
+                        .clip_rect
+                        .contains_rect(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                {
+                    missing.retain(|label| *label != text.galley.text());
+                }
+            }
+            frame.drop_without_applying_deltas();
+        }
+        assert!(missing.is_empty(), "hors écran : {missing:?}");
+    }
 
     #[test]
     fn large_rosters_leave_room_for_the_players_tab() {
