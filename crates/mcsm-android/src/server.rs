@@ -246,7 +246,7 @@ impl ServerView {
     pub fn refresh(&mut self, what: Refresh) {
         self.detail.invalidate();
         match what {
-            Refresh::State => {}
+            Refresh::State | Refresh::Servers => {}
             Refresh::Content => self.content.invalidate(),
             Refresh::Backups => self.backups.invalidate(),
             Refresh::Schedule => self.schedule.invalidate(),

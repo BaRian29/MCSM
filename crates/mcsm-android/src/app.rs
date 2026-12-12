@@ -130,6 +130,7 @@ pub struct App {
     safe_area: SafeArea,
     paths: Paths,
     profiles: Profiles,
+    installations: std::collections::BTreeMap<String, session::Installation>,
     screen: Screen,
     toasts: Toasts,
     /// Premier lancement : la langue n'a pas encore été choisie.
@@ -164,6 +165,7 @@ impl App {
             paths,
             profiles,
             screen,
+            installations: std::collections::BTreeMap::new(),
             toasts,
             choose_language: language.is_none(),
         }
@@ -196,8 +198,16 @@ impl App {
     fn navigate(&mut self, nav: Nav) {
         match nav {
             Nav::Stay => {}
-            Nav::Open(profile) => self.screen = Screen::Session(Box::new(Session::new(profile))),
+            Nav::Open(profile) => {
+                let pending = self.installations.remove(&profile.name);
+                let mut session = Box::new(Session::new(profile));
+                if let Some(installation) = pending {
+                    session.resume_installation(installation);
+                }
+                self.screen = Screen::Session(session);
+            }
             Nav::Paired(profile) => {
+                self.installations.remove(&profile.name);
                 self.toasts
                     .info(trf!("« {} » appairé", "“{}” paired", profile.name));
                 self.profiles.upsert(profile.clone());
@@ -205,13 +215,21 @@ impl App {
                 self.screen = Screen::Session(Box::new(Session::new(profile)));
             }
             Nav::Forget(name) => {
+                self.installations.remove(&name);
                 self.profiles.hosts.retain(|p| p.name != name);
                 self.save();
                 self.toasts
                     .info(trf!("« {name} » oublié", "“{name}” forgotten"));
                 self.screen = Screen::Hosts(Hosts::default());
             }
-            Nav::Back => self.screen = Screen::Hosts(Hosts::default()),
+            Nav::Back => {
+                if let Screen::Session(s) = &mut self.screen
+                    && let Some((name, installation)) = s.suspend_installation()
+                {
+                    self.installations.insert(name, installation);
+                }
+                self.screen = Screen::Hosts(Hosts::default());
+            }
             Nav::Language(lang) => self.set_language(lang),
         }
     }
@@ -300,6 +318,29 @@ fn first_launch(ui: &mut egui::Ui) -> Option<Lang> {
             });
         });
     chosen
+}
+
+#[cfg(test)]
+impl App {
+    /// Navigue par la liste des hôtes sans recréer la fenêtre Android.
+    #[must_use]
+    pub fn reopen(session: Session, profile: Profile) -> Option<Box<Session>> {
+        let mut app = Self {
+            safe_area: SafeArea::None,
+            paths: Paths::rooted(Path::new(".")),
+            profiles: Profiles::default(),
+            installations: std::collections::BTreeMap::new(),
+            screen: Screen::Session(Box::new(session)),
+            toasts: Toasts::default(),
+            choose_language: false,
+        };
+        app.navigate(Nav::Back);
+        app.navigate(Nav::Open(profile));
+        match app.screen {
+            Screen::Session(resumed) => Some(resumed),
+            Screen::Hosts(_) => None,
+        }
+    }
 }
 
 #[cfg(test)]

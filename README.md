@@ -342,6 +342,12 @@ Logs (player chat), mod files and Modrinth descriptions are written by others. M
 
 **Features**: pairing (address → fingerprint to compare → code), multiple hosts, server list (state, players), live console with command input and quick commands, start / stop / restart / kill, resources and lag diagnosis (core selection for Admin codes), EULA, memory and automatic restart, `server.properties` (only changed keys are sent), mods and plugins (enable, remove, install from Modrinth), backups, running jobs, and for Hytale: server authentication, port and launch mode, update (Admin codes). Buttons not allowed by the code's role are greyed out, and a revoked code offers to forget the host. The interface stays clear of the status bar and navigation bar: the visible area is read from Android on every frame (rotation, keyboard), with default margins (40 pt top, 48 pt bottom) if the phone displays the app edge to edge.
 
+### Creating a server from Android
+
+Open a paired PC with an **Admin** code and tap **Create a server**, including when the server list is empty. Choose Minecraft (Vanilla, Paper, Fabric, Forge or NeoForge), Hytale or a Modrinth modpack. Pick the version or release channel, then review the name, memory and Java settings. Minecraft and Hytale also offer a custom port. Leaving it blank lets the host choose.
+
+Review the Minecraft EULA before accepting it for Minecraft or a modpack. The PC runs the installation. Hytale may prompt you to authorize the downloader from the job bar. After the first start, authenticate the server from its console. You can return to the server list or switch hosts during installation. Keep the app open to retain your form if the installation fails.
+
 ### Building the APK
 
 ```bash
@@ -460,7 +466,7 @@ crates/
 - Quilt modpacks are not supported.
 - Hytale player detection depends on the server log format. MCSM identifies the downloader URL heuristically (`user_code=`). The official downloader only exists for x86_64 and arm64.
 - Old Forge versions (< 1.17) are launched through their universal jar; they need Java 8 exactly (downloaded automatically on creation, or from the Configuration tab).
-- The Android app does not create servers, import modpacks, edit server files or have a Claude tab: these features stay on the PC. The APK targets 64-bit ARM phones (Android 8 and later).
+- Local `.mrpack` files, direct file editing and the Claude tab remain on PC. Android imports modpacks from the Modrinth catalog. The APK targets 64-bit ARM phones (Android 8 and later).
 
 ## License
 
