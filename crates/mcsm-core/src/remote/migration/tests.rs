@@ -260,3 +260,22 @@ fn receiving_never_truncates_a_linked_file() {
     });
     assert_eq!(fs::read(other).unwrap(), b"notes");
 }
+
+#[test]
+fn progress_shows_speed_and_time_left_for_this_session_only() {
+    use std::time::Duration;
+    let mib = 1024 * 1024;
+    assert_eq!(
+        progress_line(10 * mib, 100 * mib, 0, Duration::from_secs(5)),
+        trf!("Réception — {} %", "Receiving — {}%", 10)
+    );
+    // 20 Mio reçus en 2 s (10 Mio/s), 60 Mio restants : 6 s.
+    assert_eq!(
+        progress_line(40 * mib, 100 * mib, 20 * mib, Duration::from_secs(2)),
+        trf!(
+            "Réception — 40 % · 10,0 Mo/s · reste 6 s",
+            "Receiving — 40% · 10.0 MB/s · 6 s left"
+        )
+    );
+    assert!(progress_line(mib, 5000 * mib, mib, Duration::from_secs(1)).contains(" h "));
+}

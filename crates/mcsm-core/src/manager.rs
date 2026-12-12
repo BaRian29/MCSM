@@ -28,6 +28,7 @@ mod content;
 mod hytale_ops;
 mod jobs;
 mod migration;
+mod player_lists;
 mod players;
 mod ports;
 mod process;
@@ -46,6 +47,7 @@ const STOP_GRACE: Duration = Duration::from_secs(60);
 const MAX_AUTO_RESTARTS: u32 = 3;
 
 pub(crate) use crate::sync::lock;
+pub use content::BatchUpdate;
 pub use ports::MINECRAFT_DEFAULT_PORT;
 pub(crate) use storage::MIN_FREE_FOR_BACKUP;
 
@@ -122,6 +124,9 @@ pub struct Manager {
     /// Sérialise l'épinglage et la rotation (liste des sauvegardes épinglées).
     pins: Mutex<()>,
     scheduler: Mutex<scheduler::Scheduler>,
+    /// Dernière recherche de mises à jour par serveur : clé du dossier, instant, résultat.
+    update_cache:
+        Mutex<HashMap<ServerId, (String, std::time::Instant, crate::mod_updates::UpdateReport)>>,
     /// Une seule installation de Java à la fois (dossier temporaire partagé, gros téléchargement).
     java_install: Mutex<()>,
     /// Anti-abus de l'accès distant, conservé d'une écoute à la suivante.
@@ -185,6 +190,7 @@ impl Manager {
             restoring: Mutex::new(std::collections::HashSet::new()),
             pins: Mutex::new(()),
             scheduler: Mutex::default(),
+            update_cache: Mutex::default(),
             java_install: Mutex::new(()),
             remote_limits: Arc::default(),
             me: Weak::clone(me),

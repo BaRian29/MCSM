@@ -4,7 +4,7 @@ use crate::ui_test::{frame, tap};
 use egui::Context;
 use mcsm_core::control::Request;
 use mcsm_core::model::{FlavorKind, RunState, ServerId, ServerSummary};
-use mcsm_core::players::PlayerAction;
+use mcsm_core::players::{ListEntry, PlayerAction, PlayerLists, PlayerOverview};
 use mcsm_core::tr;
 
 use crate::Players;
@@ -30,7 +30,7 @@ fn operator_selects_an_online_player_and_confirms_once() {
     let server = server();
     let mut actions = Vec::new();
     let mut render = |ui: &mut egui::Ui| {
-        if let Some(action) = panel.show(ui, &server, true, Some(&[])) {
+        if let Some(action) = panel.show(ui, &server, true, Some(&[]), None) {
             actions.push(action);
         }
     };
@@ -53,12 +53,55 @@ fn operator_selects_an_online_player_and_confirms_once() {
 }
 
 #[test]
+fn stopped_server_ban_is_lifted_from_the_list_after_confirmation() {
+    let ctx = Context::default();
+    // Sections dépliées d'un coup : sinon le bouton se déplace pendant l'animation.
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut panel = Players::default();
+    let mut server = server();
+    server.state = RunState::Stopped;
+    server.players.clear();
+    let overview = PlayerOverview {
+        lists: PlayerLists {
+            supported: true,
+            banned: vec![ListEntry {
+                name: "Griefer".into(),
+                ..ListEntry::default()
+            }],
+            ..PlayerLists::default()
+        },
+        ..PlayerOverview::default()
+    };
+    let mut actions = Vec::new();
+    let mut render = |ui: &mut egui::Ui| {
+        if let Some(action) = panel.show(ui, &server, true, Some(&[]), Some(&overview)) {
+            actions.push(action);
+        }
+    };
+    for label in [
+        tr!("Bannis (1)", "Banned players (1)"),
+        PlayerAction::Unban.label(),
+        tr!("Confirmer", "Confirm"),
+    ] {
+        tap(&ctx, label, &mut render);
+    }
+    assert_eq!(
+        actions,
+        [Request::PlayerAction {
+            server: "test".into(),
+            name: "Griefer".into(),
+            action: PlayerAction::Unban
+        }]
+    );
+}
+
+#[test]
 fn viewer_sees_players_but_cannot_issue_commands() {
     let ctx = Context::default();
     let mut panel = Players::default();
     let server = server();
     let labels = frame(&ctx, Vec::new(), |ui| {
-        assert!(panel.show(ui, &server, false, Some(&[])).is_none());
+        assert!(panel.show(ui, &server, false, Some(&[]), None).is_none());
     });
     assert!(labels.iter().any(|(label, _)| label == "Alex"));
     assert!(
@@ -78,10 +121,10 @@ fn removing_a_mod_retires_its_update_offer() {
     let mut panel = crate::Updates::default();
     let mut render = |ui: &mut egui::Ui, items: &[ContentItem]| {
         panel.show(ui, &server, items, true, |_| {
-            Ok(serde_json::json!([{
+            Ok(serde_json::json!({"updates": [{
                 "file": "example.jar", "version": "2.0",
                 "version_id": "next", "current_sha512": "abc"
-            }]))
+            }]}))
         });
     };
     let items = [ContentItem {
@@ -90,11 +133,7 @@ fn removing_a_mod_retires_its_update_offer() {
         size_bytes: 1,
         can_rollback: false,
     }];
-    tap(
-        &ctx,
-        tr!("Rechercher les mises à jour", "Check for updates"),
-        |ui| render(ui, &items),
-    );
+    // La première recherche part seule à l'ouverture de l'onglet.
     let update = tr!("Mettre à jour", "Update");
     let start = Instant::now();
     while !frame(&ctx, vec![], |ui| render(ui, &items))
@@ -137,7 +176,7 @@ fn update_and_rollback_each_take_one_tap_and_refresh_once() {
             can_rollback: changed.get() == 1,
         };
         let send = send.clone();
-        let reply = serde_json::json!([offer]);
+        let reply = serde_json::json!({"updates": [offer]});
         if panel.show(ui, &server, &[item], true, move |req| {
             let _ = send.send(req);
             Ok(reply)
@@ -147,7 +186,6 @@ fn update_and_rollback_each_take_one_tap_and_refresh_once() {
     };
     let timeout = Instant::now();
     for label in [
-        tr!("Rechercher les mises à jour", "Check for updates"),
         tr!("Mettre à jour", "Update"),
         tr!("Version précédente", "Roll back"),
     ] {
@@ -167,11 +205,13 @@ fn update_and_rollback_each_take_one_tap_and_refresh_once() {
         recv.try_iter().collect::<Vec<_>>(),
         [
             Request::ContentUpdates {
-                server: "test".into()
+                server: "test".into(),
+                refresh: false
             },
             Request::UpdateContent {
                 server: "test".into(),
-                update: offer
+                update: offer,
+                backup: true
             },
             Request::RollbackContent {
                 server: "test".into(),
@@ -180,4 +220,76 @@ fn update_and_rollback_each_take_one_tap_and_refresh_once() {
         ]
     );
     assert_eq!(changed.get(), 2);
+}
+
+#[test]
+fn update_all_shows_a_summary_and_sends_one_request_after_confirmation() {
+    use crate::Updates;
+    use mcsm_core::mod_updates::ContentUpdate;
+    use mcsm_core::model::ContentItem;
+    use std::time::{Duration, Instant};
+
+    let ctx = Context::default();
+    let mut panel = Updates::default();
+    let server = server();
+    let offer = |file: &str| ContentUpdate {
+        file: file.into(),
+        version: "2.0".into(),
+        version_id: "next".into(),
+        current_sha512: "abc".into(),
+    };
+    let offers = vec![offer("a.jar"), offer("b.jar")];
+    let items: Vec<ContentItem> = ["a.jar", "b.jar"]
+        .into_iter()
+        .map(|file| ContentItem {
+            file: file.into(),
+            enabled: true,
+            size_bytes: 1,
+            can_rollback: false,
+        })
+        .collect();
+    let (send, recv) = std::sync::mpsc::channel();
+    let mut render = |ui: &mut egui::Ui| {
+        let send = send.clone();
+        let reply = serde_json::json!({"updates": offers, "unknown": ["maison.jar"]});
+        panel.show(ui, &server, &items, true, move |req| {
+            let _ = send.send(req);
+            Ok(reply)
+        });
+    };
+    let all = tr!("Tout mettre à jour (2)", "Update all (2)");
+    let start = Instant::now();
+    while !frame(&ctx, vec![], &mut render)
+        .iter()
+        .any(|(t, _)| t == all)
+    {
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+    tap(
+        &ctx,
+        tr!(
+            "Sauvegarder le serveur avant la mise à jour",
+            "Back up the server before updating"
+        ),
+        &mut render,
+    );
+    tap(&ctx, all, &mut render);
+    // Rien n'est envoyé avant la confirmation.
+    assert_eq!(recv.try_iter().count(), 1);
+    tap(&ctx, tr!("Confirmer", "Confirm"), &mut render);
+    while start.elapsed() < Duration::from_secs(5) {
+        if let Ok(req) = recv.try_recv() {
+            assert_eq!(
+                req,
+                Request::UpdateAllContent {
+                    server: "test".into(),
+                    updates: offers.clone(),
+                    backup: false
+                }
+            );
+            return;
+        }
+        frame(&ctx, vec![], &mut render);
+    }
+    panic!("aucune mise à jour groupée envoyée");
 }

@@ -113,6 +113,8 @@ pub enum Refresh {
     Config,
     /// Mesures et cœurs alloués.
     Resources,
+    /// Serveur retiré de l'hôte : revenir à la liste.
+    Removed,
 }
 
 /// Action envoyée à l'hôte, avec le message à afficher en cas de succès.

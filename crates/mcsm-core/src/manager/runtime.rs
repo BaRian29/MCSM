@@ -179,6 +179,7 @@ impl Runtime {
             }
             Some(Event::Joined(name)) => self.players.join(name),
             Some(Event::Left(name)) => self.players.leave(name),
+            Some(Event::Identified { name, uuid }) => self.players.identify(&name, uuid),
             Some(Event::Ready) | None => {}
         }
     }
@@ -247,9 +248,12 @@ pub(super) fn poll_exit(rt: &Mutex<Runtime>) -> Option<bool> {
     }
     // Publier le dernier lot avant de signaler l'arrêt, sans maintenir le verrou
     // pendant la synchronisation du disque.
-    if let Some((path, bytes)) = guard.players.pending_write() {
+    let pending = guard.players.pending_write();
+    if !pending.is_empty() {
         drop(guard);
-        let result = crate::fsutil::write_atomic(&path, &bytes, 0o600);
+        let result = pending
+            .iter()
+            .try_for_each(|(path, bytes)| crate::fsutil::write_atomic(path, bytes, 0o600));
         guard = lock(rt);
         if let Err(e) = result {
             guard.push(

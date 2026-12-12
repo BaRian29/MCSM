@@ -169,11 +169,19 @@ On PC or Android, open **Players** to see who is online. Select a name from the 
 
 The host keeps the 200 most recent joins and departures per server across restarts. The times shown are local to the device. Minecraft and Hytale presence comes from the game logs. Moving between Hytale worlds counts as one session.
 
+- **Players seen**: for each player, first and last visit, total play time and number of sessions (up to 5,000 players per server), sortable by last visit, play time, first visit or name. The UUID Minecraft announces at login is kept.
+- **Minecraft lists**: whitelist (and whether it is on), operators, banned players and banned addresses, read from `whitelist.json`, `ops.json`, `banned-players.json` and `banned-ips.json`. The button next to a name prepares its removal, to confirm. Banned IP addresses are masked for Viewer and Operator codes.
+- **Stopped Minecraft server**: actions edit those files directly (while running, the server rewrites them itself, so MCSM uses the console). The UUID of a player to add comes from their summary, otherwise from Mojang if the server checks accounts (`online-mode=true`). Offline-mode server and a player who never joined: start the server to add them. An unreadable file, or one replaced by a link, is never rewritten.
+- **Hytale**: its list format is undocumented; manage them with the actions while the server runs.
+
 ## Mod and plugin updates
 
-In **Mods / Plugins**, select **Check for updates**. MCSM sends the SHA-512 hashes of the installed JARs to Modrinth in one request, including disabled files. This requires a known Minecraft version and a supported loader (Fabric, Forge, NeoForge or Paper). Private files and projects missing from Modrinth may have no result.
+In **Mods / Plugins**, the check starts on its own when the tab opens; the host keeps the result for an hour while the mods folder does not change (**Check again** skips it). The number of available updates and the time of the check are shown. MCSM sends the SHA-512 hashes of the installed JARs to Modrinth in one request, including disabled files. This requires a known Minecraft version and a supported loader (Fabric, Forge, NeoForge or Paper). Private files and projects missing from Modrinth may have no result: they are listed under **Unknown source**, to update yourself.
 
-An Admin can select **Update** next to a compatible release or **Roll back** to restore the previous file offline. The host verifies the release and the download, keeps the installed filename and enabled state, and saves one previous copy per file. Restart a running server to load the change. Removing or manually replacing a mod clears its rollback copy.
+An Admin can select **Update** next to a compatible release or **Roll back** to restore the previous file offline. The host verifies the release and the download, keeps the installed filename and enabled state, and saves one previous copy per file. If the new release requires a Modrinth project that is missing, it is installed along with it (and removed if the replacement fails). If that project is already there in another version than the required one, or disabled, MCSM refuses and lets you update or enable it. Restart a running server to load the change. Removing or manually replacing a mod clears its rollback copy.
+
+- **Back up the server before updating** (checked by default): a full backup first, in case a mod migrates its configuration or the world; if it fails, nothing is updated.
+- **Update all**: a summary to confirm, a single backup, then each mod. A failure does not stop the others; each keeps its previous version.
 
 ## Backups and restore
 
@@ -343,11 +351,15 @@ Logs (player chat), mod files and Modrinth descriptions are written by others. M
 3. Check the source, confirm that you trust it and choose a local name. The copy includes executable JARs, mods, plugins, worlds and configuration. Plugin settings can contain secrets. Copy only between trusted PCs.
 4. Choose **Show local copy** after import. Review Java, the listening address, port and plugin settings before starting the copy. A fixed Minecraft `server-ip` may need to change. Reauthorize Hytale on the new PC if needed.
 
-Use **Pause** to interrupt reception without discarding the downloaded bytes. If you interrupt preparation before the first chunk, let the host finish preparing its snapshot before starting again.
+While receiving, MCSM shows the percentage, speed and time left. Use **Pause** to interrupt reception without discarding the downloaded bytes. If you interrupt preparation before the first chunk, let the host finish preparing its snapshot before starting again.
 
 **After an interruption**, reconnect to the same host, select the same server and choose **Copy to this PC → Resume**. A private snapshot on the source stays unchanged while the world evolves. The destination keeps completed bytes in its cache, requests the rest in 2 MiB chunks over the paired TLS connection and verifies the whole archive with SHA-256. If the snapshot has expired from the cache or another copy replaced it, stop the source server and choose **Start over**. That option also lets you copy newer changes.
 
-The original stays on the source. Import creates a new, stopped server, choosing a free name and port if needed. Schedules and automatic restart are disabled. The transfer excludes MCSM pairing credentials, Hytale authorization files, backups and server logs. Replace symbolic links in the data with real files or directories before copying. MCSM refuses a linked world to avoid an incomplete copy. Turn off **Allow server transfers** when finished. Keep space for the archive on both PCs and for the extracted server on the destination. Until completion or replacement, the source may retain one snapshot per server. Clearing the MCSM cache can prevent resuming.
+**Move**: in the dialog, choose what happens to the original once the copy is verified and imported: keep it (default), remove it from MCSM while keeping its files on disk, or delete it with its files (irreversible; changes made on the source after the copy started would be lost). The source refuses if the original server is running.
+
+**From the command line**, on the destination PC with MCSM closed: `mcsm remote transfer <host> <server> [--name "Name"] [--restart] [--move [--delete-files]]`. The command resumes an interrupted copy, like **Resume**.
+
+Without Move, the original stays on the source. Import creates a new, stopped server, choosing a free name and port if needed. Schedules and automatic restart are disabled. The transfer excludes MCSM pairing credentials, Hytale authorization files, backups and server logs. Replace symbolic links in the data with real files or directories before copying. MCSM refuses a linked world to avoid an incomplete copy. Turn off **Allow server transfers** when finished. Keep space for the archive on both PCs and for the extracted server on the destination. Until completion or replacement, the source may retain one snapshot per server. Clearing the MCSM cache can prevent resuming.
 
 ## Android app
 
@@ -360,6 +372,8 @@ The original stays on the source. Import creates a new, stopped server, choosing
 Open a paired PC with an **Admin** code and tap **Create a server**, including when the server list is empty. Choose Minecraft (Vanilla, Paper, Fabric, Forge or NeoForge), Hytale or a Modrinth modpack. Pick the version or release channel, then review the name, memory and Java settings. Minecraft and Hytale also offer a custom port. Leaving it blank lets the host choose.
 
 Review the Minecraft EULA before accepting it for Minecraft or a modpack. The PC runs the installation. Hytale may prompt you to authorize the downloader from the job bar. After the first start, authenticate the server from its console. You can return to the server list or switch hosts during installation. Keep the app open to retain your form if the installation fails.
+
+To **delete** a stopped server, open its **Configuration** tab with an Admin code, tap **Delete…** and type its exact name. The **Also delete its files (worlds included)** box is unchecked by default: without it, the server is only removed from MCSM, as on the PC.
 
 ### Building the APK
 
@@ -399,6 +413,7 @@ mcsm cmd <server> say Hello
 mcsm logs <server> -f
 mcsm backup list <server>    # create | restore | delete | pin | policy (see Backups)
 mcsm schedule list <server>  # add | remove | run (see Scheduled tasks)
+mcsm remote transfer <host> <server> [--move]  # copy from a paired host (see Copy a server)
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless        # host without interface (see systemctl --user enable --now mcsm-headless)
 ```

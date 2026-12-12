@@ -166,6 +166,7 @@ impl Manager {
             self.remove_mod_history(&entry.dir);
         }
         crate::fsutil::remove_leftover(&self.player_history_path(&entry.dir));
+        crate::fsutil::remove_leftover(&self.player_stats_path(&entry.dir));
         self.notify();
         Ok(())
     }

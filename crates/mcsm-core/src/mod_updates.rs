@@ -25,6 +25,25 @@ pub struct ContentUpdate {
     pub current_sha512: String,
 }
 
+/// Résultat d'une recherche : mises à jour proposées et fichiers inconnus de Modrinth.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateReport {
+    pub updates: Vec<ContentUpdate>,
+    /// Mods ou plugins que Modrinth ne connaît pas (installés à la main, autre site…) :
+    /// MCSM ne peut pas les mettre à jour.
+    #[serde(default)]
+    pub unknown: Vec<String>,
+    /// Instant de la recherche (secondes Unix) : un résultat récent peut venir du cache.
+    #[serde(default)]
+    pub checked_at: i64,
+}
+
+#[derive(Serialize)]
+struct KnownQuery<'a> {
+    hashes: Vec<&'a str>,
+    algorithm: &'static str,
+}
+
 #[derive(Serialize)]
 struct Query<'a> {
     hashes: Vec<&'a str>,
@@ -190,6 +209,15 @@ fn discover(
         ));
     }
     let files = inventory(directory, None)?;
+    discover_in(files, loaders, game, lookup)
+}
+
+fn discover_in(
+    files: BTreeMap<String, Installed>,
+    loaders: &[&str],
+    game: &str,
+    lookup: impl FnOnce(Query<'_>) -> Result<HashMap<String, Version>>,
+) -> Result<Vec<ContentUpdate>> {
     if files.is_empty() {
         return Ok(Vec::new());
     }
@@ -218,10 +246,76 @@ fn discover(
         .collect())
 }
 
-pub(crate) fn check(directory: &Path, loaders: &[&str], game: &str) -> Result<Vec<ContentUpdate>> {
-    discover(directory, loaders, game, |query| {
-        http::post_json(&format!("{API}/version_files/update"), query)
+/// Mises à jour et fichiers inconnus, en deux requêtes groupées et un seul calcul d'empreintes.
+fn report(
+    directory: &Path,
+    loaders: &[&str],
+    game: &str,
+    lookup: impl FnOnce(Query<'_>) -> Result<HashMap<String, Version>>,
+    known: impl FnOnce(KnownQuery<'_>) -> Result<HashMap<String, serde_json::Value>>,
+) -> Result<UpdateReport> {
+    if loaders.is_empty() || game.is_empty() || game == "?" {
+        return discover(directory, loaders, game, lookup).map(|updates| UpdateReport {
+            updates,
+            ..UpdateReport::default()
+        });
+    }
+    let files = inventory(directory, None)?;
+    let unknown = if files.is_empty() {
+        Vec::new()
+    } else {
+        let mut hashes: Vec<_> = files.values().map(|m| m.sha512.as_str()).collect();
+        hashes.sort_unstable();
+        hashes.dedup();
+        let known = known(KnownQuery {
+            hashes,
+            algorithm: "sha512",
+        })?;
+        files
+            .iter()
+            .filter(|(_, installed)| !known.contains_key(&installed.sha512))
+            .map(|(name, _)| name.clone())
+            .collect()
+    };
+    Ok(UpdateReport {
+        updates: discover_in(files, loaders, game, lookup)?,
+        unknown,
+        checked_at: jiff::Timestamp::now().as_second(),
     })
+}
+
+pub(crate) fn check(directory: &Path, loaders: &[&str], game: &str) -> Result<UpdateReport> {
+    report(
+        directory,
+        loaders,
+        game,
+        |query| http::post_json(&format!("{API}/version_files/update"), query),
+        |query| http::post_json(&format!("{API}/version_files"), query),
+    )
+}
+
+/// Empreinte bon marché du contenu d'un dossier (noms, tailles, dates) : un mod ajouté,
+/// retiré ou remplacé, même à la main, rend le cache des mises à jour caduc.
+pub(crate) fn listing_key(directory: &Path) -> Result<String> {
+    let mut items = Vec::new();
+    for entry in fs::read_dir(directory).at(directory)? {
+        let entry = entry.at(directory)?;
+        let meta = entry.metadata().at(&entry.path())?;
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        items.push(format!(
+            "{}\0{}\0{modified}",
+            entry.file_name().to_string_lossy(),
+            meta.len()
+        ));
+    }
+    items.sort_unstable();
+    Ok(http::to_hex(&sha2::Sha256::digest(
+        items.join("\n").as_bytes(),
+    )))
 }
 
 fn verified_file<'a>(
@@ -257,11 +351,16 @@ fn targets(dep: &crate::modrinth::Dependency, version: &Version) -> bool {
         && dep.version_id.as_ref().is_none_or(|id| id == &version.id)
 }
 
+/// Vérifie les dépendances de la nouvelle version. Renvoie les projets obligatoires absents,
+/// à installer avec la mise à jour. Un projet déjà présent dans une autre version que celle
+/// exigée, ou une dépendance sans projet identifié, reste un refus : MCSM ne remplace pas
+/// un autre mod de lui-même.
 fn check_dependencies(
     current: &Version,
     next: &Version,
     installed: &HashMap<String, Version>,
-) -> Result<()> {
+) -> Result<Vec<String>> {
+    let mut missing = Vec::new();
     for dep in &next.dependencies {
         let Some(id) = dep.version_id.as_ref().or(dep.project_id.as_ref()) else {
             // Une simple indication de nom de fichier n'identifie aucun projet.
@@ -275,10 +374,19 @@ fn check_dependencies(
             )));
         }
         if !matches && dep.dependency_type == "required" {
-            return Err(Error::Invalid(trf!(
-                "Installe ou active d'abord la dépendance Modrinth « {id} »",
-                "Install or enable the Modrinth dependency “{id}” first"
-            )));
+            let absent = dep
+                .project_id
+                .as_ref()
+                .filter(|project| !installed.values().any(|v| &v.project_id == *project));
+            let Some(project) = absent else {
+                return Err(Error::Invalid(trf!(
+                    "Mets d'abord à jour la dépendance Modrinth « {id} » vers la version demandée",
+                    "First update the Modrinth dependency “{id}” to the required version"
+                )));
+            };
+            if !missing.contains(project) {
+                missing.push(project.clone());
+            }
         }
     }
     // Même si la nouvelle version n'a aucune dépendance, un autre mod peut
@@ -300,7 +408,7 @@ fn check_dependencies(
             )));
         }
     }
-    Ok(())
+    Ok(missing)
 }
 
 fn lookup_hashes(directory: &Path, update: &ContentUpdate) -> Result<Vec<String>> {
@@ -323,7 +431,7 @@ pub(crate) fn download(
     game: &str,
     dest: &Path,
     step: &dyn Fn(&str),
-) -> Result<String> {
+) -> Result<(String, Vec<String>)> {
     // L'appelant distant propose un identifiant. Seul l'hôte choisit l'URL et l'empreinte.
     if update.version_id.is_empty()
         || update.version_id.len() > 64
@@ -343,7 +451,7 @@ pub(crate) fn download(
     )?;
     let current = installed.remove(&update.current_sha512).ok_or_else(stale)?;
     let file = verified_file(update, &current, &next, loaders, game)?;
-    check_dependencies(&current, &next, &installed)?;
+    let missing = check_dependencies(&current, &next, &installed)?;
     let expected = file.hashes.sha512.as_ref().ok_or_else(stale)?;
     step(&trf!(
         "Téléchargement de {}",
@@ -351,7 +459,21 @@ pub(crate) fn download(
         file.filename
     ));
     http::download(&file.url, dest, Some(&file.hashes.best()), &|_, _| {})?;
-    Ok(expected.to_ascii_lowercase())
+    // Dépendances ajoutées en dernier : toutes vérifiées avant d'être publiées, et retirées
+    // par l'appelant si le remplacement du mod échoue ensuite.
+    let added = if missing.is_empty() {
+        Vec::new()
+    } else {
+        crate::modrinth::install_dependencies(
+            directory,
+            &next.project_id,
+            &missing,
+            loaders,
+            game,
+            step,
+        )?
+    };
+    Ok((expected.to_ascii_lowercase(), added))
 }
 
 pub(crate) fn stale() -> Error {
@@ -385,6 +507,34 @@ mod tests {
             }]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn report_lists_unknown_files_and_listing_key_tracks_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("connu.jar"), b"old").unwrap();
+        std::fs::write(root.join("maison.jar"), b"fait main").unwrap();
+        std::fs::write(root.join("notes.txt"), b"pas un mod").unwrap();
+        let known_hash = digest(b"old");
+        let report = report(
+            root,
+            &["fabric"],
+            "1.21",
+            |_| Ok(HashMap::new()),
+            |query| {
+                assert_eq!(query.hashes.len(), 2);
+                Ok(HashMap::from([(known_hash.clone(), json!({}))]))
+            },
+        )
+        .unwrap();
+        assert_eq!(report.unknown, ["maison.jar"]);
+        assert!(report.updates.is_empty() && report.checked_at > 0);
+
+        let before = listing_key(root).unwrap();
+        assert_eq!(listing_key(root).unwrap(), before);
+        std::fs::write(root.join("ajout.jar"), b"x").unwrap();
+        assert_ne!(listing_key(root).unwrap(), before);
     }
 
     #[test]
@@ -502,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_required_dependency_must_be_present_at_the_pinned_version() {
+    fn a_missing_required_dependency_is_installed_but_another_version_is_never_replaced() {
         let current = version(b"old");
         let mut next = version(b"new");
         next.dependencies.push(crate::modrinth::Dependency {
@@ -511,14 +661,26 @@ mod tests {
             dependency_type: "required".into(),
         });
         let mut known = HashMap::new();
-        assert!(check_dependencies(&current, &next, &known).is_err());
+        // Absente : à installer avec la mise à jour.
+        assert_eq!(
+            check_dependencies(&current, &next, &known).unwrap(),
+            ["library"]
+        );
+        // Présente dans une autre version que celle exigée : jamais remplacée d'office.
         let mut library = version(b"lib");
         library.project_id = "library".into();
         known.insert(digest(b"lib"), library.clone());
         assert!(check_dependencies(&current, &next, &known).is_err());
         library.id = "pin".into();
         known.insert(digest(b"lib"), library);
-        assert!(check_dependencies(&current, &next, &known).is_ok());
+        assert_eq!(
+            check_dependencies(&current, &next, &known).unwrap(),
+            Vec::<String>::new()
+        );
+        // Sans projet identifié : rien à installer de façon sûre.
+        next.dependencies[0].project_id = None;
+        assert!(check_dependencies(&current, &next, &HashMap::new()).is_err());
+        next.dependencies[0].project_id = Some("library".into());
         next.dependencies[0].dependency_type = "optional".into();
         assert!(check_dependencies(&current, &next, &HashMap::new()).is_ok());
         next.dependencies[0].dependency_type = "incompatible".into();

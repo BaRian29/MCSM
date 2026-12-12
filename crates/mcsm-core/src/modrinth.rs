@@ -232,6 +232,41 @@ pub fn install(
     installer.install(project)
 }
 
+/// Installe les dépendances obligatoires absentes d'une mise à jour (projets Modrinth),
+/// et leurs propres dépendances. `owner` est le projet mis à jour : jamais réinstallé.
+///
+/// # Errors
+/// Dépendance introuvable ou désactivée, nom en conflit, erreur réseau ou checksum.
+pub(crate) fn install_dependencies(
+    target_dir: &Path,
+    owner: &str,
+    projects: &[String],
+    loaders: &[&str],
+    mc: &str,
+    step: &dyn Fn(&str),
+) -> Result<Vec<String>> {
+    Installer {
+        dir: target_dir,
+        resolve: |project: &str, version_id: Option<&str>| {
+            version_id.map_or_else(
+                || best_version(project, loaders, Some(mc)),
+                |id| http::get_json::<Version>(&format!("{API}/version/{}", urlencode(id))),
+            )
+        },
+        download: &|file, dest| {
+            step(&trf!(
+                "Téléchargement de la dépendance {}",
+                "Downloading dependency {}",
+                file.filename
+            ));
+            http::download(&file.url, dest, Some(&file.hashes.best()), &|_, _| {})
+        },
+        seen: BTreeSet::from([owner.to_owned()]),
+        pending: Vec::new(),
+    }
+    .install_all(projects)
+}
+
 /// Nombre maximal de projets installés en une fois (le projet et ses dépendances).
 const MAX_PROJECTS: usize = 200;
 
@@ -248,6 +283,19 @@ impl<F: Fn(&str, Option<&str>) -> Result<Version>> Installer<'_, F> {
     fn install(mut self, project: &str) -> Result<Vec<String>> {
         // Résoudre toute la chaîne avant d'entamer les téléchargements.
         self.plan(project, None)?;
+        self.commit()
+    }
+
+    fn install_all(mut self, projects: &[String]) -> Result<Vec<String>> {
+        for project in projects {
+            if !self.seen.contains(project) {
+                self.plan(project, None)?;
+            }
+        }
+        self.commit()
+    }
+
+    fn commit(self) -> Result<Vec<String>> {
         if self.pending.is_empty() {
             return Ok(Vec::new());
         }
@@ -392,6 +440,54 @@ mod tests {
             pending: Vec::new(),
         }
         .install("parent")
+    }
+
+    #[test]
+    fn update_dependencies_skip_the_updated_project_and_present_files() {
+        use sha2::{Digest as _, Sha512};
+        let root = tempfile::tempdir().unwrap();
+        // « lib » est déjà là (même empreinte) ; « api » manque ; « owner » est le mod mis à jour.
+        std::fs::write(root.path().join("lib-2.jar"), b"lib").unwrap();
+        let downloaded = std::cell::RefCell::new(Vec::new());
+        let installer = Installer {
+            dir: root.path(),
+            resolve: |id: &str, _: Option<&str>| {
+                let mut version: Version = serde_json::from_value(serde_json::json!({
+                    "id": id, "project_id": id, "name": id, "version_number": "2",
+                    "files": [{
+                        "filename": format!("{id}-2.jar"), "url": "https://cdn.modrinth.com/test.jar",
+                        "hashes":{"sha512":http::to_hex(&Sha512::digest(id.as_bytes())), "sha1":"unused"}
+                    }]
+                }))
+                .unwrap();
+                if id == "api" {
+                    for dependency in ["lib", "owner"] {
+                        version.dependencies.push(Dependency {
+                            dependency_type: "required".into(),
+                            project_id: Some(dependency.into()),
+                            version_id: None,
+                        });
+                    }
+                }
+                Ok(version)
+            },
+            download: &|file: &VersionFile, dest: &Path| {
+                downloaded.borrow_mut().push(file.filename.clone());
+                std::fs::write(dest, file.filename.trim_end_matches("-2.jar")).at(dest)
+            },
+            seen: BTreeSet::from(["owner".to_owned()]),
+            pending: Vec::new(),
+        };
+        let added = installer
+            .install_all(&["api".to_owned(), "owner".to_owned()])
+            .unwrap();
+        assert_eq!(added, ["api-2.jar"]);
+        assert_eq!(*downloaded.borrow(), ["api-2.jar"]);
+        assert_eq!(
+            std::fs::read(root.path().join("api-2.jar")).unwrap(),
+            b"api"
+        );
+        assert!(!root.path().join("owner-2.jar").exists());
     }
 
     #[test]

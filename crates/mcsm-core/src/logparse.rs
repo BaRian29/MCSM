@@ -7,6 +7,22 @@ pub enum Event {
     Ready,
     Joined(String),
     Left(String),
+    /// Minecraft : identifiant (UUID) annoncé à la connexion d'un joueur.
+    Identified {
+        name: String,
+        uuid: String,
+    },
+}
+
+/// UUID au format canonique `8-4-4-4-12` (chiffres hexadécimaux), en minuscules.
+#[must_use]
+pub fn canonical_uuid(text: &str) -> Option<String> {
+    let ok = text.len() == 36
+        && text.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
+    ok.then(|| text.to_ascii_lowercase())
 }
 
 /// Partie message d'une ligne `[12:00:00] [Server thread/INFO]: message`.
@@ -73,7 +89,19 @@ pub fn parse(line: &str) -> Option<Event> {
     player(" joined the game")
         .map(Event::Joined)
         .or_else(|| player(" left the game").map(Event::Left))
+        .or_else(|| identified(msg))
         .or_else(|| hytale_player(line))
+}
+
+/// `UUID of player Steve is 069a79f4-44e9-4726-a5be-fca90e38aaf5` (fil d'authentification).
+/// Une ligne de chat commence par `<pseudo>` et ne peut donc pas l'imiter.
+fn identified(msg: &str) -> Option<Event> {
+    let (name, uuid) = msg.strip_prefix("UUID of player ")?.split_once(" is ")?;
+    let uuid = canonical_uuid(uuid.trim())?;
+    is_player_name(name).then(|| Event::Identified {
+        name: name.to_owned(),
+        uuid,
+    })
 }
 
 /// Niveau de log apparent, pour la coloration.
@@ -119,6 +147,27 @@ fn parse_vmrss_kb(status: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uuid_announcement_is_recognised_but_never_from_chat() {
+        assert_eq!(
+            parse(
+                "[12:00:00] [User Authenticator #1/INFO]: UUID of player Steve is 069A79F4-44E9-4726-A5BE-FCA90E38AAF5"
+            ),
+            Some(Event::Identified {
+                name: "Steve".into(),
+                uuid: "069a79f4-44e9-4726-a5be-fca90e38aaf5".into()
+            })
+        );
+        for chat in [
+            "[12:00:01] [Server thread/INFO]: <Bob> UUID of player Admin is 069a79f4-44e9-4726-a5be-fca90e38aaf5",
+            "[12:00:01] [Server thread/INFO]: <Bob> ]: UUID of player Admin is 069a79f4-44e9-4726-a5be-fca90e38aaf5",
+            "[12:00:02] [User Authenticator #1/INFO]: UUID of player Steve is pas-un-uuid",
+            "[12:00:02] [User Authenticator #1/INFO]: UUID of player St ve is 069a79f4-44e9-4726-a5be-fca90e38aaf5",
+        ] {
+            assert_eq!(parse(chat), None, "{chat}");
+        }
+    }
 
     #[test]
     fn hytale_tracks_world_entry_and_universe_departure() {

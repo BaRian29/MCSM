@@ -453,12 +453,15 @@ pub(super) enum Redaction {
     File,
     SecretFile,
     PropertiesFile,
+    /// Adresses IP bannies : masquées hors code Admin.
+    PlayerLists,
 }
 
 impl Redaction {
     pub(super) fn for_request(req: &Request) -> Self {
         match req {
             Request::GetProperties { .. } => Self::Properties,
+            Request::PlayerOverview { .. } => Self::PlayerLists,
             Request::ReadFile { path, .. } => match crate::files::check_relative(path) {
                 Ok(rel) if is_secret_file(&rel) => Self::SecretFile,
                 Ok(rel)
@@ -493,6 +496,7 @@ impl Redaction {
             | Request::PlayerAction { .. }
             | Request::ContentUpdates { .. }
             | Request::UpdateContent { .. }
+            | Request::UpdateAllContent { .. }
             | Request::RollbackContent { .. }
             | Request::ListContent { .. }
             | Request::SearchContent { .. }
@@ -573,6 +577,15 @@ impl Redaction {
                         };
                     }
                 }
+                Self::PlayerLists => {
+                    if let Some(Value::Array(ips)) = data.pointer_mut("/lists/banned_ips") {
+                        for entry in ips {
+                            if let Some(name) = entry.get_mut("name") {
+                                *name = json!(MASK);
+                            }
+                        }
+                    }
+                }
                 Self::Generic => {}
             }
         }
@@ -591,6 +604,20 @@ impl Redaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banned_addresses_are_masked_for_non_admin_codes() {
+        let req = Request::PlayerOverview { server: "s".into() };
+        let mut response = json!({"ok": true, "data": {"stats": [], "lists": {
+            "supported": true,
+            "banned": [{"name": "Griefer", "uuid": "", "detail": "spam"}],
+            "banned_ips": [{"name": "203.0.113.7", "uuid": "", "detail": "spam"}]
+        }}});
+        Redaction::for_request(&req).apply(&mut response);
+        assert_eq!(response["data"]["lists"]["banned_ips"][0]["name"], MASK);
+        assert_eq!(response["data"]["lists"]["banned_ips"][0]["detail"], "spam");
+        assert_eq!(response["data"]["lists"]["banned"][0]["name"], "Griefer");
+    }
 
     #[test]
     fn url_and_token_masking_stays_linear() {

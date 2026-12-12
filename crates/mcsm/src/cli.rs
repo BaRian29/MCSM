@@ -309,6 +309,80 @@ pub fn remote_list(paths: &Paths) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Options de `mcsm remote transfer`.
+pub struct Transfer {
+    pub host: String,
+    pub server: String,
+    pub name: Option<String>,
+    pub restart: bool,
+    pub remove_source: bool,
+    pub delete_files: bool,
+}
+
+/// `mcsm remote transfer <hôte> <serveur>` : même chemin que « Copier sur ce PC ».
+///
+/// # Errors
+/// Hôte inconnu, MCSM ouvert sur ce PC, coupure, refus de l'hôte ou import impossible.
+pub fn remote_transfer(paths: &Paths, t: &Transfer) -> anyhow::Result<()> {
+    // L'application ouverte tient le registre des serveurs : deux processus ne doivent pas
+    // enregistrer la copie en même temps.
+    if Client::connect(&paths.socket).is_ok() {
+        anyhow::bail!(tr!(
+            "MCSM est ouvert sur ce PC : lance la copie depuis l'interface (Copier sur ce PC), ou ferme-le d'abord",
+            "MCSM is running on this PC: start the copy from the interface (Copy to this PC), or quit it first"
+        ));
+    }
+    let profile = Profiles::load(paths)?
+        .get(&t.host)
+        .cloned()
+        .ok_or_else(|| {
+            anyhow::anyhow!(trf!(
+                "hôte distant inconnu : {} (voir `mcsm remote list`)",
+                "unknown remote host: {} (see `mcsm remote list`)",
+                t.host
+            ))
+        })?;
+    let manager = Manager::open(paths.clone())?;
+    let incoming = remote::migration::Incoming::new(&manager, &profile, &t.server);
+    if incoming.pending() && !t.restart {
+        println!(
+            "{}",
+            tr!(
+                "Reprise de la copie interrompue…",
+                "Resuming the interrupted copy…"
+            )
+        );
+    }
+    let name = t.name.clone().unwrap_or_default();
+    let progress = |step: &str| eprintln!("{}", terminal_safe(step));
+    let copy = incoming.copy(&name, t.restart, &progress)?;
+    println!(
+        "{}",
+        trf!(
+            "« {} » est prêt sur ce PC ({}). Vérifie Java, le port et les réglages réseau avant de le démarrer.",
+            "“{}” is ready on this PC ({}). Review Java, port and network settings before starting it.",
+            terminal_safe(&copy.name),
+            terminal_safe(&copy.id.0)
+        )
+    );
+    if t.remove_source {
+        incoming.remove_source(t.delete_files).map_err(|e| {
+            anyhow::anyhow!(trf!(
+                "copie réussie, mais l'original n'a pas pu être retiré : {e}",
+                "copy done, but the original could not be removed: {e}"
+            ))
+        })?;
+        println!(
+            "{}",
+            tr!(
+                "Original retiré de l'hôte.",
+                "Original removed from the host."
+            )
+        );
+    }
+    Ok(())
+}
+
 /// `mcsm remote forget <nom>`
 ///
 /// # Errors

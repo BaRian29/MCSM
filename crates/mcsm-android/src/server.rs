@@ -198,6 +198,7 @@ pub struct ServerView {
     form: Option<ConfigForm>,
     players: mcsm_widgets::Players,
     history: Live<Vec<mcsm_core::players::PlayerEvent>>,
+    overview: Live<mcsm_core::players::PlayerOverview>,
     content: Live<Vec<ContentItem>>,
     updates: mcsm_widgets::Updates,
     search: Search,
@@ -208,6 +209,8 @@ pub struct ServerView {
     /// Cœurs cochés mais pas encore appliqués.
     cpu_selection: Option<BTreeSet<u32>>,
     confirm: Option<Confirm>,
+    /// Suppression du serveur en cours de confirmation.
+    delete: Option<DeleteForm>,
     backup_state: crate::backups::State,
     schedule_state: crate::schedule::State,
 }
@@ -223,6 +226,7 @@ impl ServerView {
             form: None,
             players: mcsm_widgets::Players::default(),
             history: Live::every(Duration::from_secs(5)),
+            overview: Live::every(Duration::from_secs(5)),
             content: Live::once(),
             updates: mcsm_widgets::Updates::default(),
             search: Search::default(),
@@ -233,6 +237,7 @@ impl ServerView {
             topology: Live::once(),
             cpu_selection: None,
             confirm: None,
+            delete: None,
             backup_state: crate::backups::State::default(),
             schedule_state: crate::schedule::State::default(),
         }
@@ -246,7 +251,7 @@ impl ServerView {
     pub fn refresh(&mut self, what: Refresh) {
         self.detail.invalidate();
         match what {
-            Refresh::State | Refresh::Servers => {}
+            Refresh::State | Refresh::Servers | Refresh::Removed => {}
             Refresh::Content => self.content.invalidate(),
             Refresh::Backups => self.backups.invalidate(),
             Refresh::Schedule => self.schedule.invalidate(),
@@ -763,7 +768,81 @@ fn config(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>) {
                 launch_card(ui, form, ops, &server);
                 properties_card(ui, form, ops, &server);
             });
+            if ops.can("delete_server")
+                && let Some(name) = view.detail.value().map(|d| d.summary.name.clone())
+            {
+                ui.add_space(12.0);
+                delete_card(ui, &mut view.delete, ops, &server, &name, alive);
+            }
         });
+}
+
+/// Saisie de la suppression : le nom tapé doit être exactement celui du serveur.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct DeleteForm {
+    typed: String,
+    files: bool,
+}
+
+impl DeleteForm {
+    fn request(&self, server: &str, name: &str, alive: bool) -> Option<Request> {
+        (!alive && self.typed.trim() == name).then(|| Request::DeleteServer {
+            server: server.to_owned(),
+            delete_files: self.files,
+        })
+    }
+}
+
+fn delete_card(
+    ui: &mut egui::Ui,
+    form: &mut Option<DeleteForm>,
+    ops: &mut Ops<'_>,
+    server: &str,
+    name: &str,
+    alive: bool,
+) {
+    theme::card().stroke(Stroke::new(1.0, theme::ERR)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(tr!("Supprimer ce serveur", "Delete this server")).strong());
+        let Some(state) = form.as_mut() else {
+            if ui.add(theme::danger(tr!("Supprimer…", "Delete…"))).clicked() {
+                *form = Some(DeleteForm::default());
+            }
+            return;
+        };
+        if alive {
+            ui.label(RichText::new(tr!("Arrête d'abord le serveur.", "Stop the server first.")).color(theme::WARN));
+        }
+        ui.label(trf!(
+            "Tape « {name} » pour confirmer :",
+            "Type “{name}” to confirm:"
+        ));
+        ui.add(egui::TextEdit::singleline(&mut state.typed).desired_width(f32::INFINITY));
+        ui.checkbox(
+            &mut state.files,
+            tr!(
+                "Supprimer aussi ses fichiers (mondes compris) — irréversible",
+                "Also delete its files (worlds included) — irreversible"
+            ),
+        );
+        ui.label(theme::muted(tr!(
+            "Sinon, le serveur est seulement retiré de MCSM. Un serveur importé depuis un autre dossier n'est jamais supprimé du disque.",
+            "Otherwise the server is only removed from MCSM. A server imported from another folder is never deleted from disk."
+        )));
+        let request = state.request(server, name, alive);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(request.is_some(), theme::danger(tr!("Supprimer", "Delete")))
+                .clicked()
+                && let Some(request) = request
+            {
+                ops.send(request, tr!("Serveur retiré", "Server removed"), Refresh::Removed);
+                *form = None;
+            } else if ui.add(theme::button(tr!("Annuler", "Cancel"))).clicked() {
+                *form = None;
+            }
+        });
+    });
 }
 
 /// Java requis absent de l'hôte : proposer de le télécharger (Adoptium, côté hôte).
@@ -964,6 +1043,10 @@ fn players(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>, server: 
         view.history.tick(ops.ctx, move || {
             host.call(&Request::PlayerHistory { server })
         });
+        let (host, server) = (ops.host.clone(), view.id.clone());
+        view.overview.tick(ops.ctx, move || {
+            host.call(&Request::PlayerOverview { server })
+        });
         if let Some(error) = view.history.error() {
             ui.colored_label(theme::ERR, error);
         } else if view.history.value().is_none() {
@@ -976,10 +1059,14 @@ fn players(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>, server: 
         ));
     }
     let manage = supported && ops.can("player_action");
-    if let Some(req) =
-        view.players
-            .show(ui, server, manage, view.history.value().map(Vec::as_slice))
-    {
+    if let Some(req) = view.players.show(
+        ui,
+        server,
+        manage,
+        view.history.value().map(Vec::as_slice),
+        view.overview.value(),
+    ) {
+        view.overview.invalidate();
         ops.send(req, tr!("Commande envoyée", "Command sent"), Refresh::State);
     }
 }
@@ -1257,6 +1344,31 @@ pub fn size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deletion_needs_the_exact_name_and_a_stopped_server() {
+        let mut form = DeleteForm::default();
+        assert_eq!(form.request("srv", "Survie", false), None);
+        form.typed = "survie".into();
+        assert_eq!(form.request("srv", "Survie", false), None);
+        form.typed = " Survie ".into();
+        assert_eq!(form.request("srv", "Survie", true), None);
+        assert_eq!(
+            form.request("srv", "Survie", false),
+            Some(Request::DeleteServer {
+                server: "srv".into(),
+                delete_files: false
+            })
+        );
+        form.files = true;
+        assert!(matches!(
+            form.request("srv", "Survie", false),
+            Some(Request::DeleteServer {
+                delete_files: true,
+                ..
+            })
+        ));
+    }
 
     #[test]
     fn players_actions_and_history_are_reachable_in_landscape() {

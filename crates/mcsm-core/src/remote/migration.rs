@@ -90,6 +90,21 @@ impl<'a> Incoming<'a> {
         self.base.with_extension("json").is_file()
     }
 
+    /// « Déplacer » : après une copie importée avec succès, retire le serveur d'origine de
+    /// la source, avec ou sans ses fichiers. La source refuse si le serveur tourne.
+    ///
+    /// # Errors
+    /// Hôte injoignable, code non Admin ou serveur d'origine en marche.
+    pub fn remove_source(&self, delete_files: bool) -> Result<()> {
+        let mut client = Client::connect(self.profile, Some(IO_TIMEOUT))?;
+        client
+            .call(&Request::DeleteServer {
+                server: self.server.to_owned(),
+                delete_files,
+            })
+            .map(drop)
+    }
+
     /// Lance ou reprend le transfert sur une connexion TLS dédiée.
     ///
     /// # Errors
@@ -234,6 +249,8 @@ impl<'a> Incoming<'a> {
         }
         let mut bytes = Vec::with_capacity(CHUNK_SIZE);
         let mut pace = Window::new();
+        let started = Instant::now();
+        let first = offset;
         while offset < snapshot.size {
             pace.wait();
             let reply = call(&Request::ReadMigration {
@@ -257,15 +274,56 @@ impl<'a> Incoming<'a> {
             }
             part.write_all(&bytes).at(&path)?;
             offset = offset.saturating_add(u64::try_from(bytes.len()).map_err(|_| invalid())?);
-            let percent = offset
-                .saturating_mul(100)
-                .checked_div(snapshot.size)
-                .ok_or_else(invalid)?;
-            step(&trf!("Réception — {percent} %", "Receiving — {percent}%"));
+            step(&progress_line(
+                offset,
+                snapshot.size,
+                offset.saturating_sub(first),
+                started.elapsed(),
+            ));
         }
         part.sync_data().at(&path)?;
         Ok(true)
     }
+}
+
+/// « Réception — 42 % · 12,3 Mo/s · reste 1 min 20 s », débit mesuré sur cette session
+/// (une reprise ne compte pas les octets reçus avant).
+fn progress_line(done: u64, total: u64, received: u64, elapsed: Duration) -> String {
+    let percent = done.saturating_mul(100).checked_div(total).unwrap_or(0);
+    let millis = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+    if millis < 500 || received == 0 {
+        return trf!("Réception — {percent} %", "Receiving — {percent}%");
+    }
+    // Octets par seconde, puis dixièmes de Mo/s, sans calcul en virgule flottante.
+    let rate = received
+        .saturating_mul(1000)
+        .checked_div(millis)
+        .unwrap_or(0);
+    let tenths = rate
+        .saturating_mul(10)
+        .checked_div(1024 * 1024)
+        .unwrap_or(0);
+    let speed = trf!("{},{} Mo/s", "{}.{} MB/s", tenths / 10, tenths % 10);
+    let left = total
+        .saturating_sub(done)
+        .checked_div(rate.max(1))
+        .unwrap_or(0);
+    let eta = if left >= 3600 {
+        trf!(
+            "{} h {:02} min",
+            "{} h {:02} min",
+            left / 3600,
+            left / 60 % 60
+        )
+    } else if left >= 60 {
+        trf!("{} min {:02} s", "{} min {:02} s", left / 60, left % 60)
+    } else {
+        trf!("{left} s", "{left} s")
+    };
+    trf!(
+        "Réception — {percent} % · {speed} · reste {eta}",
+        "Receiving — {percent}% · {speed} · {eta} left"
+    )
 }
 
 fn invalid() -> Error {

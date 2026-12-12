@@ -121,6 +121,9 @@ impl Session {
         let finished: Vec<_> = self.actions.iter_mut().filter_map(Action::take).collect();
         self.actions.retain(Action::is_running);
         for done in finished {
+            if done.refresh == Refresh::Removed && done.result.is_ok() {
+                self.page = Page::Servers;
+            }
             if done.refresh == Refresh::Servers {
                 if done.result.is_ok() {
                     self.form = None;
