@@ -1,7 +1,7 @@
 //! Joueurs des serveurs Minecraft et Hytale.
 
 use crate::model::Game;
-use crate::{Error, Result, tr};
+use crate::{Error, Result, tr, trf};
 use serde::{Deserialize, Serialize};
 
 /// Une connexion ou une déconnexion observée dans la console du serveur.
@@ -27,6 +27,94 @@ impl PlayerEvent {
             },
         )
     }
+}
+
+/// Date et heure locales d'un instant Unix, sur l'appareil qui affiche.
+#[must_use]
+pub fn local_time(at: i64) -> String {
+    jiff::Timestamp::from_second(at).map_or_else(
+        |_| "—".to_owned(),
+        |t| {
+            t.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .datetime()
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string()
+        },
+    )
+}
+
+/// Bilan d'un joueur, tenu au fil de ses connexions (pas limité aux derniers événements).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerStats {
+    pub name: String,
+    /// Annoncé par Minecraft à la connexion (vide tant qu'il n'a pas été vu).
+    #[serde(default)]
+    pub uuid: String,
+    /// Première et dernière venue (secondes Unix).
+    pub first: i64,
+    pub last: i64,
+    /// Temps de jeu cumulé, sessions terminées.
+    #[serde(default)]
+    pub total_secs: u64,
+    #[serde(default)]
+    pub sessions: u32,
+}
+
+impl PlayerStats {
+    /// Durée lisible : « 45 min », « 3 h 05 », « 2 j 4 h ».
+    #[must_use]
+    pub fn total_label(&self) -> String {
+        let minutes = self.total_secs / 60;
+        let (days, hours, mins) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
+        if days > 0 {
+            trf!("{days} j {hours} h", "{days} d {hours} h")
+        } else if hours > 0 {
+            format!("{hours} h {mins:02}")
+        } else {
+            format!("{mins} min")
+        }
+    }
+}
+
+/// Une ligne d'une liste du serveur (liste blanche, opérateurs, bannis).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListEntry {
+    /// Pseudo, ou adresse IP pour les bannissements d'adresse.
+    pub name: String,
+    #[serde(default)]
+    pub uuid: String,
+    /// Niveau d'opérateur, motif d'un bannissement…
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// Listes du serveur, lues dans ses fichiers (serveur en marche ou arrêté).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerLists {
+    /// Faux pour un jeu dont MCSM ne lit pas les fichiers (Hytale : format non documenté).
+    pub supported: bool,
+    /// `white-list` de `server.properties`.
+    #[serde(default)]
+    pub whitelist_enabled: Option<bool>,
+    #[serde(default)]
+    pub whitelist: Vec<ListEntry>,
+    #[serde(default)]
+    pub ops: Vec<ListEntry>,
+    #[serde(default)]
+    pub banned: Vec<ListEntry>,
+    #[serde(default)]
+    pub banned_ips: Vec<ListEntry>,
+}
+
+/// Bilans et listes d'un serveur.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerOverview {
+    /// Plus récents d'abord.
+    pub stats: Vec<PlayerStats>,
+    pub lists: PlayerLists,
+    /// Erreur de lecture d'une liste, affichée sans masquer les bilans.
+    #[serde(default)]
+    pub lists_error: Option<String>,
 }
 
 /// Action de modération traduite dans la syntaxe du jeu par l'hôte.
@@ -57,6 +145,12 @@ impl PlayerAction {
         Self::WhitelistOn,
         Self::WhitelistOff,
     ];
+
+    /// Ajout dans une liste : il faut l'UUID du joueur si le serveur est arrêté.
+    #[must_use]
+    pub const fn adds_entry(self) -> bool {
+        matches!(self, Self::WhitelistAdd | Self::Op | Self::Ban)
+    }
 
     #[must_use]
     pub const fn requires_name(self) -> bool {

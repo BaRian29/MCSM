@@ -475,6 +475,7 @@ const fn safe_to_retry(req: &Request) -> bool {
             | Request::ReadLogFile { .. }
             | Request::GetProperties { .. }
             | Request::PlayerHistory { .. }
+            | Request::PlayerOverview { .. }
             | Request::ListContent { .. }
             | Request::SearchContent { .. }
             | Request::ListBackups { .. }

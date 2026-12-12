@@ -116,6 +116,10 @@ pub enum Request {
         #[serde(default)]
         name: String,
     },
+    /// Bilans des joueurs et listes du serveur (liste blanche, opérateurs, bannis).
+    PlayerOverview {
+        server: String,
+    },
     ContentUpdates {
         server: String,
     },
@@ -353,6 +357,7 @@ impl Request {
             | Self::SetProperties { .. }
             | Self::UpdateSettings { .. }
             | Self::PlayerHistory { .. }
+            | Self::PlayerOverview { .. }
             | Self::PlayerAction { .. }
             | Self::ContentUpdates { .. }
             | Self::UpdateContent { .. }
@@ -420,6 +425,7 @@ impl Request {
             | Self::SetProperties { .. }
             | Self::UpdateSettings { .. }
             | Self::PlayerHistory { .. }
+            | Self::PlayerOverview { .. }
             | Self::ContentUpdates { .. }
             | Self::UpdateContent { .. }
             | Self::RollbackContent { .. }
@@ -487,6 +493,7 @@ impl Request {
             | Self::GetProperties { .. }
             | Self::UpdateSettings { .. }
             | Self::PlayerHistory { .. }
+            | Self::PlayerOverview { .. }
             | Self::PlayerAction { .. }
             | Self::ContentUpdates { .. }
             | Self::UpdateContent { .. }
@@ -556,6 +563,7 @@ impl Request {
             | Self::SetProperties { .. }
             | Self::UpdateSettings { .. }
             | Self::PlayerHistory { .. }
+            | Self::PlayerOverview { .. }
             | Self::PlayerAction { .. }
             | Self::ContentUpdates { .. }
             | Self::UpdateContent { .. }
@@ -789,6 +797,7 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             to_value(&m.detail(&server)?.config)
         }
         Request::PlayerHistory { server } => to_value(&m.player_history(&server)?),
+        Request::PlayerOverview { server } => to_value(&m.player_overview(&server)?),
         Request::PlayerAction {
             server,
             action,

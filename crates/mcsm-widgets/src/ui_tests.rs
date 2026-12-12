@@ -4,7 +4,7 @@ use crate::ui_test::{frame, tap};
 use egui::Context;
 use mcsm_core::control::Request;
 use mcsm_core::model::{FlavorKind, RunState, ServerId, ServerSummary};
-use mcsm_core::players::PlayerAction;
+use mcsm_core::players::{ListEntry, PlayerAction, PlayerLists, PlayerOverview};
 use mcsm_core::tr;
 
 use crate::Players;
@@ -30,7 +30,7 @@ fn operator_selects_an_online_player_and_confirms_once() {
     let server = server();
     let mut actions = Vec::new();
     let mut render = |ui: &mut egui::Ui| {
-        if let Some(action) = panel.show(ui, &server, true, Some(&[])) {
+        if let Some(action) = panel.show(ui, &server, true, Some(&[]), None) {
             actions.push(action);
         }
     };
@@ -53,12 +53,55 @@ fn operator_selects_an_online_player_and_confirms_once() {
 }
 
 #[test]
+fn stopped_server_ban_is_lifted_from_the_list_after_confirmation() {
+    let ctx = Context::default();
+    // Sections dépliées d'un coup : sinon le bouton se déplace pendant l'animation.
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut panel = Players::default();
+    let mut server = server();
+    server.state = RunState::Stopped;
+    server.players.clear();
+    let overview = PlayerOverview {
+        lists: PlayerLists {
+            supported: true,
+            banned: vec![ListEntry {
+                name: "Griefer".into(),
+                ..ListEntry::default()
+            }],
+            ..PlayerLists::default()
+        },
+        ..PlayerOverview::default()
+    };
+    let mut actions = Vec::new();
+    let mut render = |ui: &mut egui::Ui| {
+        if let Some(action) = panel.show(ui, &server, true, Some(&[]), Some(&overview)) {
+            actions.push(action);
+        }
+    };
+    for label in [
+        tr!("Bannis (1)", "Banned players (1)"),
+        PlayerAction::Unban.label(),
+        tr!("Confirmer", "Confirm"),
+    ] {
+        tap(&ctx, label, &mut render);
+    }
+    assert_eq!(
+        actions,
+        [Request::PlayerAction {
+            server: "test".into(),
+            name: "Griefer".into(),
+            action: PlayerAction::Unban
+        }]
+    );
+}
+
+#[test]
 fn viewer_sees_players_but_cannot_issue_commands() {
     let ctx = Context::default();
     let mut panel = Players::default();
     let server = server();
     let labels = frame(&ctx, Vec::new(), |ui| {
-        assert!(panel.show(ui, &server, false, Some(&[])).is_none());
+        assert!(panel.show(ui, &server, false, Some(&[]), None).is_none());
     });
     assert!(labels.iter().any(|(label, _)| label == "Alex"));
     assert!(

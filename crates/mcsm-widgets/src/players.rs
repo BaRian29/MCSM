@@ -3,7 +3,7 @@
 use egui::Ui;
 use mcsm_core::control::Request;
 use mcsm_core::model::ServerSummary;
-use mcsm_core::players::{PlayerAction, PlayerEvent};
+use mcsm_core::players::{ListEntry, PlayerAction, PlayerEvent, PlayerOverview};
 use mcsm_core::{tr, trf};
 
 #[derive(Default)]
@@ -38,6 +38,7 @@ impl Players {
         server: &ServerSummary,
         can_manage: bool,
         history: Option<&[PlayerEvent]>,
+        overview: Option<&PlayerOverview>,
     ) -> Option<Request> {
         let online = &server.players;
         ui.strong(trf!("En ligne ({})", "Online ({})", online.len()));
@@ -62,8 +63,16 @@ impl Players {
         }
         let mut request = None;
         ui.separator();
+        // Minecraft arrêté : l'hôte modifie directement les fichiers de listes.
+        let offline_ok = overview.is_some_and(|o| o.lists.supported);
         if can_manage {
             if server.state.is_alive() {
+                request = self.actions(ui, &server.id.0);
+            } else if offline_ok {
+                ui.small(tr!(
+                    "Serveur arrêté : les changements sont écrits directement dans ses fichiers (liste blanche, opérateurs, bannis).",
+                    "Server stopped: changes are written directly to its files (whitelist, operators, bans)."
+                ));
                 request = self.actions(ui, &server.id.0);
             } else {
                 self.action = None;
@@ -75,6 +84,11 @@ impl Players {
             ui.separator();
         } else {
             self.action = None;
+        }
+        if let Some(overview) = overview {
+            self.lists(ui, overview, can_manage);
+            self.summary(ui, overview);
+            ui.separator();
         }
         ui.strong(tr!("Connexions récentes", "Recent sessions"));
         if let Some(history) = history {
@@ -103,6 +117,129 @@ impl Players {
                 });
         }
         request
+    }
+
+    /// Listes du serveur. Toucher un nom le choisit ; le bouton prépare l'action qui le
+    /// retire, à confirmer comme les autres.
+    fn lists(&mut self, ui: &mut Ui, overview: &PlayerOverview, can_manage: bool) {
+        let lists = &overview.lists;
+        if let Some(error) = &overview.lists_error {
+            ui.colored_label(egui::Color32::from_rgb(0xef, 0x55, 0x67), error);
+            return;
+        }
+        if !lists.supported {
+            ui.small(tr!(
+                "Listes Hytale (liste blanche, bannis) : gère-les avec les actions, serveur démarré.",
+                "Hytale lists (whitelist, bans): manage them with the actions while the server runs."
+            ));
+            return;
+        }
+        let state = match lists.whitelist_enabled {
+            Some(true) => tr!("activée", "on"),
+            Some(false) => tr!("désactivée", "off"),
+            None => tr!("non réglée", "not set"),
+        };
+        let sections: [(String, &[ListEntry], Option<PlayerAction>); 4] = [
+            (
+                trf!(
+                    "Liste blanche — {state} ({})",
+                    "Whitelist — {state} ({})",
+                    lists.whitelist.len()
+                ),
+                &lists.whitelist,
+                Some(PlayerAction::WhitelistRemove),
+            ),
+            (
+                trf!("Opérateurs ({})", "Operators ({})", lists.ops.len()),
+                &lists.ops,
+                Some(PlayerAction::Deop),
+            ),
+            (
+                trf!("Bannis ({})", "Banned players ({})", lists.banned.len()),
+                &lists.banned,
+                Some(PlayerAction::Unban),
+            ),
+            (
+                trf!(
+                    "Adresses bannies ({})",
+                    "Banned addresses ({})",
+                    lists.banned_ips.len()
+                ),
+                &lists.banned_ips,
+                None,
+            ),
+        ];
+        for (title, entries, undo) in sections {
+            egui::CollapsingHeader::new(title)
+                .id_salt(("player_list", undo.map(PlayerAction::label)))
+                .show(ui, |ui| {
+                    if entries.is_empty() {
+                        ui.small(tr!("Vide.", "Empty."));
+                    }
+                    for entry in entries {
+                        ui.horizontal_wrapped(|ui| {
+                            if undo.is_some() {
+                                if ui
+                                    .selectable_label(self.name == entry.name, &entry.name)
+                                    .clicked()
+                                {
+                                    entry.name.clone_into(&mut self.name);
+                                }
+                            } else {
+                                ui.label(&entry.name);
+                            }
+                            if !entry.detail.is_empty() {
+                                ui.small(&entry.detail);
+                            }
+                            if let Some(action) = undo.filter(|_| can_manage)
+                                && ui.small_button(action.label()).clicked()
+                            {
+                                entry.name.clone_into(&mut self.name);
+                                self.action = Some(action);
+                            }
+                        });
+                    }
+                });
+        }
+    }
+
+    /// Bilan par joueur : dernière et première venue, temps de jeu, sessions.
+    fn summary(&mut self, ui: &mut Ui, overview: &PlayerOverview) {
+        let stats = &overview.stats;
+        egui::CollapsingHeader::new(trf!("Joueurs vus ({})", "Players seen ({})", stats.len()))
+            .id_salt("player_summary")
+            .show(ui, |ui| {
+                if stats.is_empty() {
+                    ui.small(tr!("Aucun joueur pour l'instant.", "No player yet."));
+                    return;
+                }
+                let row = ui.spacing().interact_size.y * 2.0;
+                egui::ScrollArea::vertical()
+                    .id_salt("summary")
+                    .max_height(ui.available_height().max(row * 4.0) * 0.5)
+                    .auto_shrink([false, true])
+                    .show_rows(ui, row, stats.len(), |ui, range| {
+                        for s in stats.get(range).unwrap_or_default() {
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.selectable_label(self.name == s.name, &s.name).clicked() {
+                                    s.name.clone_into(&mut self.name);
+                                }
+                                ui.small(trf!(
+                                    "{} · {} session(s) · dernière venue {}",
+                                    "{} · {} session(s) · last seen {}",
+                                    s.total_label(),
+                                    s.sessions,
+                                    mcsm_core::players::local_time(s.last)
+                                ));
+                            });
+                            ui.small(trf!(
+                                "première venue {}",
+                                "first seen {}",
+                                mcsm_core::players::local_time(s.first)
+                            ));
+                        }
+                    });
+            });
     }
 
     fn actions(&mut self, ui: &mut Ui, server: &str) -> Option<Request> {

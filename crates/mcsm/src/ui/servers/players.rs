@@ -16,6 +16,7 @@ use mcsm_widgets::Task;
 pub(super) struct State {
     panel: mcsm_widgets::Players,
     history: Refresh<Vec<PlayerEvent>>,
+    overview: Refresh<mcsm_core::players::PlayerOverview>,
     command: Task<()>,
 }
 
@@ -27,6 +28,8 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, server: &ServerSummary) {
             Ok(()) => app.toast(tr!("Commande envoyée", "Command sent")),
             Err(error) => app.toast_error(error),
         }
+        // Listes relues après une action (fichiers modifiés serveur arrêté).
+        app.server_view.players.overview = Refresh::default();
     }
     let (view, source) = app.server_reads(&server.id);
     let state = &mut view.players;
@@ -34,6 +37,9 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, server: &ServerSummary) {
         state
             .history
             .update(&source, Duration::from_secs(5), Target::player_history);
+        state
+            .overview
+            .update(&source, Duration::from_secs(5), Target::player_overview);
         if state.history.value.is_none() {
             if state.history.is_loading() {
                 ui.spinner();
@@ -52,6 +58,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, server: &ServerSummary) {
         server,
         can_manage && !state.command.is_running(),
         state.history.value.as_deref(),
+        state.overview.value.as_ref(),
     ) {
         let target = app.target.clone();
         app.server_view.players.command = Task::spawn(ui.ctx(), move || {

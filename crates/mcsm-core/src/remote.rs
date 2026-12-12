@@ -154,13 +154,14 @@ pub enum Role {
 }
 
 /// Opérations de consultation.
-const VIEW_OPS: [&str; 21] = [
+const VIEW_OPS: [&str; 22] = [
     "list_servers",
     "server_info",
     "get_logs",
     "read_log_file",
     "get_properties",
     "player_history",
+    "player_overview",
     "content_updates",
     "list_content",
     "search_content",
@@ -721,6 +722,7 @@ mod tests {
         assert!(Role::Viewer.allows_op("list_schedule") && !Role::Viewer.allows_op("run_task"));
         assert!(Role::Operator.allows_op("run_task") && !Role::Operator.allows_op("set_schedule"));
         assert!(Role::Admin.allows_op("set_schedule"));
+        assert!(Role::Viewer.allows_op("player_overview"));
     }
 
     #[test]

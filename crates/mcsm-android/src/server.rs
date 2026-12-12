@@ -198,6 +198,7 @@ pub struct ServerView {
     form: Option<ConfigForm>,
     players: mcsm_widgets::Players,
     history: Live<Vec<mcsm_core::players::PlayerEvent>>,
+    overview: Live<mcsm_core::players::PlayerOverview>,
     content: Live<Vec<ContentItem>>,
     updates: mcsm_widgets::Updates,
     search: Search,
@@ -223,6 +224,7 @@ impl ServerView {
             form: None,
             players: mcsm_widgets::Players::default(),
             history: Live::every(Duration::from_secs(5)),
+            overview: Live::every(Duration::from_secs(5)),
             content: Live::once(),
             updates: mcsm_widgets::Updates::default(),
             search: Search::default(),
@@ -964,6 +966,10 @@ fn players(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>, server: 
         view.history.tick(ops.ctx, move || {
             host.call(&Request::PlayerHistory { server })
         });
+        let (host, server) = (ops.host.clone(), view.id.clone());
+        view.overview.tick(ops.ctx, move || {
+            host.call(&Request::PlayerOverview { server })
+        });
         if let Some(error) = view.history.error() {
             ui.colored_label(theme::ERR, error);
         } else if view.history.value().is_none() {
@@ -976,10 +982,14 @@ fn players(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>, server: 
         ));
     }
     let manage = supported && ops.can("player_action");
-    if let Some(req) =
-        view.players
-            .show(ui, server, manage, view.history.value().map(Vec::as_slice))
-    {
+    if let Some(req) = view.players.show(
+        ui,
+        server,
+        manage,
+        view.history.value().map(Vec::as_slice),
+        view.overview.value(),
+    ) {
+        view.overview.invalidate();
         ops.send(req, tr!("Commande envoyée", "Command sent"), Refresh::State);
     }
 }

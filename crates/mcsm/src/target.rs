@@ -276,6 +276,15 @@ impl Target {
         }
     }
 
+    pub fn player_overview(&self, server: &str) -> Result<mcsm_core::players::PlayerOverview> {
+        match self {
+            Self::Local(m) => m.player_overview(server),
+            Self::Remote(link) => link.call_typed(&Request::PlayerOverview {
+                server: server.to_owned(),
+            }),
+        }
+    }
+
     pub fn player_history(&self, server: &str) -> Result<Vec<mcsm_core::players::PlayerEvent>> {
         match self {
             Self::Local(m) => m.player_history(server),

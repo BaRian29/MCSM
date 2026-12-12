@@ -28,6 +28,7 @@ mod content;
 mod hytale_ops;
 mod jobs;
 mod migration;
+mod player_lists;
 mod players;
 mod ports;
 mod process;

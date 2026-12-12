@@ -387,6 +387,7 @@ fn refused_remotely(
         | Request::SetProperties { .. }
         | Request::UpdateSettings { .. }
         | Request::PlayerHistory { .. }
+        | Request::PlayerOverview { .. }
         | Request::PlayerAction { .. }
         | Request::ContentUpdates { .. }
         | Request::UpdateContent { .. }
@@ -501,6 +502,12 @@ const fn calls_online_service(req: &Request) -> bool {
             | Request::SearchModpacks { .. }
             | Request::ListVersions { .. }
     )
+}
+
+/// Ajout d'un joueur dans une liste d'un serveur arrêté : l'UUID peut venir de Mojang.
+fn asks_mojang(m: &Manager, req: &Request) -> bool {
+    matches!(req, Request::PlayerAction { server, action, .. }
+        if action.adds_entry() && m.detail(server).is_ok_and(|d| !d.summary.state.is_alive()))
 }
 
 fn too_many_requests() -> Value {
@@ -859,7 +866,11 @@ fn answer(
                 if Role::Operator.allows(&req) { Role::Operator } else { Role::Admin }.label()
             )
         }),
-        Ok(req) if grant.role != Role::Admin && calls_online_service(&req) && !online.allow() => {
+        Ok(req)
+            if grant.role != Role::Admin
+                && (calls_online_service(&req) || asks_mojang(m, &req))
+                && !online.allow() =>
+        {
             too_many_requests()
         }
         Ok(req) => {
