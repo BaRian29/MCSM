@@ -86,11 +86,11 @@ impl PackFile {
     }
 
     pub fn size_label(&self) -> String {
-        let mib = self.bytes.len() / 1024 / 1024;
-        if mib == 0 {
-            trf!("{} Kio", "{} KiB", self.bytes.len() / 1024)
-        } else {
-            trf!("{mib} Mio", "{mib} MiB")
+        let bytes = self.bytes.len();
+        match bytes {
+            0..1024 => trf!("{bytes} o", "{bytes} B"),
+            1024..1_048_576 => trf!("{} Kio", "{} KiB", bytes / 1024),
+            _ => trf!("{} Mio", "{} MiB", bytes / 1_048_576),
         }
     }
 

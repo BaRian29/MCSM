@@ -230,6 +230,14 @@ mcsm schedule run <serveur> t2
 mcsm schedule remove <serveur> t2
 ```
 
+## Fichiers des serveurs (onglet « Fichiers »)
+
+Sur PC (serveur local ou hôte distant) et sur Android, l'onglet **Fichiers** parcourt le dossier du serveur. Touche un fichier texte pour le lire ; avec un code **Admin** (ou sur le PC local), modifie-le puis **Enregistrer**, crée un **Nouveau fichier** dans le dossier affiché, ou **Supprimer…** après confirmation. Redémarre le serveur pour qu'il relise sa configuration.
+
+- Les règles sont celles de l'hôte (voir [Fichiers et paramètres des serveurs](#fichiers-et-paramètres-des-serveurs)) : texte de 1 Mio au plus, `mcsm.toml`, `libraries/` et les identifiants Hytale en lecture seule ou inaccessibles, ancienne version copiée dans l'historique, case « Autoriser la modification des fichiers à distance » sur l'hôte.
+- Si le fichier a changé depuis son ouverture (le serveur ou quelqu'un d'autre l'a réécrit), MCSM refuse d'enregistrer : ferme-le et rouvre-le. Un nouveau fichier ne remplace jamais un fichier existant.
+- Avec un code Lecture ou Opérateur, les fichiers sont en lecture seule et leurs secrets (mots de passe, jetons) restent masqués.
+
 ## Intégration Claude
 
 ### 1. L'onglet « Claude » dans l'application
@@ -365,11 +373,17 @@ Sans « Déplacer », l’original reste sur le PC source. L’import crée un n
 
 `crates/mcsm-android` est un client mobile de l'accès distant. Le téléphone ne fait tourner aucun serveur : il se connecte à ton PC hôte exactement comme un autre PC client (même protocole, même TLS épinglé, même jeton Argon2id, même rôle appliqué par l'hôte).
 
-**Fonctions** : appairage (adresse → empreinte à comparer → code), plusieurs hôtes, liste des serveurs (état, joueurs), console en direct avec envoi de commandes et commandes rapides, démarrer / arrêter / redémarrer / tuer, ressources et diagnostic du lag (choix des cœurs pour les codes Admin), EULA, mémoire et redémarrage automatique, `server.properties` (seules les clés modifiées sont envoyées), mods et plugins (activer, retirer, installer depuis Modrinth), sauvegardes, tâches en cours, et pour Hytale : authentification du serveur, port et mode de lancement, mise à jour (codes Admin). Les boutons non permis par le rôle du code sont grisés, et un code révoqué propose d'oublier l'hôte. L'interface reste hors de la barre d'état et de la barre de navigation : la zone visible est lue auprès d'Android à chaque image (rotation, clavier), avec des marges par défaut (40 pt en haut, 48 pt en bas) si le téléphone affiche l'application bord à bord.
+**Fonctions** : appairage (adresse → empreinte à comparer → code), plusieurs hôtes, liste des serveurs (état, joueurs), console en direct avec envoi de commandes et commandes rapides, démarrer / arrêter / redémarrer / tuer, ressources et diagnostic du lag (choix des cœurs pour les codes Admin), EULA, mémoire et redémarrage automatique, `server.properties` (seules les clés modifiées sont envoyées), mods et plugins (activer, retirer, installer depuis Modrinth), fichiers des serveurs, sauvegardes, tâches en cours, et pour Hytale : authentification du serveur, port et mode de lancement, mise à jour (codes Admin). Les boutons non permis par le rôle du code sont grisés, et un code révoqué propose d'oublier l'hôte. L'interface reste hors de la barre d'état et de la barre de navigation : la zone visible est lue auprès d'Android à chaque image (rotation, clavier), avec des marges par défaut (40 pt en haut, 48 pt en bas) si le téléphone affiche l'application bord à bord.
 
 ### Créer un serveur depuis Android
 
 Ouvre un PC appairé avec un code **Admin** et touche **Créer un serveur**, même si la liste des serveurs est vide. Choisis Minecraft (Vanilla, Paper, Fabric, Forge ou NeoForge), Hytale ou un modpack Modrinth. Sélectionne la version ou le canal, puis vérifie le nom, la mémoire et les réglages Java. Pour Minecraft et Hytale, tu peux préciser le port ou laisser l’hôte le choisir.
+
+**Fichier .mrpack** : choisis ce type dans l'assistant, puis :
+- colle le **lien de téléchargement** (`https://`) : le téléphone télécharge le fichier lui-même, puis l'envoie au PC ;
+- ou, depuis Fichiers ou les téléchargements du navigateur, **ouvre le `.mrpack` avec MCSM** (ou Partager → MCSM). Une carte « Modpack reçu » apparaît sur la liste des serveurs du PC ouvert. Android ne transmet le fichier qu'au lancement : si MCSM était déjà ouvert, ferme-le d'abord depuis les applications récentes.
+
+Le téléphone vérifie que c'est un modpack Modrinth lisible (100 Mio au plus) ; le PC refait toutes les vérifications à l'import.
 
 Pour **supprimer** un serveur arrêté, ouvre son onglet **Configuration** avec un code Admin, touche **Supprimer…** et retape son nom exact. La case **Supprimer aussi ses fichiers (mondes compris)** est décochée par défaut : sans elle, le serveur est seulement retiré de MCSM, comme sur le PC.
 
@@ -494,7 +508,7 @@ crates/
 - Les modpacks Quilt ne sont pas supportés.
 - La détection des joueurs Hytale dépend du format des journaux. MCSM repère l’URL du téléchargeur par heuristique (`user_code=`). Le téléchargeur officiel n'existe qu'en x86_64 et arm64.
 - Les vieux Forge (< 1.17) se lancent via leur jar universel ; ils exigent Java 8 exactement (téléchargé automatiquement à la création, ou depuis l'onglet Configuration).
-- Les fichiers `.mrpack` locaux, l’édition directe des fichiers et l’onglet Claude restent sur PC. Android importe les modpacks du catalogue Modrinth. L'APK cible les téléphones ARM 64 bits (Android 8 et plus).
+- L’onglet Claude reste sur PC. Sur Android, « Ouvrir avec MCSM » ne transmet un `.mrpack` que si MCSM n'était pas déjà ouvert (l'activité native d'Android ne reçoit pas les fichiers suivants). L'APK cible les téléphones ARM 64 bits (Android 8 et plus).
 
 ## Licence
 

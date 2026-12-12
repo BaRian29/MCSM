@@ -75,10 +75,15 @@ fn open(path: &Path) -> Result<zip::ZipArchive<std::fs::File>> {
     Ok(zip::ZipArchive::new(file)?)
 }
 
+/// Taille maximale de `modrinth.index.json` décompressé : les vrais index font quelques
+/// centaines de Kio, une archive piégée pourrait en annoncer des Gio.
+const MAX_INDEX: u64 = 8 * 1024 * 1024;
+
 fn read_index<R: Read + std::io::Seek>(archive: &mut zip::ZipArchive<R>) -> Result<Index> {
     let mut text = String::new();
     archive
         .by_name("modrinth.index.json")?
+        .take(MAX_INDEX.saturating_add(1))
         .read_to_string(&mut text)
         .map_err(|e| {
             Error::Invalid(trf!(
@@ -86,6 +91,13 @@ fn read_index<R: Read + std::io::Seek>(archive: &mut zip::ZipArchive<R>) -> Resu
                 "unreadable modrinth.index.json: {e}"
             ))
         })?;
+    if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_INDEX {
+        return Err(Error::Invalid(trf!(
+            "modrinth.index.json trop gros (plus de {} Mio)",
+            "modrinth.index.json too large (more than {} MiB)",
+            MAX_INDEX / 1024 / 1024
+        )));
+    }
     serde_json::from_str(&text).map_err(|source| Error::Json {
         context: "modrinth.index.json".into(),
         source,
@@ -373,6 +385,27 @@ pub fn download_from_modrinth(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_oversized_index_is_refused_without_reading_it_whole() {
+        use std::io::Write as _;
+        // Index valide, gonflé d'espaces : quelques Kio compressés, plus de 20 Mio décompressés.
+        let mut index = String::from(
+            r#"{"formatVersion":1,"game":"minecraft","versionId":"1","name":"Bombe","files":[],"dependencies":{"minecraft":"1.21.1","fabric-loader":"0.16.5"}"#,
+        );
+        index.push_str(&" ".repeat(20 * 1024 * 1024));
+        index.push('}');
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file(
+            "modrinth.index.json",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(index.as_bytes()).unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        assert!(bytes.len() < 1024 * 1024, "{}", bytes.len());
+        assert!(inspect_bytes(&bytes).is_err());
+    }
 
     #[test]
     fn rejects_path_traversal() {
