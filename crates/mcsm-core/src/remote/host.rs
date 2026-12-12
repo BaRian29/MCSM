@@ -349,6 +349,16 @@ fn refused_remotely(
                 "this server was backed up less than 10 minutes ago: try again later (no limit for Admin codes)"
             ))
         }
+        Request::PrepareMigration { .. }
+        | Request::ReadMigration { .. }
+        | Request::ReleaseMigration { .. }
+            if !settings.allow_migration =>
+        {
+            Some(tr!(
+                "l’hôte n’autorise pas le transfert de serveurs (Paramètres → Ce PC comme hôte)",
+                "the host does not allow server transfers (Settings → This PC as host)"
+            ))
+        }
         r if r.is_file_op() && !settings.allow_files => Some(tr!(
             "l'hôte n'autorise pas l'accès aux fichiers à distance (Paramètres → Ce PC comme hôte)",
             "the host does not allow remote file access (Settings → This PC as host)"
@@ -410,6 +420,9 @@ fn refused_remotely(
         | Request::DeleteServer { .. }
         | Request::ImportMrpackData { .. }
         | Request::AddContentFile { .. }
+        | Request::PrepareMigration { .. }
+        | Request::ReadMigration { .. }
+        | Request::ReleaseMigration { .. }
         | Request::HytaleLogin { .. }
         | Request::ConfigureHytale { .. }
         | Request::UpdateHytale { .. }
@@ -832,7 +845,9 @@ fn answer(
     match control::parse_request(line) {
         Ok(Request::WhoAmI) => json!({"ok": true, "data": crate::remote::Session {
             grant: grant.clone(),
-            features: crate::remote::FEATURES.iter().map(|f| (*f).to_owned()).collect(),
+            features: crate::remote::FEATURES.iter().copied()
+                .filter(|&f| f != "migration" || (current.allow_files && current.allow_migration && grant.role == Role::Admin))
+                .map(str::to_owned).collect(),
         }}),
         Ok(req) if !grant.role.allows(&req) => json!({
             "ok": false,
@@ -972,6 +987,97 @@ mod tests {
     use super::*;
     use std::io::Write as _;
 
+    use crate::remote::{Client, Profile, Session, verifier_of};
+
+    fn admin_client(m: &Arc<Manager>) -> (Listener, Client) {
+        m.update_global(|g| {
+            g.remote.enabled = true;
+            g.remote.bind = "127.0.0.1:0".into();
+            g.remote.verifier = verifier_of(&[1; 32]);
+        })
+        .unwrap();
+        let listener = serve(m).unwrap();
+        let profile = Profile {
+            name: "test".into(),
+            address: listener.addr.to_string(),
+            fingerprint: listener.fingerprint.clone(),
+            token: "01".repeat(32),
+            role: None,
+        };
+        let client = Client::connect(&profile, Some(Duration::from_secs(5))).unwrap();
+        (listener, client)
+    }
+
+    #[test]
+    fn upgrading_an_existing_host_does_not_enable_whole_server_exports() {
+        let (_root, m, _) = crate::manager::tests::test_server();
+        let (_listener, mut client) = admin_client(&m);
+        let prepare = Request::PrepareMigration {
+            server: "test".into(),
+        };
+        let result = client.call(&prepare);
+        assert!(
+            result.is_err(),
+            "un code Admin existant peut exporter toutes les données"
+        );
+        let wire = client.call(&Request::WhoAmI).unwrap();
+        assert!(
+            !serde_json::from_value::<Session>(wire)
+                .unwrap()
+                .supports("migration")
+        );
+    }
+
+    #[test]
+    fn migration_requires_admin_and_live_file_access_for_every_chunk() {
+        let (_root, m, _) = crate::manager::tests::test_server();
+        m.update_global(|g| g.remote.allow_migration = true)
+            .unwrap();
+        let (_listener, mut client) = admin_client(&m);
+        let advertised = |client: &mut Client| {
+            serde_json::from_value::<Session>(client.call(&Request::WhoAmI).unwrap())
+                .unwrap()
+                .supports("migration")
+        };
+        assert!(advertised(&mut client));
+        let prepare = Request::PrepareMigration {
+            server: "test".into(),
+        };
+        let manifest: crate::transfer::Manifest =
+            serde_json::from_value(client.call(&prepare).unwrap()).unwrap();
+        let read = Request::ReadMigration {
+            server: "test".into(),
+            sha256: manifest.sha256.clone(),
+            offset: 0,
+        };
+        let release = Request::ReleaseMigration {
+            server: "test".into(),
+            sha256: manifest.sha256,
+        };
+        for (role, files, migration) in [
+            (Role::Admin, true, false),
+            (Role::Admin, false, true),
+            (Role::Viewer, true, true),
+            (Role::Operator, true, true),
+        ] {
+            m.update_global(|g| {
+                g.remote.set_role("initial", role);
+                g.remote.allow_files = files;
+                g.remote.allow_migration = migration;
+            })
+            .unwrap();
+            assert!(!advertised(&mut client));
+            for req in [&prepare, &read, &release] {
+                assert!(client.call(req).is_err());
+            }
+        }
+        m.update_global(|g| g.remote.set_role("initial", Role::Admin))
+            .unwrap();
+        assert!(client.call(&read).unwrap().is_string());
+        assert!(client.call(&release).unwrap().is_null());
+        assert!(client.call(&read).is_err());
+    }
+
     #[test]
     fn mod_update_checks_share_the_online_service_budget() {
         let (_root, manager, _) = crate::manager::tests::test_server();
@@ -1064,24 +1170,9 @@ mod tests {
 
     #[test]
     fn open_session_checks_permissions_on_disk_and_fails_closed() {
-        use crate::remote::{Client, Profile, verifier_of};
         let root = tempfile::tempdir().unwrap();
         let m = Manager::open(crate::Paths::rooted(root.path())).unwrap();
-        m.update_global(|g| {
-            g.remote.enabled = true;
-            g.remote.bind = "127.0.0.1:0".into();
-            g.remote.verifier = verifier_of(&[1; 32]);
-        })
-        .unwrap();
-        let listener = serve(&m).unwrap();
-        let profile = Profile {
-            name: "test".into(),
-            address: listener.addr.to_string(),
-            fingerprint: listener.fingerprint.clone(),
-            token: "01".repeat(32),
-            role: None,
-        };
-        let mut client = Client::connect(&profile, Some(Duration::from_secs(5))).unwrap();
+        let (_listener, mut client) = admin_client(&m);
         client.call(&Request::ClearJobs).unwrap();
         m.update_global(|g| g.remote.set_role("initial", Role::Viewer))
             .unwrap();

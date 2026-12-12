@@ -144,6 +144,7 @@ impl Manager {
             )));
         }
         let (id, mut entry) = self.entry(key)?;
+        self.ensure_not_restoring(&id)?;
         entry.config.cpu = cpu;
         registry::save_config(&entry.dir, &entry.config)?;
         if let Some(e) = lock(&self.registry).get_mut(&id) {

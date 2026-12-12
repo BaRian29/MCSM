@@ -1,7 +1,7 @@
 //! Registre des serveurs connus : dossiers gérés + serveurs importés.
 
 use crate::trf;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -128,6 +128,8 @@ pub struct Entry {
 #[derive(Debug, Default)]
 pub struct Registry {
     entries: BTreeMap<ServerId, Entry>,
+    /// Réservés avant une installation ou un changement de port, jusqu'à la publication.
+    pub(crate) pending_ports: HashSet<u16>,
 }
 
 impl Registry {

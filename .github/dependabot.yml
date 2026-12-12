@@ -10,10 +10,10 @@ updates:
     schedule:
       interval: weekly
       day: monday
-    # Chaîne d'approvisionnement : une version n'est proposée qu'après 7 jours de publication
-    # (le temps qu'une version piégée soit repérée et retirée de crates.io).
+    # Même délai que Cargo pour les mises à jour de version. Les correctifs de sécurité
+    # proposés par Dependabot restent exemptés de ce délai.
     cooldown:
-      default-days: 7
+      default-days: 4
     groups:
       # Une seule pull request pour toutes les mises à jour mineures et correctives.
       cargo-minor-patch:
@@ -28,7 +28,7 @@ updates:
       interval: weekly
       day: monday
     cooldown:
-      default-days: 7
+      default-days: 4
     groups:
       actions:
         patterns: ["*"]

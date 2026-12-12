@@ -138,8 +138,8 @@ impl Manager {
         let busy = lock(&self.backups_running);
         if busy.contains(&id) {
             return Err(Error::Invalid(trf!(
-                "une sauvegarde ou une restauration de « {} » est en cours : attends qu'elle se termine",
-                "a backup or restore of “{}” is running: wait for it to finish",
+                "une opération sur les fichiers de « {} » est en cours : attends qu'elle se termine",
+                "a file operation on “{}” is running: wait for it to finish",
                 entry.config.name
             )));
         }

@@ -26,5 +26,9 @@ base64.workspace = true
 # Arrêt propre des serveurs quand MCSM reçoit SIGTERM / SIGINT / SIGHUP.
 signal-hook = "0.4"
 
+[dev-dependencies]
+tempfile.workspace = true
+mcsm-widgets = { workspace = true, features = ["ui-tests"] }
+
 [lints]
 workspace = true

@@ -493,6 +493,9 @@ impl Redaction {
             | Request::DeleteServer { .. }
             | Request::ImportMrpackData { .. }
             | Request::AddContentFile { .. }
+            | Request::PrepareMigration { .. }
+            | Request::ReadMigration { .. }
+            | Request::ReleaseMigration { .. }
             | Request::HytaleLogin { .. }
             | Request::ConfigureHytale { .. }
             | Request::UpdateHytale { .. }

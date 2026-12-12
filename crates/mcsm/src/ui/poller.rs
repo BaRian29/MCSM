@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use mcsm_core::manager::JobInfo;
 use mcsm_core::model::ServerSummary;
+use mcsm_core::remote::Session;
 use mcsm_core::sync::lock;
 
 use crate::target::Target;
@@ -14,6 +15,33 @@ use crate::target::Target;
 pub struct Poll {
     pub servers: Result<Vec<ServerSummary>, String>,
     pub jobs: Vec<JobInfo>,
+    pub session: Option<Session>,
+}
+
+impl Poll {
+    fn read(target: &Target, cached: &mut Option<(Instant, Session)>) -> Self {
+        let servers = target.list().map_err(|e| e.to_string());
+        let jobs = if servers.is_ok() {
+            // L'hôte peut modifier les droits d'une session déjà ouverte.
+            if let Target::Remote(link) = target
+                && cached
+                    .as_ref()
+                    .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(12))
+            {
+                *cached = link.session().ok().map(|session| (Instant::now(), session));
+            }
+            target.jobs()
+        } else {
+            // Retirer les droits hors ligne et les relire dès la reconnexion.
+            *cached = None;
+            Vec::new()
+        };
+        Self {
+            servers,
+            jobs,
+            session: cached.as_ref().map(|(_, s)| s.clone()),
+        }
+    }
 }
 
 enum Work {
@@ -35,17 +63,13 @@ impl Poller {
         let out = Arc::downgrade(&latest);
         std::thread::spawn(move || {
             let mut last = None;
+            let mut session = None;
             while out.strong_count() > 0 {
                 let elapsed = last.map_or(period, |t: Instant| t.elapsed());
                 if elapsed >= period {
-                    let servers = target.list().map_err(|e| e.to_string());
-                    let jobs = if servers.is_ok() {
-                        target.jobs()
-                    } else {
-                        Vec::new()
-                    };
+                    let poll = Poll::read(&target, &mut session);
                     let Some(slot) = out.upgrade() else { break };
-                    *lock(&slot) = Some(Poll { servers, jobs });
+                    *lock(&slot) = Some(poll);
                     last = Some(Instant::now());
                     ctx.request_repaint();
                     continue;
@@ -172,8 +196,61 @@ impl<T: Send + Sync + 'static> Refresh<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::App;
     use mcsm_core::remote::{Link, Profile};
+    use mcsm_core::{Manager, Paths, remote};
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn wait_for_connection(app: &mut App, online: bool) {
+        app.refresh(true);
+        let start = Instant::now();
+        while app.target_error.is_none() != online {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "hôte non actualisé"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            app.refresh(false);
+        }
+    }
+
+    #[test]
+    fn reconnect_restores_permissions_without_reselecting_the_host() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Paths::rooted(root.path())).unwrap();
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, Arc::clone(&manager), None);
+        manager
+            .update_global(|g| {
+                g.remote.bind = "127.0.0.1:0".into();
+                g.remote.verifier = remote::verifier_of(&[1; 32]);
+                g.remote.allow_files = true;
+                g.remote.allow_migration = true;
+            })
+            .unwrap();
+        // L'hôte refuse la première connexion puis devient joignable sans changer de cible.
+        let listener = remote::serve(&manager).unwrap();
+        app.set_target(Target::Remote(Arc::new(Link::new(Profile {
+            name: "test".into(),
+            address: listener.addr.to_string(),
+            fingerprint: listener.fingerprint.clone(),
+            token: "01".repeat(32),
+            role: None,
+        }))));
+        wait_for_connection(&mut app, false);
+        manager.update_global(|g| g.remote.enabled = true).unwrap();
+        wait_for_connection(&mut app, true);
+        let recovered = app
+            .session
+            .as_ref()
+            .is_some_and(|s| s.grant.role == remote::Role::Admin && s.supports("migration"));
+        manager.update_global(|g| g.remote.enabled = false).unwrap();
+        wait_for_connection(&mut app, false);
+        assert!(recovered, "la liste est revenue sans les droits de l'hôte");
+        assert!(!app.can("create_server") && !app.supports("migration"));
+        app.set_target(Target::Local(manager));
+        assert!(app.can("create_server") && app.supports("schedule"));
+    }
 
     #[test]
     fn discarded_view_does_not_read_its_old_server() {

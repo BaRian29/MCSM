@@ -6,8 +6,9 @@
 use super::{Manager, is_hytale, lock};
 use crate::error::{Error, Result};
 use crate::model::{HYTALE_DEFAULT_PORT, ServerId};
-use crate::registry::Entry;
-use crate::trf;
+use crate::registry::{Entry, Registry};
+use crate::{tr, trf};
+use std::collections::HashSet;
 
 /// Port par défaut d'un serveur Minecraft.
 pub const MINECRAFT_DEFAULT_PORT: u16 = 25565;
@@ -44,36 +45,114 @@ pub(super) fn configured_port(entry: &Entry) -> Result<Option<u16>> {
         .transpose()
 }
 
-impl Manager {
-    /// Premier conflit parmi les serveurs concernés. Au démarrage, ignorer les
-    /// serveurs arrêtés avant de lire leur configuration.
-    fn port_user(&self, port: u16, include: impl Fn(&ServerId) -> bool) -> Result<Option<String>> {
-        for (id, entry) in lock(&self.registry).iter() {
-            if include(id) && game_port(entry)? == port {
-                return Ok(Some(entry.config.name.clone()));
-            }
+const fn default_port(hytale: bool) -> u16 {
+    if hytale {
+        HYTALE_DEFAULT_PORT
+    } else {
+        MINECRAFT_DEFAULT_PORT
+    }
+}
+
+fn first_free(hytale: bool, used: &HashSet<u16>) -> Result<u16> {
+    (default_port(hytale)..=u16::MAX)
+        .find(|p| !used.contains(p))
+        .ok_or_else(|| {
+            Error::Invalid(tr!("aucun port de jeu disponible", "no game port available").into())
+        })
+}
+
+fn used_ports(registry: &Registry) -> Result<HashSet<u16>> {
+    let mut used = registry.pending_ports.clone();
+    for (_, entry) in registry.iter() {
+        used.insert(game_port(entry)?);
+    }
+    Ok(used)
+}
+
+/// À l'import d'une copie, ne proposer un autre port qu'en cas de conflit. L'appelant
+/// garde le verrou du registre jusqu'à publication pour réserver ce port.
+pub(super) fn replacement_port(registry: &Registry, entry: &Entry) -> Result<Option<u16>> {
+    let used = used_ports(registry)?;
+    let requested = game_port(entry)?;
+    if requested != 0 && !used.contains(&requested) {
+        return Ok(None);
+    }
+    first_free(is_hytale(entry), &used).map(Some)
+}
+
+/// Premier conflit parmi les serveurs concernés. Au démarrage, ignorer les
+/// serveurs arrêtés avant de lire leur configuration.
+fn port_user(
+    registry: &Registry,
+    port: u16,
+    include: impl Fn(&ServerId) -> bool,
+) -> Result<Option<&str>> {
+    for (id, entry) in registry.iter() {
+        if include(id) && game_port(entry)? == port {
+            return Ok(Some(&entry.config.name));
         }
-        Ok(None)
+    }
+    Ok(None)
+}
+
+/// Le registre reste accessible pendant le téléchargement et l'autorisation Hytale.
+/// La réservation disparaît aussi en cas d'échec.
+#[must_use = "garder la réservation jusqu’à l’enregistrement du serveur"]
+pub(super) struct PortReservation<'a> {
+    manager: &'a Manager,
+    pub(super) port: u16,
+}
+
+impl Drop for PortReservation<'_> {
+    fn drop(&mut self) {
+        lock(&self.manager.registry)
+            .pending_ports
+            .remove(&self.port);
+    }
+}
+
+impl Manager {
+    pub(super) fn reserve_auto_port(&self, hytale: bool) -> Result<PortReservation<'_>> {
+        let mut registry = lock(&self.registry);
+        let port = first_free(hytale, &used_ports(&registry)?)?;
+        registry.pending_ports.insert(port);
+        drop(registry);
+        Ok(PortReservation {
+            manager: self,
+            port,
+        })
     }
 
-    /// Refuse un port déjà attribué à un autre serveur.
-    ///
-    /// # Errors
-    /// Port 0, ou port utilisé par un autre serveur.
-    pub(super) fn ensure_port_free(&self, port: u16, except: Option<&ServerId>) -> Result<()> {
+    /// Vérifier et réserver sous le même verrou que la publication d'une copie.
+    pub(super) fn reserve_port(
+        &self,
+        port: u16,
+        except: Option<&ServerId>,
+    ) -> Result<PortReservation<'_>> {
         if port == 0 {
             return Err(Error::Invalid(trf!(
                 "port {port} invalide",
                 "port {port} is invalid"
             )));
         }
-        if let Some(name) = self.port_user(port, |id| Some(id) != except)? {
+        let mut registry = lock(&self.registry);
+        if let Some(name) = port_user(&registry, port, |id| Some(id) != except)? {
             return Err(Error::Invalid(trf!(
                 "le port {port} est déjà utilisé par le serveur « {name} » : choisis-en un autre",
                 "port {port} is already used by server “{name}”: choose another one"
             )));
         }
-        Ok(())
+        if !registry.pending_ports.insert(port) {
+            return Err(Error::Invalid(trf!(
+                "le port {port} est déjà réservé",
+                "port {port} is already reserved"
+            )));
+        }
+        drop(registry);
+        Ok(PortReservation {
+            manager: self,
+            port,
+        })
     }
 
     /// Refuse de démarrer un serveur si un autre serveur **en marche** occupe son port
@@ -87,9 +166,9 @@ impl Manager {
         entry: &Entry,
     ) -> Result<()> {
         let port = game_port(entry)?;
-        if let Some(name) =
-            self.port_user(port, |other| other != id && self.state(other).is_alive())?
-        {
+        if let Some(name) = port_user(&lock(&self.registry), port, |other| {
+            other != id && self.state(other).is_alive()
+        })? {
             return Err(Error::Invalid(trf!(
                 "le port {port} est déjà utilisé par le serveur « {name} », démarré : change le port de « {} » (server-port ou options Hytale)",
                 "port {port} is already used by the running server “{name}”: change the port of “{}” (server-port or Hytale options)",
@@ -102,30 +181,30 @@ impl Manager {
     /// Suggestion à partir des ports connus. Valider le choix avant de l'affecter.
     #[must_use]
     pub fn free_port(&self, hytale: bool) -> u16 {
-        let start = if hytale {
-            HYTALE_DEFAULT_PORT
-        } else {
-            MINECRAFT_DEFAULT_PORT
-        };
-        let used: std::collections::HashSet<u16> = lock(&self.registry)
+        let registry = lock(&self.registry);
+        let used = registry
             .iter()
             .filter_map(|(_, e)| game_port(e).ok())
+            .chain(registry.pending_ports.iter().copied())
             .collect();
-        (start..=u16::MAX)
-            .find(|p| !used.contains(p))
-            .unwrap_or(start)
+        drop(registry);
+        first_free(hytale, &used).unwrap_or_else(|_| default_port(hytale))
     }
 
     /// Port libre pour un serveur fraîchement importé (modpack) : remplace un `server-port`
     /// déjà pris par le premier port libre.
     pub(super) fn reassign_port_if_taken(&self, id: &ServerId, entry: &Entry) -> Result<()> {
-        if is_hytale(entry)
-            || self
-                .port_user(game_port(entry)?, |other| other != id)?
-                .is_none()
+        if is_hytale(entry) {
+            return Ok(());
+        }
+        let port = game_port(entry)?;
+        let registry = lock(&self.registry);
+        if !registry.pending_ports.contains(&port)
+            && port_user(&registry, port, |other| other != id)?.is_none()
         {
             return Ok(());
         }
+        drop(registry);
         let port = self.free_port(false);
         self.set_properties(&id.0, &[("server-port".to_owned(), port.to_string())])
     }
@@ -180,7 +259,7 @@ mod tests {
         let (_root, m, dir) = crate::manager::tests::test_server();
         let (id, entry) = m.entry("test").unwrap();
         assert!(m.ensure_port_available_to_start(&id, &entry).is_ok());
-        assert!(m.ensure_port_free(MINECRAFT_DEFAULT_PORT, None).is_err());
+        assert!(m.reserve_port(MINECRAFT_DEFAULT_PORT, None).is_err());
         let file = dir.join("server.properties");
         let text = format!(
             "server-port=23456\n#{}",
@@ -188,10 +267,10 @@ mod tests {
         );
         std::fs::write(&file, text).unwrap();
         assert!(m.ensure_port_available_to_start(&id, &entry).is_err());
-        assert!(m.ensure_port_free(23456, None).is_err());
+        assert!(m.reserve_port(23456, None).is_err());
         std::fs::write(&file, "server-port=25566\nserver-port=23456").unwrap();
-        assert!(m.ensure_port_free(23456, None).is_err());
-        assert!(m.ensure_port_free(25566, None).is_ok());
+        assert!(m.reserve_port(23456, None).is_err());
+        assert!(m.reserve_port(25566, None).is_ok());
     }
 
     #[test]
@@ -216,7 +295,7 @@ mod tests {
         // Premier port libre : 25566 (25565 pris par alpha, 25570 par beta).
         assert_eq!(m.free_port(false), 25566);
         assert_eq!(m.free_port(true), HYTALE_DEFAULT_PORT);
-        assert!(m.ensure_port_free(0, None).is_err());
+        assert!(m.reserve_port(0, None).is_err());
         drop(std::fs::remove_dir_all(root));
     }
 }

@@ -1,8 +1,8 @@
-# Comme Dependabot, attendre sept jours avant de choisir une nouvelle version.
+# Comme Dependabot, attendre quatre jours avant de choisir une nouvelle version.
 # Cargo ≥ 1.100. Les versions déjà verrouillées restent utilisables.
 # Correctif urgent vérifié : cargo update -p <crate> --precise <version> --config 'resolver.incompatible-publish-age="allow"'
 [registry]
-global-min-publish-age = "7 days"
+global-min-publish-age = "4 days"
 
 [resolver]
 incompatible-publish-age = "deny"

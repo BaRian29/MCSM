@@ -329,6 +329,25 @@ impl Client {
         self.write(req)?;
         control::parse_wire(&self.read()?)
     }
+
+    /// Le dialogue de transfert peut réveiller une lecture bloquée sur sa propre connexion.
+    pub(super) fn interrupt_handle(&self) -> Result<TcpStream> {
+        self.stream
+            .get_ref()
+            .sock
+            .try_clone()
+            .map_err(|e| Error::Remote(e.to_string()))
+    }
+
+    /// Connexion dédiée : adapter le délai d'inactivité à chaque phase du transfert.
+    pub(super) fn call_with_timeout(&mut self, req: &Request, timeout: Duration) -> Result<Value> {
+        let socket = &self.stream.get_ref().sock;
+        socket
+            .set_read_timeout(Some(timeout))
+            .and_then(|()| socket.set_write_timeout(Some(timeout)))
+            .map_err(|e| Error::Remote(e.to_string()))?;
+        self.call(req)
+    }
 }
 
 /// Lien réutilisable vers un hôte : connexion rapide partagée + connexions dédiées aux tâches longues.
@@ -457,6 +476,7 @@ const fn safe_to_retry(req: &Request) -> bool {
             | Request::ListJobs
             | Request::ListFiles { .. }
             | Request::ReadFile { .. }
+            | Request::ReadMigration { .. }
             | Request::GetMetrics { .. }
             | Request::CpuTopology
             | Request::WhoAmI
@@ -557,6 +577,26 @@ mod tests {
             assert_eq!(safe_to_retry(&req), retry, "{request}");
             assert_eq!(serde_json::to_value(req).unwrap(), request);
         }
+    }
+
+    #[test]
+    fn migration_retries_only_chunk_reads() {
+        let server = "test".to_owned();
+        let sha256 = "01".repeat(32);
+        let prepare = Request::PrepareMigration {
+            server: server.clone(),
+        };
+        let read = Request::ReadMigration {
+            server: server.clone(),
+            sha256: sha256.clone(),
+            offset: 0,
+        };
+        let release = Request::ReleaseMigration { server, sha256 };
+        for req in [&prepare, &read, &release] {
+            assert!(req.needs_host() && req.is_file_op());
+        }
+        assert!(safe_to_retry(&read));
+        assert!(!safe_to_retry(&prepare) && !safe_to_retry(&release));
     }
 
     #[test]

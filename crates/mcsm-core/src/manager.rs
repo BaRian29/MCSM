@@ -27,6 +27,7 @@ mod config;
 mod content;
 mod hytale_ops;
 mod jobs;
+mod migration;
 mod players;
 mod ports;
 mod process;
@@ -34,6 +35,7 @@ mod runtime;
 mod sampler;
 mod scheduler;
 mod storage;
+mod transfer;
 
 pub use process::is_forbidden_in_command;
 pub use scheduler::{Entry as ScheduleEntry, Outcome as ScheduleOutcome, ScheduleView, TaskView};
@@ -45,6 +47,7 @@ const MAX_AUTO_RESTARTS: u32 = 3;
 
 pub(crate) use crate::sync::lock;
 pub use ports::MINECRAFT_DEFAULT_PORT;
+pub(crate) use storage::MIN_FREE_FOR_BACKUP;
 
 /// Statut d'une tâche de fond.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +113,8 @@ pub struct Manager {
     storage: Mutex<HashMap<ServerId, sampler::StorageSample>>,
     /// Serveurs dont une sauvegarde est en cours.
     backups_running: Mutex<std::collections::HashSet<ServerId>>,
+    /// Installations Modrinth en cours, indépendantes du démarrage et des sauvegardes.
+    installing_content: Mutex<std::collections::HashSet<ServerId>>,
     /// Serveurs en cours de restauration : leurs fichiers ne doivent pas être modifiés.
     restoring: Mutex<std::collections::HashSet<ServerId>>,
     /// Sérialise l'épinglage et la rotation (liste des sauvegardes épinglées).
@@ -175,6 +180,7 @@ impl Manager {
             live: Mutex::new(HashMap::new()),
             storage: Mutex::new(HashMap::new()),
             backups_running: Mutex::new(std::collections::HashSet::new()),
+            installing_content: Mutex::default(),
             restoring: Mutex::new(std::collections::HashSet::new()),
             pins: Mutex::new(()),
             content_writes: Mutex::new(()),

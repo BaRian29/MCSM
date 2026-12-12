@@ -21,7 +21,7 @@ pub(super) fn read_config(dir: &std::path::Path, name: &str) -> Result<String> {
         .at(&path)
 }
 
-fn write_config(dir: &std::path::Path, name: &str, text: &str) -> Result<()> {
+pub(super) fn write_config(dir: &std::path::Path, name: &str, text: &str) -> Result<()> {
     if text.len() > crate::files::MAX_BYTES {
         return Err(Error::Invalid(trf!(
             "{name} dépasse 1 Mio",
@@ -104,15 +104,18 @@ impl Manager {
             )));
         }
         // Deux serveurs ne partagent jamais un port.
-        if let Some((_, value)) = changes.iter().rev().find(|(k, _)| k == "server-port") {
-            let port = value.trim().parse::<u16>().map_err(|_| {
-                Error::Invalid(trf!(
-                    "server-port : « {value} » n'est pas un port (1 à 65535)",
-                    "server-port: “{value}” is not a port (1 to 65535)"
-                ))
-            })?;
-            self.ensure_port_free(port, Some(&id))?;
-        }
+        let _reservation =
+            if let Some((_, value)) = changes.iter().rev().find(|(k, _)| k == "server-port") {
+                let port = value.trim().parse::<u16>().map_err(|_| {
+                    Error::Invalid(trf!(
+                        "server-port : « {value} » n'est pas un port (1 à 65535)",
+                        "server-port: “{value}” is not a port (1 to 65535)"
+                    ))
+                })?;
+                Some(self.reserve_port(port, Some(&id))?)
+            } else {
+                None
+            };
         let mut props = Properties::parse(&read_config(&entry.dir, "server.properties")?);
         for (k, v) in changes {
             props.set(k, v);
@@ -128,6 +131,7 @@ impl Manager {
     /// Serveur inconnu ou erreur d'écriture.
     pub fn update_settings(&self, key: &str, settings: Settings) -> Result<()> {
         let (id, mut entry) = self.entry(key)?;
+        self.ensure_not_restoring(&id)?;
         entry.config.memory = settings.memory;
         entry.config.java_path = settings.java_path.filter(|p| !p.as_os_str().is_empty());
         entry.config.jvm_args = settings.jvm_args;
