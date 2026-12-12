@@ -16,6 +16,16 @@ pub struct Live<T, E = String> {
 }
 
 impl<T: Send + 'static, E: Send + 'static> Live<T, E> {
+    /// Simule une réponse déjà reçue de l'hôte pour les tests d'interface.
+    #[cfg(test)]
+    pub fn loaded(value: T) -> Self {
+        Self {
+            value: Some(value),
+            fetched: Some(Instant::now()),
+            ..Self::once()
+        }
+    }
+
     /// Rechargée toutes les `period`.
     pub const fn every(period: Duration) -> Self {
         Self {
@@ -40,6 +50,15 @@ impl<T: Send + 'static, E: Send + 'static> Live<T, E> {
 
     /// Récupère le dernier résultat et relance le chargement s'il est dû.
     pub fn tick(&mut self, ctx: &Context, f: impl FnOnce() -> Result<T, E> + Send + 'static) {
+        self.tick_lazy(ctx, || Some(f));
+    }
+
+    /// Ne construit la requête que si elle est due. Si la connexion est occupée,
+    /// la prochaine image réévaluera la sélection courante sans mettre de fil en attente.
+    pub fn tick_lazy<F>(&mut self, ctx: &Context, build: impl FnOnce() -> Option<F>)
+    where
+        F: FnOnce() -> Result<T, E> + Send + 'static,
+    {
         match self.fetch.take() {
             Some(Ok(v)) => {
                 self.value = Some(v);
@@ -52,7 +71,7 @@ impl<T: Send + 'static, E: Send + 'static> Live<T, E> {
             && self
                 .fetched
                 .is_none_or(|t| self.period.is_some_and(|p| t.elapsed() >= p));
-        if due {
+        if due && let Some(f) = build() {
             self.fetched = Some(Instant::now());
             self.fetch = Task::spawn(ctx, f);
         }

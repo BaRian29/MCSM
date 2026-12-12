@@ -30,6 +30,9 @@ winit = { version = "0.30", default-features = false, features = ["android-nativ
 [target.'cfg(not(target_os = "android"))'.dependencies]
 eframe = { workspace = true, features = ["clipboard", "wayland", "x11"] }
 
+[dev-dependencies]
+mcsm-widgets = { workspace = true, features = ["ui-tests"] }
+
 [lints]
 workspace = true
 

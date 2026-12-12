@@ -1,9 +1,10 @@
 //! Connexion à un hôte MCSM et actions envoyées depuis l'interface.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use mcsm_core::control::Request;
 use mcsm_core::remote::{Link, Profile, Role, Session as HostSession};
+use mcsm_core::sync::lock;
 use serde::de::DeserializeOwned;
 
 use crate::task::Task;
@@ -30,50 +31,76 @@ impl From<mcsm_core::Error> for HostError {
 
 /// Hôte appairé (connexion TLS partagée, reconnexion automatique).
 #[derive(Debug, Clone)]
-pub struct Host(Arc<Link>);
+pub struct Host {
+    shared: Arc<Link>,
+    /// La consultation en ligne ne bloque ni les tâches ni l'authentification Hytale.
+    /// `None` tant qu'un chargement est en cours, même si sa page a été fermée.
+    catalog: Arc<Mutex<Option<Link>>>,
+}
 
 impl Host {
     pub fn new(profile: Profile) -> Self {
-        Self(Arc::new(Link::new(profile)))
+        Self {
+            shared: Arc::new(Link::new(profile.clone())),
+            catalog: Arc::new(Mutex::new(Some(Link::new(profile)))),
+        }
     }
 
     pub fn link(&self) -> Arc<Link> {
-        Arc::clone(&self.0)
+        Arc::clone(&self.shared)
     }
 
     pub fn name(&self) -> &str {
-        &self.0.profile.name
+        &self.shared.profile.name
     }
 
     pub fn address(&self) -> &str {
-        &self.0.profile.address
+        &self.shared.profile.address
     }
 
     /// Requête courte, réponse décodée.
     pub fn call<T: DeserializeOwned>(&self, req: &Request) -> Result<T, String> {
-        self.0.call_typed(req).map_err(|e| e.to_string())
+        self.shared.call_typed(req).map_err(|e| e.to_string())
+    }
+
+    /// Réserve la connexion du catalogue avant de lancer un fil. Le verrou ne
+    /// protège que le passage de la connexion, jamais l'attente de l'hôte.
+    pub fn catalog<T: DeserializeOwned>(
+        &self,
+        request: impl FnOnce() -> Request,
+    ) -> Option<impl FnOnce() -> Result<T, String> + Send + 'static> {
+        let link = lock(&self.catalog).take()?;
+        let slot = Arc::clone(&self.catalog);
+        let req = request();
+        Some(move || {
+            let result = link.call_typed(&req);
+            *lock(&slot) = Some(link);
+            result.map_err(|e| e.to_string())
+        })
     }
 
     /// Requête dont seul le succès compte. Les opérations longues (installation, sauvegarde,
     /// redémarrage) passent par une connexion dédiée pour ne pas bloquer la console.
     fn run(&self, req: &Request, long: bool) -> Result<(), String> {
         if long {
-            self.0.call_dedicated(req).map(drop)
+            self.shared.call_dedicated(req).map(drop)
         } else {
-            self.0.call(req).map(drop)
+            self.shared.call(req).map(drop)
         }
         .map_err(|e| e.to_string())
     }
 
     /// Droits accordés et fonctions proposées par l'hôte.
     pub fn session(&self) -> Result<HostSession, HostError> {
-        self.0.session().map_err(HostError::from)
+        self.shared.session().map_err(HostError::from)
     }
 }
 
 /// Ce qu'il faut recharger après une action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refresh {
+    /// Serveur créé ou modpack importé sur l'hôte.
+    Servers,
     /// État du serveur (démarrage, arrêt…).
     State,
     /// Mods / plugins installés.
@@ -140,7 +167,9 @@ impl Ops<'_> {
     pub fn send(&mut self, req: Request, ok: &str, refresh: Refresh) {
         let long = matches!(
             req,
-            Request::InstallContent { .. }
+            Request::CreateServer(_)
+                | Request::ImportModpack { .. }
+                | Request::InstallContent { .. }
                 | Request::Backup { .. }
                 | Request::RestoreBackup { .. }
                 | Request::RestartServer { .. }

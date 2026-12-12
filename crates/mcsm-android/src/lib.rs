@@ -7,6 +7,7 @@
 
 mod app;
 mod backups;
+mod create;
 mod host;
 mod hosts;
 mod hytale;
@@ -17,6 +18,8 @@ mod server;
 mod session;
 mod task;
 mod theme;
+#[cfg(test)]
+use mcsm_widgets::ui_test;
 
 pub use app::{App, SafeArea};
 

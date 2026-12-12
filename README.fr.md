@@ -342,6 +342,12 @@ Les logs (chat des joueurs), les fichiers de mods et les descriptions Modrinth s
 
 **Fonctions** : appairage (adresse → empreinte à comparer → code), plusieurs hôtes, liste des serveurs (état, joueurs), console en direct avec envoi de commandes et commandes rapides, démarrer / arrêter / redémarrer / tuer, ressources et diagnostic du lag (choix des cœurs pour les codes Admin), EULA, mémoire et redémarrage automatique, `server.properties` (seules les clés modifiées sont envoyées), mods et plugins (activer, retirer, installer depuis Modrinth), sauvegardes, tâches en cours, et pour Hytale : authentification du serveur, port et mode de lancement, mise à jour (codes Admin). Les boutons non permis par le rôle du code sont grisés, et un code révoqué propose d'oublier l'hôte. L'interface reste hors de la barre d'état et de la barre de navigation : la zone visible est lue auprès d'Android à chaque image (rotation, clavier), avec des marges par défaut (40 pt en haut, 48 pt en bas) si le téléphone affiche l'application bord à bord.
 
+### Créer un serveur depuis Android
+
+Ouvre un PC appairé avec un code **Admin** et touche **Créer un serveur**, même si la liste des serveurs est vide. Choisis Minecraft (Vanilla, Paper, Fabric, Forge ou NeoForge), Hytale ou un modpack Modrinth. Sélectionne la version ou le canal, puis vérifie le nom, la mémoire et les réglages Java. Pour Minecraft et Hytale, tu peux préciser le port ou laisser l’hôte le choisir.
+
+Lis l’EULA Minecraft avant de l’accepter pour Minecraft ou un modpack. Le PC réalise l’installation. Pour Hytale, la barre des tâches peut te demander d’autoriser le téléchargeur. Après le premier démarrage, authentifie le serveur depuis sa console. Tu peux revenir à la liste ou changer d’hôte pendant l’installation. Garde l’application ouverte pour retrouver ton formulaire en cas d’échec.
+
 ### Construire l'APK
 
 ```bash
@@ -460,7 +466,7 @@ crates/
 - Les modpacks Quilt ne sont pas supportés.
 - La détection des joueurs Hytale dépend du format des journaux. MCSM repère l’URL du téléchargeur par heuristique (`user_code=`). Le téléchargeur officiel n'existe qu'en x86_64 et arm64.
 - Les vieux Forge (< 1.17) se lancent via leur jar universel ; ils exigent Java 8 exactement (téléchargé automatiquement à la création, ou depuis l'onglet Configuration).
-- L'application Android ne crée pas de serveur, n'importe pas de modpack, n'édite pas les fichiers des serveurs et n'a pas d'onglet Claude : ces fonctions restent sur le PC. L'APK cible les téléphones ARM 64 bits (Android 8 et plus).
+- Les fichiers `.mrpack` locaux, l’édition directe des fichiers et l’onglet Claude restent sur PC. Android importe les modpacks du catalogue Modrinth. L'APK cible les téléphones ARM 64 bits (Android 8 et plus).
 
 ## Licence
 
