@@ -69,6 +69,48 @@ fn viewer_sees_players_but_cannot_issue_commands() {
 }
 
 #[test]
+fn removing_a_mod_retires_its_update_offer() {
+    use mcsm_core::model::ContentItem;
+    use std::time::{Duration, Instant};
+
+    let ctx = Context::default();
+    let server = server();
+    let mut panel = crate::Updates::default();
+    let mut render = |ui: &mut egui::Ui, items: &[ContentItem]| {
+        panel.show(ui, &server, items, true, |_| {
+            Ok(serde_json::json!([{
+                "file": "example.jar", "version": "2.0",
+                "version_id": "next", "current_sha512": "abc"
+            }]))
+        });
+    };
+    let items = [ContentItem {
+        file: "example.jar".into(),
+        enabled: false,
+        size_bytes: 1,
+        can_rollback: false,
+    }];
+    tap(
+        &ctx,
+        tr!("Rechercher les mises à jour", "Check for updates"),
+        |ui| render(ui, &items),
+    );
+    let update = tr!("Mettre à jour", "Update");
+    let start = Instant::now();
+    while !frame(&ctx, vec![], |ui| render(ui, &items))
+        .iter()
+        .any(|(t, _)| t == update)
+    {
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+    // Suppression puis installation d'un autre fichier sous le même nom.
+    for inventory in [&[][..], &items[..]] {
+        let visible = frame(&ctx, vec![], |ui| render(ui, inventory));
+        assert!(!visible.iter().any(|(t, _)| t == update), "{visible:?}");
+    }
+}
+
+#[test]
 fn update_and_rollback_each_take_one_tap_and_refresh_once() {
     use crate::Updates;
     use mcsm_core::{mod_updates::ContentUpdate, model::ContentItem};

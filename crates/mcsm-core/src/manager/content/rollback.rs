@@ -86,7 +86,10 @@ impl History {
             let name = item.file_name();
             if let Some((id, pair)) = name
                 .to_str()
-                .and_then(|s| s.strip_suffix(".jar"))
+                .and_then(|s| {
+                    s.strip_suffix(".jar")
+                        .or_else(|| s.strip_suffix(".jar.inactive"))
+                })
                 .and_then(|s| s.split_once('-'))
                 && is_hash(id)
                 && is_hash(pair)
@@ -99,7 +102,53 @@ impl History {
     }
 
     pub fn available(&self, file: &str) -> bool {
-        !self.paths.is_empty() && self.paths.contains_key(&key(file))
+        !self.paths.is_empty()
+            && self.paths.get(&key(file)).is_some_and(|paths| {
+                paths
+                    .iter()
+                    .any(|path| path.extension().is_some_and(|ext| ext == "jar"))
+            })
+    }
+
+    /// Une restauration complète peut remplacer le mod par une autre version.
+    /// Vérifier seulement les JAR avec une copie, une fois à la restauration.
+    /// Conserver les copies inactives pour pouvoir annuler la restauration.
+    pub fn reconcile(&self, directory: &Path) -> Result<()> {
+        if self.paths.is_empty() || !directory.try_exists().at(directory)? {
+            return Ok(());
+        }
+        if !directory.symlink_metadata().at(directory)?.is_dir() {
+            return Err(Error::UnsafePath(directory.display().to_string()));
+        }
+        for item in fs::read_dir(directory).at(directory)? {
+            let item = item.at(directory)?;
+            let Ok(name) = item.file_name().into_string() else {
+                continue;
+            };
+            let file = name.strip_suffix(".disabled").unwrap_or(&name);
+            let Some(paths) = self.paths.get(&key(file)) else {
+                continue;
+            };
+            let current = copy_and_hash(&item.path(), &mut std::io::sink())?;
+            for path in paths {
+                let old = copy_and_hash(path, &mut std::io::sink())?;
+                let expected = self.dir.join(backup_name(file, &old, &current));
+                let target = if path.extension().is_some_and(|ext| ext == "jar") {
+                    if *path == expected {
+                        continue;
+                    }
+                    path.with_extension("jar.inactive")
+                } else if path.with_extension("") == expected {
+                    expected
+                } else {
+                    continue;
+                };
+                if !target.try_exists().at(&target)? {
+                    fs::rename(path, &target).at(path)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn forget(&self, file: &str) {

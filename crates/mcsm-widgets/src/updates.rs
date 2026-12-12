@@ -52,6 +52,14 @@ impl Updates {
         call: impl FnOnce(Request) -> mcsm_core::Result<Value> + Send + 'static,
     ) -> bool {
         let changed = self.task.take().is_some_and(|result| self.complete(result));
+        // Une suppression peut aussi arriver pendant une recherche Modrinth.
+        if let Some(offers) = &mut self.offers
+            && !offers.is_empty()
+        {
+            let installed: std::collections::HashSet<_> =
+                items.iter().map(|item| item.file.as_str()).collect();
+            offers.retain(|offer| installed.contains(offer.file.as_str()));
+        }
         let id = &server.id.0;
         let mut request = None;
         let supported = !server.flavor.modrinth_loaders().is_empty()

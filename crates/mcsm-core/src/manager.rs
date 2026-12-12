@@ -113,14 +113,14 @@ pub struct Manager {
     storage: Mutex<HashMap<ServerId, sampler::StorageSample>>,
     /// Serveurs dont une sauvegarde est en cours.
     backups_running: Mutex<std::collections::HashSet<ServerId>>,
-    /// Installations Modrinth en cours, indépendantes du démarrage et des sauvegardes.
-    installing_content: Mutex<std::collections::HashSet<ServerId>>,
+    /// Écritures de mods ou plugins en cours, indépendantes du démarrage et des sauvegardes.
+    content_writes: Mutex<std::collections::HashSet<ServerId>>,
+    /// Les fichiers d'une sélection multiple arrivent par des requêtes parallèles.
+    content_edits: Mutex<()>,
     /// Serveurs en cours de restauration : leurs fichiers ne doivent pas être modifiés.
     restoring: Mutex<std::collections::HashSet<ServerId>>,
     /// Sérialise l'épinglage et la rotation (liste des sauvegardes épinglées).
     pins: Mutex<()>,
-    /// Sérialise le remplacement et le retrait des mods et plugins.
-    content_writes: Mutex<()>,
     scheduler: Mutex<scheduler::Scheduler>,
     /// Une seule installation de Java à la fois (dossier temporaire partagé, gros téléchargement).
     java_install: Mutex<()>,
@@ -180,10 +180,10 @@ impl Manager {
             live: Mutex::new(HashMap::new()),
             storage: Mutex::new(HashMap::new()),
             backups_running: Mutex::new(std::collections::HashSet::new()),
-            installing_content: Mutex::default(),
+            content_writes: Mutex::default(),
+            content_edits: Mutex::new(()),
             restoring: Mutex::new(std::collections::HashSet::new()),
             pins: Mutex::new(()),
-            content_writes: Mutex::new(()),
             scheduler: Mutex::default(),
             java_install: Mutex::new(()),
             remote_limits: Arc::default(),

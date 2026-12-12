@@ -48,16 +48,16 @@ impl Drop for ServerGuard<'_> {
 }
 
 /// Un export, une restauration, une suppression ou une mise à jour Hytale
-/// exclut à la fois les installations de mods et les sauvegardes.
+/// exclut à la fois les modifications de contenu et les sauvegardes.
 pub(super) struct ExclusiveGuard<'a> {
-    _install: ServerGuard<'a>,
+    _content: ServerGuard<'a>,
     _backup: ServerGuard<'a>,
 }
 
 impl<'a> ExclusiveGuard<'a> {
     pub(super) fn take(manager: &'a Manager, id: &ServerId) -> Result<Self> {
         Ok(Self {
-            _install: ServerGuard::take(&manager.installing_content, id)?,
+            _content: ServerGuard::take(&manager.content_writes, id)?,
             _backup: ServerGuard::take(&manager.backups_running, id)?,
         })
     }
@@ -75,8 +75,8 @@ impl Manager {
     /// Refuse d'écrire, modifier ou supprimer un fichier que MCSM exécute au démarrage (jar,
     /// fichier d'arguments Java, fichiers Hytale) : le réécrire contournerait le filtrage des
     /// arguments JVM et le mode protégé, jusqu'à exécuter du code sur l'hôte.
-    fn guard_launch_file(&self, key: &str, path: &str) -> Result<()> {
-        let (_, entry) = self.entry(key)?;
+    fn reserve_file_write(&self, key: &str, path: &str) -> Result<Option<ServerGuard<'_>>> {
+        let (id, entry) = self.entry(key)?;
         let rel = files::check_relative(path)?;
         let target = crate::fsutil::normal_parts(&rel);
         let launch: Vec<&Path> = match &entry.config.launch {
@@ -95,7 +95,13 @@ impl Manager {
                 "{path} is run by MCSM when the server starts: it cannot be changed with the file tools"
             )));
         }
-        Ok(())
+        // Les outils de fichiers ont les mêmes contraintes que l'onglet Mods.
+        let content = matches!(target.as_slice(), [folder, file]
+            if matches!(folder.as_str(), "mods" | "plugins")
+                && super::content::is_content_file(file.strip_suffix(".disabled").unwrap_or(file)));
+        content
+            .then(|| ServerGuard::take(&self.content_writes, &id))
+            .transpose()
     }
 
     /// Liste les fichiers d'un serveur.
@@ -126,9 +132,10 @@ impl Manager {
     /// # Errors
     /// Voir [`files::write`].
     pub fn write_file(&self, key: &str, path: &str, content: &str) -> Result<files::Written> {
-        self.guard_launch_file(key, path)?;
+        let edit = self.reserve_file_write(key, path)?;
         let (root, history) = self.file_roots(key)?;
         let written = hide_paths(path, files::write(&root, &history, path, content))?;
+        drop(edit);
         self.notify();
         Ok(written)
     }
@@ -138,9 +145,10 @@ impl Manager {
     /// # Errors
     /// Voir [`files::edit`].
     pub fn edit_file(&self, key: &str, path: &str, old: &str, new: &str) -> Result<files::Written> {
-        self.guard_launch_file(key, path)?;
+        let edit = self.reserve_file_write(key, path)?;
         let (root, history) = self.file_roots(key)?;
         let written = hide_paths(path, files::edit(&root, &history, path, old, new))?;
+        drop(edit);
         self.notify();
         Ok(written)
     }
@@ -150,9 +158,10 @@ impl Manager {
     /// # Errors
     /// Voir [`files::delete`].
     pub fn delete_file(&self, key: &str, path: &str) -> Result<Option<PathBuf>> {
-        self.guard_launch_file(key, path)?;
+        let edit = self.reserve_file_write(key, path)?;
         let (root, history) = self.file_roots(key)?;
         let saved = hide_paths(path, files::delete(&root, &history, path))?;
+        drop(edit);
         self.notify();
         Ok(saved)
     }
@@ -382,6 +391,14 @@ impl Manager {
         let pins = lock(&self.pins);
         let _rotated = backup::prune(&dest, &id.0, entry.config.backup.keep);
         drop(pins);
+        if worlds.is_none()
+            && let Err(e) = self.reconcile_mod_history(&entry)
+        {
+            step(&trf!(
+                "⚠ Historique des mods non vérifié : {e}",
+                "⚠ Mod history not checked: {e}"
+            ));
+        }
         drop(frozen);
         // Une ancienne configuration peut viser un port pris depuis par un autre serveur.
         if let Ok((_, restored)) = self.entry(key)
@@ -553,6 +570,27 @@ pub(super) mod tests {
         })
         .unwrap();
         assert!(extracting.get());
+    }
+
+    #[test]
+    fn saving_file_history_does_not_block_another_servers_upload() {
+        let (root, m, _) = test_server();
+        let other = root.path().join("other");
+        write(&other, "server.jar", "");
+        write(&other, "mods/first.jar", "one");
+        let imported = m.import_existing(&other, None).unwrap();
+        let edit = m.reserve_file_write("test", "plugins/large.jar").unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                send.send(m.add_content_file(&imported.id.0, "second.jar", b"two"))
+                    .unwrap();
+            });
+            let result = receive.recv_timeout(Duration::from_secs(2));
+            drop(edit);
+            result.unwrap().unwrap();
+        });
+        assert_eq!(read(&other, "mods/second.jar").as_deref(), Some("two"));
     }
 
     #[test]

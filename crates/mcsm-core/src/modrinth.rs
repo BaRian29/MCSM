@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, IoContext, Result};
 use crate::http::{self, Checksum, urlencode};
 use crate::mod_updates::already_installed;
 
@@ -210,7 +210,7 @@ pub fn install(
     mc: &str,
     step: &dyn Fn(&str),
 ) -> Result<Vec<String>> {
-    let mut installer = Installer {
+    let installer = Installer {
         dir: target_dir,
         resolve: |project: &str, version_id: Option<&str>| {
             version_id.map_or_else(
@@ -218,12 +218,18 @@ pub fn install(
                 |id| http::get_json::<Version>(&format!("{API}/version/{}", urlencode(id))),
             )
         },
-        step,
+        download: &|file, dest| {
+            step(&trf!(
+                "Téléchargement de {}",
+                "Downloading {}",
+                file.filename
+            ));
+            http::download(&file.url, dest, Some(&file.hashes.best()), &|_, _| {})
+        },
         seen: BTreeSet::new(),
-        installed: Vec::new(),
+        pending: Vec::new(),
     };
-    installer.install(project, None)?;
-    Ok(installer.installed)
+    installer.install(project)
 }
 
 /// Nombre maximal de projets installés en une fois (le projet et ses dépendances).
@@ -233,13 +239,47 @@ const MAX_PROJECTS: usize = 200;
 struct Installer<'a, F> {
     dir: &'a Path,
     resolve: F,
-    step: &'a dyn Fn(&str),
+    download: &'a dyn Fn(&VersionFile, &Path) -> Result<()>,
     seen: BTreeSet<String>,
-    installed: Vec<String>,
+    pending: Vec<VersionFile>,
 }
 
 impl<F: Fn(&str, Option<&str>) -> Result<Version>> Installer<'_, F> {
-    fn install(&mut self, project: &str, version_id: Option<&str>) -> Result<()> {
+    fn install(mut self, project: &str) -> Result<Vec<String>> {
+        // Résoudre toute la chaîne avant d'entamer les téléchargements.
+        self.plan(project, None)?;
+        if self.pending.is_empty() {
+            return Ok(Vec::new());
+        }
+        let staging = tempfile::Builder::new()
+            .suffix(".mcsm-tmp")
+            .tempdir_in(self.dir)
+            .at(self.dir)?;
+        let mut ready = Vec::new();
+        for file in self.pending {
+            let path = tempfile::TempPath::try_from_path(staging.path().join(&file.filename))
+                .at(staging.path())?;
+            (self.download)(&file, &path)?;
+            ready.push((file.filename, path));
+        }
+
+        // Toutes les sommes de contrôle sont vérifiées. Ne jamais écraser un
+        // fichier apparu entre-temps. En cas d'échec, retirer nos seuls ajouts.
+        let mut installed = Vec::new();
+        for (name, path) in ready {
+            let dest = self.dir.join(&name);
+            if let Err(error) = path.persist_noclobber(&dest).map_err(|e| e.error).at(&dest) {
+                for added in &installed {
+                    crate::fsutil::remove_leftover(&self.dir.join(added));
+                }
+                return Err(error);
+            }
+            installed.push(name);
+        }
+        Ok(installed)
+    }
+
+    fn plan(&mut self, project: &str, version_id: Option<&str>) -> Result<()> {
         let version = (self.resolve)(project, version_id)?;
         if !self.seen.insert(version.project_id.clone()) {
             return Ok(());
@@ -269,28 +309,41 @@ impl<F: Fn(&str, Option<&str>) -> Result<Version>> Installer<'_, F> {
         }
         // Ne pas activer un mod si l'une de ses dépendances est désactivée.
         let present = already_installed(self.dir, file)?;
-        let before = self.installed.len();
         version
             .dependencies
             .iter()
             .filter(|d| d.dependency_type == "required")
             .try_for_each(|dep| match (&dep.project_id, &dep.version_id) {
-                (_, Some(vid)) => self.install("", Some(vid)),
-                (Some(pid), None) if !self.seen.contains(pid) => self.install(pid, None),
+                (_, Some(vid)) => self.plan("", Some(vid)),
+                (Some(pid), None) if !self.seen.contains(pid) => self.plan(pid, None),
                 _ => Ok(()),
             })?;
-        // Une dépendance peut avoir installé le même fichier entre-temps.
-        if present || (before != self.installed.len() && already_installed(self.dir, file)?) {
-            return Ok(());
+        if !present {
+            self.queue(file)?;
         }
-        let dest = self.dir.join(&file.filename);
-        (self.step)(&trf!(
-            "Téléchargement de {}",
-            "Downloading {}",
-            file.filename
-        ));
-        http::download(&file.url, &dest, Some(&file.hashes.best()), &|_, _| {})?;
-        self.installed.push(file.filename.clone());
+        Ok(())
+    }
+
+    // Comparer les empreintes annoncées sans relire tous les JAR déjà téléchargés.
+    // Chaque téléchargement sera vérifié avant de publier le premier fichier.
+    fn queue(&mut self, file: &VersionFile) -> Result<()> {
+        for other in &self.pending {
+            let identical = match (&file.hashes.sha512, &other.hashes.sha512) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                _ => file.hashes.sha1.eq_ignore_ascii_case(&other.hashes.sha1),
+            };
+            if identical {
+                return Ok(());
+            }
+            if file.filename == other.filename {
+                return Err(Error::Invalid(trf!(
+                    "Deux dépendances différentes portent le nom « {} »",
+                    "Two different dependencies share the name “{}”",
+                    file.filename
+                )));
+            }
+        }
+        self.pending.push(file.clone());
         Ok(())
     }
 }
@@ -299,42 +352,130 @@ impl<F: Fn(&str, Option<&str>) -> Result<Version>> Installer<'_, F> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_disabled_dependency_blocks_the_parent_before_any_download() {
+    fn install_fixture(
+        dir: &Path,
+        download: &dyn Fn(&VersionFile, &Path) -> Result<()>,
+    ) -> Result<Vec<String>> {
+        install_fixture_with_names(dir, |id| format!("{id}-2.jar"), download)
+    }
+
+    fn install_fixture_with_names(
+        dir: &Path,
+        filename: impl Fn(&str) -> String,
+        download: &dyn Fn(&VersionFile, &Path) -> Result<()>,
+    ) -> Result<Vec<String>> {
         use serde_json::json;
         use sha2::{Digest as _, Sha512};
-        let root = tempfile::tempdir().unwrap();
-        let disabled = root.path().join("lib-1.jar.disabled");
-        std::fs::write(&disabled, b"lib").unwrap();
-        let mut installer = Installer {
-            dir: root.path(),
+        Installer {
+            dir,
             resolve: |id: &str, _: Option<&str>| {
                 let mut version: Version = serde_json::from_value(json!({
                     "id": id, "project_id": id, "name": id, "version_number": "2",
                     "files": [{
-                        "filename": format!("{id}-2.jar"), "url": "https://cdn.modrinth.com/test.jar",
+                        "filename": filename(id), "url": "https://cdn.modrinth.com/test.jar",
                         "hashes":{"sha512":http::to_hex(&Sha512::digest(id.as_bytes())), "sha1":"unused"}
                     }]
                 })).unwrap();
                 if id == "parent" {
-                    version.dependencies.push(Dependency {
-                        dependency_type: "required".into(),
-                        project_id: Some("lib".into()),
-                        version_id: None,
-                    });
+                    for dependency in ["existing", "missing", "lib"] {
+                        version.dependencies.push(Dependency {
+                            dependency_type: "required".into(),
+                            project_id: Some(dependency.into()),
+                            version_id: None,
+                        });
+                    }
                 }
                 Ok(version)
             },
-            step: &|step| panic!("Unexpected download: {step}"),
+            download,
             seen: BTreeSet::new(),
-            installed: Vec::new(),
-        };
+            pending: Vec::new(),
+        }
+        .install("parent")
+    }
+
+    #[test]
+    fn a_late_disabled_dependency_blocks_the_entire_install_before_any_download() {
+        let root = tempfile::tempdir().unwrap();
+        let disabled = root.path().join("lib-1.jar.disabled");
+        std::fs::write(&disabled, b"lib").unwrap();
+        let existing = root.path().join("existing.jar");
+        std::fs::write(&existing, b"existing").unwrap();
         assert!(matches!(
-            installer.install("parent", None),
+            install_fixture(root.path(), &|file, _| panic!(
+                "Unexpected download: {}",
+                file.filename
+            )),
             Err(Error::Invalid(_))
         ));
         assert_eq!(std::fs::read(disabled).unwrap(), b"lib");
+        assert_eq!(std::fs::read(existing).unwrap(), b"existing");
+        assert_eq!(root.path().read_dir().unwrap().count(), 2);
+    }
+
+    #[test]
+    fn conflicting_dependency_files_are_rejected_before_downloading() {
+        let root = tempfile::tempdir().unwrap();
+        let result = install_fixture_with_names(root.path(), |_| "shared.jar".into(), &|_, _| {
+            panic!("conflicting dependencies should fail during planning")
+        });
+        assert!(matches!(result, Err(Error::Invalid(_))));
+        assert_eq!(root.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn failed_parent_download_leaves_only_preexisting_mods() {
+        let root = tempfile::tempdir().unwrap();
+        let existing = root.path().join("existing.jar");
+        std::fs::write(&existing, b"existing").unwrap();
+        let result = install_fixture(root.path(), &|file, dest| {
+            if file.filename == "parent-2.jar" {
+                return Err(Error::Checksum(file.url.clone()));
+            }
+            std::fs::write(dest, file.filename.trim_end_matches("-2.jar")).unwrap();
+            Ok(())
+        });
+        assert!(matches!(result, Err(Error::Checksum(_))));
+        assert_eq!(std::fs::read(existing).unwrap(), b"existing");
         assert_eq!(root.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_publish_conflict_preserves_the_newcomer_and_removes_only_our_files() {
+        let root = tempfile::tempdir().unwrap();
+        let newcomer = root.path().join("parent-2.jar");
+        let result = install_fixture(root.path(), &|file, dest| {
+            if file.filename == "parent-2.jar" {
+                std::fs::write(&newcomer, b"manual").unwrap();
+            }
+            std::fs::write(dest, file.filename.trim_end_matches("-2.jar")).unwrap();
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(newcomer).unwrap(), b"manual");
+        assert_eq!(root.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn successful_install_publishes_only_missing_jars_in_dependency_order() {
+        let root = tempfile::tempdir().unwrap();
+        let existing = root.path().join("existing.jar");
+        std::fs::write(&existing, b"existing").unwrap();
+        let installed = install_fixture(root.path(), &|file, dest| {
+            assert!(!root.path().join("missing-2.jar").exists());
+            std::fs::write(dest, file.filename.trim_end_matches("-2.jar")).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(installed, ["missing-2.jar", "lib-2.jar", "parent-2.jar"]);
+        assert_eq!(std::fs::read(existing).unwrap(), b"existing");
+        for file in installed {
+            assert_eq!(
+                std::fs::read_to_string(root.path().join(&file)).unwrap(),
+                file.trim_end_matches("-2.jar")
+            );
+        }
+        assert_eq!(root.path().read_dir().unwrap().count(), 4);
     }
 
     #[test]
