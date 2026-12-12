@@ -121,10 +121,10 @@ fn removing_a_mod_retires_its_update_offer() {
     let mut panel = crate::Updates::default();
     let mut render = |ui: &mut egui::Ui, items: &[ContentItem]| {
         panel.show(ui, &server, items, true, |_| {
-            Ok(serde_json::json!([{
+            Ok(serde_json::json!({"updates": [{
                 "file": "example.jar", "version": "2.0",
                 "version_id": "next", "current_sha512": "abc"
-            }]))
+            }]}))
         });
     };
     let items = [ContentItem {
@@ -133,11 +133,7 @@ fn removing_a_mod_retires_its_update_offer() {
         size_bytes: 1,
         can_rollback: false,
     }];
-    tap(
-        &ctx,
-        tr!("Rechercher les mises à jour", "Check for updates"),
-        |ui| render(ui, &items),
-    );
+    // La première recherche part seule à l'ouverture de l'onglet.
     let update = tr!("Mettre à jour", "Update");
     let start = Instant::now();
     while !frame(&ctx, vec![], |ui| render(ui, &items))
@@ -180,7 +176,7 @@ fn update_and_rollback_each_take_one_tap_and_refresh_once() {
             can_rollback: changed.get() == 1,
         };
         let send = send.clone();
-        let reply = serde_json::json!([offer]);
+        let reply = serde_json::json!({"updates": [offer]});
         if panel.show(ui, &server, &[item], true, move |req| {
             let _ = send.send(req);
             Ok(reply)
@@ -190,7 +186,6 @@ fn update_and_rollback_each_take_one_tap_and_refresh_once() {
     };
     let timeout = Instant::now();
     for label in [
-        tr!("Rechercher les mises à jour", "Check for updates"),
         tr!("Mettre à jour", "Update"),
         tr!("Version précédente", "Roll back"),
     ] {
@@ -210,11 +205,13 @@ fn update_and_rollback_each_take_one_tap_and_refresh_once() {
         recv.try_iter().collect::<Vec<_>>(),
         [
             Request::ContentUpdates {
-                server: "test".into()
+                server: "test".into(),
+                refresh: false
             },
             Request::UpdateContent {
                 server: "test".into(),
-                update: offer
+                update: offer,
+                backup: true
             },
             Request::RollbackContent {
                 server: "test".into(),
@@ -223,4 +220,76 @@ fn update_and_rollback_each_take_one_tap_and_refresh_once() {
         ]
     );
     assert_eq!(changed.get(), 2);
+}
+
+#[test]
+fn update_all_shows_a_summary_and_sends_one_request_after_confirmation() {
+    use crate::Updates;
+    use mcsm_core::mod_updates::ContentUpdate;
+    use mcsm_core::model::ContentItem;
+    use std::time::{Duration, Instant};
+
+    let ctx = Context::default();
+    let mut panel = Updates::default();
+    let server = server();
+    let offer = |file: &str| ContentUpdate {
+        file: file.into(),
+        version: "2.0".into(),
+        version_id: "next".into(),
+        current_sha512: "abc".into(),
+    };
+    let offers = vec![offer("a.jar"), offer("b.jar")];
+    let items: Vec<ContentItem> = ["a.jar", "b.jar"]
+        .into_iter()
+        .map(|file| ContentItem {
+            file: file.into(),
+            enabled: true,
+            size_bytes: 1,
+            can_rollback: false,
+        })
+        .collect();
+    let (send, recv) = std::sync::mpsc::channel();
+    let mut render = |ui: &mut egui::Ui| {
+        let send = send.clone();
+        let reply = serde_json::json!({"updates": offers, "unknown": ["maison.jar"]});
+        panel.show(ui, &server, &items, true, move |req| {
+            let _ = send.send(req);
+            Ok(reply)
+        });
+    };
+    let all = tr!("Tout mettre à jour (2)", "Update all (2)");
+    let start = Instant::now();
+    while !frame(&ctx, vec![], &mut render)
+        .iter()
+        .any(|(t, _)| t == all)
+    {
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+    tap(
+        &ctx,
+        tr!(
+            "Sauvegarder le serveur avant la mise à jour",
+            "Back up the server before updating"
+        ),
+        &mut render,
+    );
+    tap(&ctx, all, &mut render);
+    // Rien n'est envoyé avant la confirmation.
+    assert_eq!(recv.try_iter().count(), 1);
+    tap(&ctx, tr!("Confirmer", "Confirm"), &mut render);
+    while start.elapsed() < Duration::from_secs(5) {
+        if let Ok(req) = recv.try_recv() {
+            assert_eq!(
+                req,
+                Request::UpdateAllContent {
+                    server: "test".into(),
+                    updates: offers.clone(),
+                    backup: false
+                }
+            );
+            return;
+        }
+        frame(&ctx, vec![], &mut render);
+    }
+    panic!("aucune mise à jour groupée envoyée");
 }

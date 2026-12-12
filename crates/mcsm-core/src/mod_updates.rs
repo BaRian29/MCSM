@@ -25,6 +25,25 @@ pub struct ContentUpdate {
     pub current_sha512: String,
 }
 
+/// Résultat d'une recherche : mises à jour proposées et fichiers inconnus de Modrinth.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateReport {
+    pub updates: Vec<ContentUpdate>,
+    /// Mods ou plugins que Modrinth ne connaît pas (installés à la main, autre site…) :
+    /// MCSM ne peut pas les mettre à jour.
+    #[serde(default)]
+    pub unknown: Vec<String>,
+    /// Instant de la recherche (secondes Unix) : un résultat récent peut venir du cache.
+    #[serde(default)]
+    pub checked_at: i64,
+}
+
+#[derive(Serialize)]
+struct KnownQuery<'a> {
+    hashes: Vec<&'a str>,
+    algorithm: &'static str,
+}
+
 #[derive(Serialize)]
 struct Query<'a> {
     hashes: Vec<&'a str>,
@@ -190,6 +209,15 @@ fn discover(
         ));
     }
     let files = inventory(directory, None)?;
+    discover_in(files, loaders, game, lookup)
+}
+
+fn discover_in(
+    files: BTreeMap<String, Installed>,
+    loaders: &[&str],
+    game: &str,
+    lookup: impl FnOnce(Query<'_>) -> Result<HashMap<String, Version>>,
+) -> Result<Vec<ContentUpdate>> {
     if files.is_empty() {
         return Ok(Vec::new());
     }
@@ -218,10 +246,76 @@ fn discover(
         .collect())
 }
 
-pub(crate) fn check(directory: &Path, loaders: &[&str], game: &str) -> Result<Vec<ContentUpdate>> {
-    discover(directory, loaders, game, |query| {
-        http::post_json(&format!("{API}/version_files/update"), query)
+/// Mises à jour et fichiers inconnus, en deux requêtes groupées et un seul calcul d'empreintes.
+fn report(
+    directory: &Path,
+    loaders: &[&str],
+    game: &str,
+    lookup: impl FnOnce(Query<'_>) -> Result<HashMap<String, Version>>,
+    known: impl FnOnce(KnownQuery<'_>) -> Result<HashMap<String, serde_json::Value>>,
+) -> Result<UpdateReport> {
+    if loaders.is_empty() || game.is_empty() || game == "?" {
+        return discover(directory, loaders, game, lookup).map(|updates| UpdateReport {
+            updates,
+            ..UpdateReport::default()
+        });
+    }
+    let files = inventory(directory, None)?;
+    let unknown = if files.is_empty() {
+        Vec::new()
+    } else {
+        let mut hashes: Vec<_> = files.values().map(|m| m.sha512.as_str()).collect();
+        hashes.sort_unstable();
+        hashes.dedup();
+        let known = known(KnownQuery {
+            hashes,
+            algorithm: "sha512",
+        })?;
+        files
+            .iter()
+            .filter(|(_, installed)| !known.contains_key(&installed.sha512))
+            .map(|(name, _)| name.clone())
+            .collect()
+    };
+    Ok(UpdateReport {
+        updates: discover_in(files, loaders, game, lookup)?,
+        unknown,
+        checked_at: jiff::Timestamp::now().as_second(),
     })
+}
+
+pub(crate) fn check(directory: &Path, loaders: &[&str], game: &str) -> Result<UpdateReport> {
+    report(
+        directory,
+        loaders,
+        game,
+        |query| http::post_json(&format!("{API}/version_files/update"), query),
+        |query| http::post_json(&format!("{API}/version_files"), query),
+    )
+}
+
+/// Empreinte bon marché du contenu d'un dossier (noms, tailles, dates) : un mod ajouté,
+/// retiré ou remplacé, même à la main, rend le cache des mises à jour caduc.
+pub(crate) fn listing_key(directory: &Path) -> Result<String> {
+    let mut items = Vec::new();
+    for entry in fs::read_dir(directory).at(directory)? {
+        let entry = entry.at(directory)?;
+        let meta = entry.metadata().at(&entry.path())?;
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        items.push(format!(
+            "{}\0{}\0{modified}",
+            entry.file_name().to_string_lossy(),
+            meta.len()
+        ));
+    }
+    items.sort_unstable();
+    Ok(http::to_hex(&sha2::Sha256::digest(
+        items.join("\n").as_bytes(),
+    )))
 }
 
 fn verified_file<'a>(
@@ -385,6 +479,34 @@ mod tests {
             }]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn report_lists_unknown_files_and_listing_key_tracks_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("connu.jar"), b"old").unwrap();
+        std::fs::write(root.join("maison.jar"), b"fait main").unwrap();
+        std::fs::write(root.join("notes.txt"), b"pas un mod").unwrap();
+        let known_hash = digest(b"old");
+        let report = report(
+            root,
+            &["fabric"],
+            "1.21",
+            |_| Ok(HashMap::new()),
+            |query| {
+                assert_eq!(query.hashes.len(), 2);
+                Ok(HashMap::from([(known_hash.clone(), json!({}))]))
+            },
+        )
+        .unwrap();
+        assert_eq!(report.unknown, ["maison.jar"]);
+        assert!(report.updates.is_empty() && report.checked_at > 0);
+
+        let before = listing_key(root).unwrap();
+        assert_eq!(listing_key(root).unwrap(), before);
+        std::fs::write(root.join("ajout.jar"), b"x").unwrap();
+        assert_ne!(listing_key(root).unwrap(), before);
     }
 
     #[test]

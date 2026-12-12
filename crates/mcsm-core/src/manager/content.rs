@@ -5,7 +5,18 @@ use std::path::{Path, PathBuf};
 
 use super::{Manager, content_kind, is_hytale, lock, storage::ServerGuard};
 use crate::error::{Error, IoContext, Result};
-use crate::mod_updates::{self, ContentUpdate};
+use crate::mod_updates::{self, ContentUpdate, UpdateReport};
+
+/// Une recherche Modrinth reste valable une heure, tant que le dossier ne change pas.
+const UPDATE_CACHE: std::time::Duration = std::time::Duration::from_hours(1);
+
+/// Bilan d'une mise à jour groupée.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BatchUpdate {
+    pub updated: Vec<String>,
+    /// Fichier et motif : les autres mises à jour continuent.
+    pub failed: Vec<(String, String)>,
+}
 use crate::model::{ContentItem, ContentKind, ServerId};
 use crate::modrinth;
 use crate::registry::Entry;
@@ -239,14 +250,29 @@ impl Manager {
     ///
     /// # Errors
     /// Serveur incompatible, lecture ou requête impossible.
-    pub fn content_updates(&self, key: &str) -> Result<Vec<ContentUpdate>> {
-        let ContentDir { entry, dir, .. } = self.content_dir(key)?;
+    pub fn content_updates(&self, key: &str, refresh: bool) -> Result<UpdateReport> {
+        let ContentDir { id, entry, dir, .. } = self.content_dir(key)?;
         no_modrinth_for_hytale(&entry)?;
-        crate::mod_updates::check(
+        let listing = format!(
+            "{}:{}:{}",
+            crate::mod_updates::listing_key(&dir)?,
+            entry.config.mc_version,
+            entry.config.flavor.kind()
+        );
+        if !refresh
+            && let Some((key, at, report)) = lock(&self.update_cache).get(&id)
+            && *key == listing
+            && at.elapsed() < UPDATE_CACHE
+        {
+            return Ok(report.clone());
+        }
+        let report = crate::mod_updates::check(
             &dir,
             entry.config.flavor.kind().modrinth_loaders(),
             &entry.config.mc_version,
-        )
+        )?;
+        lock(&self.update_cache).insert(id, (listing, std::time::Instant::now(), report.clone()));
+        Ok(report)
     }
 
     /// Remplace un mod ou plugin et conserve la version précédente.
@@ -257,8 +283,73 @@ impl Manager {
         &self,
         key: &str,
         update: &ContentUpdate,
+        backup: bool,
         step: &dyn Fn(&str),
     ) -> Result<()> {
+        if backup {
+            self.backup_before_update(key, step)?;
+        }
+        self.update_one(key, update, step)
+    }
+
+    /// Sauvegarde complète avant une mise à jour : un mod peut migrer sa configuration ou
+    /// le monde au démarrage suivant. Échec : rien n'est mis à jour.
+    fn backup_before_update(&self, key: &str, step: &dyn Fn(&str)) -> Result<()> {
+        step(tr!(
+            "Sauvegarde avant mise à jour",
+            "Backing up before updating"
+        ));
+        self.backup(key, step).map(drop).map_err(|e| {
+            Error::Invalid(trf!(
+                "sauvegarde impossible, rien n'a été mis à jour : {e}",
+                "backup failed, nothing was updated: {e}"
+            ))
+        })
+    }
+
+    /// Met à jour plusieurs mods après une seule sauvegarde. Un échec n'arrête pas les autres :
+    /// chaque mod remplacé garde sa version précédente.
+    ///
+    /// # Errors
+    /// Sauvegarde préalable impossible.
+    pub fn update_all_content(
+        &self,
+        key: &str,
+        updates: &[ContentUpdate],
+        backup: bool,
+        step: &dyn Fn(&str),
+    ) -> Result<BatchUpdate> {
+        if backup {
+            self.backup_before_update(key, step)?;
+        }
+        Ok(Self::update_each(updates, step, |update| {
+            self.update_one(key, update, step)
+        }))
+    }
+
+    fn update_each(
+        updates: &[ContentUpdate],
+        step: &dyn Fn(&str),
+        mut one: impl FnMut(&ContentUpdate) -> Result<()>,
+    ) -> BatchUpdate {
+        let mut report = BatchUpdate::default();
+        for (i, update) in updates.iter().enumerate() {
+            step(&trf!(
+                "{}/{} : {}",
+                "{}/{}: {}",
+                i.saturating_add(1),
+                updates.len(),
+                update.file
+            ));
+            match one(update) {
+                Ok(()) => report.updated.push(update.file.clone()),
+                Err(e) => report.failed.push((update.file.clone(), e.to_string())),
+            }
+        }
+        report
+    }
+
+    fn update_one(&self, key: &str, update: &ContentUpdate, step: &dyn Fn(&str)) -> Result<()> {
         self.update_content_with(key, update, |entry, dir, dest| {
             crate::mod_updates::download(
                 dir,
@@ -382,6 +473,63 @@ mod tests {
             std::fs::write(tmp, new).at(tmp)?;
             Ok(crate::http::to_hex(&Sha512::digest(new)))
         })
+    }
+
+    #[test]
+    fn batch_update_continues_after_a_failure() {
+        let offer = |file: &str| ContentUpdate {
+            file: file.into(),
+            version: "2".into(),
+            version_id: "v".into(),
+            current_sha512: "h".into(),
+        };
+        let all = [offer("a.jar"), offer("b.jar"), offer("c.jar")];
+        let report = Manager::update_each(&all, &|_| {}, |u| {
+            if u.file == "b.jar" {
+                Err(Error::Invalid("réseau".into()))
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(report.updated, ["a.jar", "c.jar"]);
+        assert_eq!(report.failed, [("b.jar".to_owned(), "réseau".to_owned())]);
+    }
+
+    #[test]
+    fn recent_update_check_is_served_from_cache_until_the_folder_changes() {
+        let (_root, m, dir) = crate::manager::tests::test_server();
+        // Serveur Fabric avec un dossier mods/.
+        lock(&m.registry)
+            .get_mut(&ServerId::from("test"))
+            .unwrap()
+            .config
+            .flavor = crate::model::Flavor::Fabric {
+            loader: "0.16.0".into(),
+        };
+        lock(&m.registry)
+            .get_mut(&ServerId::from("test"))
+            .unwrap()
+            .config
+            .mc_version = "1.21".into();
+        std::fs::create_dir_all(dir.join("mods")).unwrap();
+        std::fs::write(dir.join("mods/a.jar"), b"a").unwrap();
+        let entry = m.entry("test").unwrap().1;
+        let key = format!(
+            "{}:1.21:{}",
+            mod_updates::listing_key(&dir.join("mods")).unwrap(),
+            entry.config.flavor.kind()
+        );
+        let cached = UpdateReport {
+            unknown: vec!["a.jar".into()],
+            checked_at: 42,
+            ..UpdateReport::default()
+        };
+        lock(&m.update_cache).insert(
+            ServerId::from("test"),
+            (key, std::time::Instant::now(), cached.clone()),
+        );
+        // Sans réseau : la réponse vient forcément du cache.
+        assert_eq!(m.content_updates("test", false).unwrap(), cached);
     }
 
     #[test]

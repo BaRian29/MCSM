@@ -391,6 +391,7 @@ fn refused_remotely(
         | Request::PlayerAction { .. }
         | Request::ContentUpdates { .. }
         | Request::UpdateContent { .. }
+        | Request::UpdateAllContent { .. }
         | Request::RollbackContent { .. }
         | Request::ListContent { .. }
         | Request::SearchContent { .. }

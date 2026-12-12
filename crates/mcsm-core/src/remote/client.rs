@@ -574,7 +574,13 @@ mod tests {
             (
                 json!({"op":"update_content", "server":"demo", "update":{
                     "file":"x.jar", "version":"1.0", "version_id":"123", "current_sha512":"abc"
-                }}),
+                }, "backup": true}),
+                false,
+            ),
+            (
+                json!({"op":"update_all_content", "server":"demo", "updates":[{
+                    "file":"x.jar", "version":"1.0", "version_id":"123", "current_sha512":"abc"
+                }], "backup": false}),
                 false,
             ),
             (
@@ -586,6 +592,11 @@ mod tests {
             assert_eq!(safe_to_retry(&req), retry, "{request}");
             assert_eq!(serde_json::to_value(req).unwrap(), request);
         }
+        // Client plus ancien, sans le champ `backup` : accepté, sans sauvegarde.
+        let old: Request = serde_json::from_value(json!({"op":"update_content", "server":"demo",
+            "update":{"file":"x.jar", "version":"1.0", "version_id":"123", "current_sha512":"abc"}}))
+        .unwrap();
+        assert!(matches!(old, Request::UpdateContent { backup: false, .. }));
     }
 
     #[test]

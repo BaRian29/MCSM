@@ -122,10 +122,23 @@ pub enum Request {
     },
     ContentUpdates {
         server: String,
+        /// Ignorer le résultat gardé une heure par l'hôte.
+        #[serde(default)]
+        refresh: bool,
     },
     UpdateContent {
         server: String,
         update: crate::mod_updates::ContentUpdate,
+        /// Sauvegarde complète du serveur avant la mise à jour.
+        #[serde(default)]
+        backup: bool,
+    },
+    /// Plusieurs mises à jour après une seule sauvegarde ; un échec n'arrête pas les autres.
+    UpdateAllContent {
+        server: String,
+        updates: Vec<crate::mod_updates::ContentUpdate>,
+        #[serde(default)]
+        backup: bool,
     },
     RollbackContent {
         server: String,
@@ -361,6 +374,7 @@ impl Request {
             | Self::PlayerAction { .. }
             | Self::ContentUpdates { .. }
             | Self::UpdateContent { .. }
+            | Self::UpdateAllContent { .. }
             | Self::RollbackContent { .. }
             | Self::ListContent { .. }
             | Self::SearchContent { .. }
@@ -428,6 +442,7 @@ impl Request {
             | Self::PlayerOverview { .. }
             | Self::ContentUpdates { .. }
             | Self::UpdateContent { .. }
+            | Self::UpdateAllContent { .. }
             | Self::RollbackContent { .. }
             | Self::ListContent { .. }
             | Self::SearchContent { .. }
@@ -497,6 +512,7 @@ impl Request {
             | Self::PlayerAction { .. }
             | Self::ContentUpdates { .. }
             | Self::UpdateContent { .. }
+            | Self::UpdateAllContent { .. }
             | Self::RollbackContent { .. }
             | Self::ListContent { .. }
             | Self::SearchContent { .. }
@@ -567,6 +583,7 @@ impl Request {
             | Self::PlayerAction { .. }
             | Self::ContentUpdates { .. }
             | Self::UpdateContent { .. }
+            | Self::UpdateAllContent { .. }
             | Self::RollbackContent { .. }
             | Self::ListContent { .. }
             | Self::SearchContent { .. }
@@ -806,13 +823,34 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             m.player_action(&server, action, &name)?;
             Ok(json!({"sent": true}))
         }
-        Request::ContentUpdates { server } => to_value(&m.content_updates(&server)?),
-        Request::UpdateContent { server, update } => {
+        Request::ContentUpdates { server, refresh } => {
+            to_value(&m.content_updates(&server, refresh)?)
+        }
+        Request::UpdateContent {
+            server,
+            update,
+            backup,
+        } => {
             m.tracked(
                 trf!("Mise à jour de {}", "Updating {}", update.file),
-                |step| m.update_content(&server, &update, step),
+                |step| m.update_content(&server, &update, backup, step),
             )?;
             Ok(json!({"updated": update.file}))
+        }
+        Request::UpdateAllContent {
+            server,
+            updates,
+            backup,
+        } => {
+            let report = m.tracked(
+                trf!(
+                    "Mise à jour de {} mod(s) de {server}",
+                    "Updating {} mod(s) of {server}",
+                    updates.len()
+                ),
+                |step| m.update_all_content(&server, &updates, backup, step),
+            )?;
+            to_value(&report)
         }
         Request::RollbackContent { server, file } => {
             m.tracked(
