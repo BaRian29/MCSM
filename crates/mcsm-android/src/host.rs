@@ -37,6 +37,10 @@ impl Host {
         Self(Arc::new(Link::new(profile)))
     }
 
+    pub fn link(&self) -> Arc<Link> {
+        Arc::clone(&self.0)
+    }
+
     pub fn name(&self) -> &str {
         &self.0.profile.name
     }

@@ -579,6 +579,9 @@ pub struct ContentItem {
     pub file: String,
     pub enabled: bool,
     pub size_bytes: u64,
+    /// Une copie du mod précédant sa dernière mise à jour est disponible sur l'hôte.
+    #[serde(default)]
+    pub can_rollback: bool,
 }
 
 #[cfg(test)]

@@ -460,6 +460,11 @@ impl Redaction {
             | Request::AcceptEula { .. }
             | Request::SetProperties { .. }
             | Request::UpdateSettings { .. }
+            | Request::PlayerHistory { .. }
+            | Request::PlayerAction { .. }
+            | Request::ContentUpdates { .. }
+            | Request::UpdateContent { .. }
+            | Request::RollbackContent { .. }
             | Request::ListContent { .. }
             | Request::SearchContent { .. }
             | Request::InstallContent { .. }

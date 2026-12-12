@@ -10,6 +10,7 @@ on:
     paths:
       - "crates/mcsm/**"
       - "crates/mcsm-core/**"
+      - "crates/mcsm-widgets/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "packaging/**"

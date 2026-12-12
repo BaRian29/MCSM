@@ -110,6 +110,19 @@ pub fn get_json<T: DeserializeOwned>(url: &str) -> Result<T> {
     })
 }
 
+/// Même limite de réponse que `get_text` pour les recherches groupées.
+pub(crate) fn post_json<T: DeserializeOwned>(url: &str, data: impl serde::Serialize) -> Result<T> {
+    agent()
+        .post(url)
+        .send_json(data)
+        .map_err(|e| http_err(url, &e))?
+        .body_mut()
+        .with_config()
+        .limit(32 * 1024 * 1024)
+        .read_json()
+        .map_err(|e| http_err(url, &e))
+}
+
 /// GET texte (limité à 32 Mio).
 ///
 /// # Errors

@@ -20,6 +20,7 @@ mod backups;
 mod config;
 mod console;
 mod content;
+mod players;
 mod schedule;
 
 use config::ConfigForm;
@@ -30,6 +31,7 @@ const MAX_CONSOLE: usize = 5000;
 enum Tab {
     #[default]
     Console,
+    Players,
     Config,
     Content,
     Backups,
@@ -47,6 +49,8 @@ pub struct ServerView {
     pub(super) detail: Refresh<ServerDetail>,
     config: Refresh<ConfigForm>,
     content: Refresh<Vec<ContentItem>>,
+    updates: mcsm_widgets::Updates,
+    players: players::State,
     query: String,
     results: Remote<Vec<Hit>>,
     backups: Refresh<Vec<BackupInfo>>,
@@ -240,9 +244,10 @@ fn server_page(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         .update(&source, Duration::from_secs(2), Target::detail);
     header(app, ui, s);
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (tab, label) in [
             (Tab::Console, "Console"),
+            (Tab::Players, tr!("Joueurs", "Players")),
             (Tab::Config, "Configuration"),
             (Tab::Content, tr!("Mods / Plugins", "Mods / Plugins")),
             (Tab::Resources, tr!("Ressources", "Resources")),
@@ -259,6 +264,7 @@ fn server_page(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
     ui.separator();
     match app.server_view.tab {
         Tab::Console => console::console(app, ui, s),
+        Tab::Players => players::show(app, ui, s),
         Tab::Config => config::config(app, ui, s),
         Tab::Content => content::content(app, ui, s),
         Tab::Backups => backups::backups(app, ui, s),
@@ -343,9 +349,9 @@ fn header(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             )));
             if !s.players.is_empty() {
                 ui.label(muted(trf!(
-                    "· joueurs : {}",
-                    "· players: {}",
-                    s.players.join(", ")
+                    "· {} joueur(s)",
+                    "· {} player(s)",
+                    s.players.len()
                 )));
             }
         });

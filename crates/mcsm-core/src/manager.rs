@@ -27,6 +27,7 @@ mod config;
 mod content;
 mod hytale_ops;
 mod jobs;
+mod players;
 mod ports;
 mod process;
 mod runtime;
@@ -113,6 +114,8 @@ pub struct Manager {
     restoring: Mutex<std::collections::HashSet<ServerId>>,
     /// Sérialise l'épinglage et la rotation (liste des sauvegardes épinglées).
     pins: Mutex<()>,
+    /// Sérialise le remplacement et le retrait des mods et plugins.
+    content_writes: Mutex<()>,
     scheduler: Mutex<scheduler::Scheduler>,
     /// Une seule installation de Java à la fois (dossier temporaire partagé, gros téléchargement).
     java_install: Mutex<()>,
@@ -174,6 +177,7 @@ impl Manager {
             backups_running: Mutex::new(std::collections::HashSet::new()),
             restoring: Mutex::new(std::collections::HashSet::new()),
             pins: Mutex::new(()),
+            content_writes: Mutex::new(()),
             scheduler: Mutex::default(),
             java_install: Mutex::new(()),
             remote_limits: Arc::default(),
@@ -354,8 +358,9 @@ impl Manager {
     }
 
     fn summarize(&self, id: &ServerId, entry: &Entry) -> ServerSummary {
-        let (state, players) =
-            self.read_runtime(id, |rt| (rt.state, rt.players.iter().cloned().collect()));
+        let (state, players) = self.read_runtime(id, |rt| {
+            (rt.state, rt.players.online.iter().cloned().collect())
+        });
         ServerSummary {
             id: id.clone(),
             name: entry.config.name.clone(),

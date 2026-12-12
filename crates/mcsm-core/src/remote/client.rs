@@ -447,6 +447,7 @@ const fn safe_to_retry(req: &Request) -> bool {
             | Request::GetLogs { .. }
             | Request::ReadLogFile { .. }
             | Request::GetProperties { .. }
+            | Request::PlayerHistory { .. }
             | Request::ListContent { .. }
             | Request::SearchContent { .. }
             | Request::ListBackups { .. }
@@ -531,6 +532,31 @@ mod tests {
             received
         });
         (link, host)
+    }
+
+    #[test]
+    fn player_history_can_retry_but_actions_and_updates_never_replay() {
+        for (request, retry) in [
+            (json!({"op":"player_history", "server":"demo"}), true),
+            (
+                json!({"op":"player_action", "server":"demo", "action":"ban", "name":"Alex"}),
+                false,
+            ),
+            (
+                json!({"op":"update_content", "server":"demo", "update":{
+                    "file":"x.jar", "version":"1.0", "version_id":"123", "current_sha512":"abc"
+                }}),
+                false,
+            ),
+            (
+                json!({"op":"rollback_content", "server":"demo", "file":"x.jar"}),
+                false,
+            ),
+        ] {
+            let req: Request = serde_json::from_value(request.clone()).unwrap();
+            assert_eq!(safe_to_retry(&req), retry, "{request}");
+            assert_eq!(serde_json::to_value(req).unwrap(), request);
+        }
     }
 
     #[test]
