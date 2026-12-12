@@ -169,11 +169,19 @@ Sur PC ou Android, ouvre **Joueurs** pour voir qui est en ligne. Sélectionne un
 
 L’hôte conserve les 200 dernières arrivées et sorties de chaque serveur, même après redémarrage. L’heure affichée est celle de l’appareil. MCSM lit les journaux de Minecraft et de Hytale pour suivre les présences. Un changement de monde dans Hytale compte pour une seule session.
 
+- **Joueurs vus** : pour chaque joueur, première et dernière venue, temps de jeu cumulé et nombre de sessions (5 000 joueurs au plus par serveur). L’UUID annoncé par Minecraft à la connexion est retenu.
+- **Listes Minecraft** : liste blanche (et si elle est activée), opérateurs, bannis et adresses bannies, lues dans `whitelist.json`, `ops.json`, `banned-players.json` et `banned-ips.json`. Le bouton à côté d’un nom prépare son retrait, à confirmer. Les adresses IP bannies sont masquées pour les codes Lecture et Opérateur.
+- **Serveur Minecraft arrêté** : les actions modifient directement ces fichiers (en marche, le serveur les réécrit lui-même : MCSM passe par la console). L’UUID d’un joueur à ajouter vient de son bilan, sinon de Mojang si le serveur vérifie les comptes (`online-mode=true`). Serveur hors ligne et joueur jamais venu : démarre le serveur pour l’ajouter. Un fichier illisible ou remplacé par un lien n’est jamais réécrit.
+- **Hytale** : le format de ses listes n’est pas documenté ; gère-les avec les actions, serveur démarré.
+
 ## Mise à jour des mods et plugins
 
-Dans **Mods / Plugins**, sélectionne **Rechercher les mises à jour**. MCSM envoie les empreintes SHA-512 des JAR installés à Modrinth en une requête, fichiers désactivés compris. La version Minecraft et le chargeur doivent être connus (Fabric, Forge, NeoForge ou Paper). Les projets privés ou absents de Modrinth peuvent ne donner aucun résultat.
+Dans **Mods / Plugins**, la recherche part seule à l’ouverture de l’onglet ; l’hôte en garde le résultat une heure tant que le dossier des mods ne change pas (**Rechercher à nouveau** l’ignore). Le nombre de mises à jour disponibles et l’heure de la recherche s’affichent. MCSM envoie les empreintes SHA-512 des JAR installés à Modrinth en une requête, fichiers désactivés compris. La version Minecraft et le chargeur doivent être connus (Fabric, Forge, NeoForge ou Paper). Les projets privés ou absents de Modrinth peuvent ne donner aucun résultat : ils sont listés sous **Source inconnue**, à mettre à jour toi-même.
 
 Avec un code Admin, sélectionne **Mettre à jour** en face d’une version compatible ou **Version précédente** pour revenir en arrière hors ligne. L’hôte vérifie la version et le téléchargement, conserve le nom et l’état d’activation du fichier et garde une copie précédente par fichier. Redémarre le serveur s’il tourne pour appliquer le changement. Supprimer ou remplacer manuellement un mod efface sa copie de retour arrière.
+
+- **Sauvegarder le serveur avant la mise à jour** (coché par défaut) : sauvegarde complète d’abord, au cas où un mod migre sa configuration ou le monde ; si elle échoue, rien n’est mis à jour.
+- **Tout mettre à jour** : récapitulatif à confirmer, une seule sauvegarde, puis chaque mod. Un échec n’arrête pas les autres ; chacun garde sa version précédente.
 
 ## Sauvegardes et restauration
 
@@ -343,11 +351,15 @@ Les logs (chat des joueurs), les fichiers de mods et les descriptions Modrinth s
 3. Vérifie la source, confirme que tu lui fais confiance et choisis le nom local. La copie inclut les JAR exécutables, les mods, les plugins, les mondes et les réglages. Certains plugins enregistrent des secrets dans leur configuration. Ne copie qu’entre PC de confiance.
 4. Clique sur **Afficher la copie** après l’import. Vérifie Java, l’adresse d’écoute, le port et les réglages des plugins avant de démarrer la copie. Si Minecraft utilise une adresse `server-ip` fixe, adapte-la au besoin. Pour Hytale, autorise à nouveau le serveur si nécessaire.
 
-Clique sur **Interrompre** pour arrêter la réception sans perdre les octets déjà reçus. Si tu interromps la préparation avant le premier morceau, laisse l’hôte finir de préparer son instantané avant de recommencer.
+Pendant la réception, MCSM affiche le pourcentage, le débit et le temps restant. Clique sur **Interrompre** pour arrêter la réception sans perdre les octets déjà reçus. Si tu interromps la préparation avant le premier morceau, laisse l’hôte finir de préparer son instantané avant de recommencer.
 
 **Après une coupure**, reconnecte-toi au même hôte, sélectionne le même serveur puis clique sur **Copier sur ce PC → Reprendre**. La source conserve un instantané privé qui reste identique même si le monde évolue. La destination garde les octets reçus dans son cache, demande le reste par morceaux de 2 Mio sur la connexion TLS appairée puis vérifie l’archive complète avec SHA-256. Si le cache a été vidé ou qu’une autre copie a remplacé l’instantané, arrête le serveur source et choisis **Recommencer depuis zéro**. Cette option permet aussi de récupérer les changements récents.
 
-L’original reste sur le PC source. L’import crée un nouveau serveur à l’arrêt et choisit un nom et un port libres si nécessaire. Les tâches planifiées et le redémarrage automatique sont désactivés. Le transfert exclut les identifiants d’appairage MCSM, les fichiers d’autorisation Hytale, les sauvegardes et les journaux du serveur. Remplace les liens symboliques par de vrais fichiers ou dossiers avant la copie. MCSM refuse un monde lié pour éviter une copie incomplète. Décoche **Autoriser les transferts de serveurs** après l’opération. Prévois de la place pour l’archive sur les deux PC et pour le serveur extrait à destination. La source peut conserver un instantané par serveur jusqu’à la fin du transfert ou son remplacement. Vider le cache MCSM peut empêcher la reprise.
+**Déplacer** : dans la fenêtre, choisis ce que devient l’original une fois la copie vérifiée et importée — le garder (par défaut), le retirer de MCSM en gardant ses fichiers sur le disque, ou le supprimer avec ses fichiers (irréversible ; les changements faits sur la source après le début de la copie seraient perdus). La source refuse si le serveur d’origine tourne.
+
+**En ligne de commande**, sur le PC de destination avec MCSM fermé : `mcsm remote transfer <hôte> <serveur> [--name "Nom"] [--restart] [--move [--delete-files]]`. La commande reprend une copie interrompue, comme **Reprendre**.
+
+Sans « Déplacer », l’original reste sur le PC source. L’import crée un nouveau serveur à l’arrêt et choisit un nom et un port libres si nécessaire. Les tâches planifiées et le redémarrage automatique sont désactivés. Le transfert exclut les identifiants d’appairage MCSM, les fichiers d’autorisation Hytale, les sauvegardes et les journaux du serveur. Remplace les liens symboliques par de vrais fichiers ou dossiers avant la copie. MCSM refuse un monde lié pour éviter une copie incomplète. Décoche **Autoriser les transferts de serveurs** après l’opération. Prévois de la place pour l’archive sur les deux PC et pour le serveur extrait à destination. La source peut conserver un instantané par serveur jusqu’à la fin du transfert ou son remplacement. Vider le cache MCSM peut empêcher la reprise.
 
 ## Application Android
 
@@ -358,6 +370,8 @@ L’original reste sur le PC source. L’import crée un nouveau serveur à l’
 ### Créer un serveur depuis Android
 
 Ouvre un PC appairé avec un code **Admin** et touche **Créer un serveur**, même si la liste des serveurs est vide. Choisis Minecraft (Vanilla, Paper, Fabric, Forge ou NeoForge), Hytale ou un modpack Modrinth. Sélectionne la version ou le canal, puis vérifie le nom, la mémoire et les réglages Java. Pour Minecraft et Hytale, tu peux préciser le port ou laisser l’hôte le choisir.
+
+Pour **supprimer** un serveur arrêté, ouvre son onglet **Configuration** avec un code Admin, touche **Supprimer…** et retape son nom exact. La case **Supprimer aussi ses fichiers (mondes compris)** est décochée par défaut : sans elle, le serveur est seulement retiré de MCSM, comme sur le PC.
 
 Lis l’EULA Minecraft avant de l’accepter pour Minecraft ou un modpack. Le PC réalise l’installation. Pour Hytale, la barre des tâches peut te demander d’autoriser le téléchargeur. Après le premier démarrage, authentifie le serveur depuis sa console. Tu peux revenir à la liste ou changer d’hôte pendant l’installation. Garde l’application ouverte pour retrouver ton formulaire en cas d’échec.
 
@@ -399,6 +413,7 @@ mcsm cmd <serveur> say Bonjour
 mcsm logs <serveur> -f
 mcsm backup list <serveur>   # create | restore | delete | pin | policy (voir Sauvegardes)
 mcsm schedule list <serveur> # add | remove | run (voir Tâches planifiées)
+mcsm remote transfer <hôte> <serveur> [--move]  # copie depuis un hôte appairé (voir Copier un serveur)
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless        # hôte sans interface (cf. systemctl --user enable --now mcsm-headless)
 ```

@@ -212,6 +212,32 @@ fn schedule_cmd(server: &impl Fn() -> Arg) -> Command {
         )
 }
 
+/// `mcsm remote …`
+fn remote(paths: &Paths, m: &ArgMatches) -> anyhow::Result<()> {
+    match m.subcommand() {
+        Some(("pair", p)) => cli::remote_pair(
+            paths,
+            &arg(p, "address"),
+            &arg(p, "code"),
+            p.get_one::<String>("name").map(String::as_str),
+            p.get_one::<String>("fingerprint").map(String::as_str),
+        ),
+        Some(("forget", p)) => cli::remote_forget(paths, &arg(p, "name")),
+        Some(("transfer", p)) => cli::remote_transfer(
+            paths,
+            &cli::Transfer {
+                host: arg(p, "host"),
+                server: arg(p, "server"),
+                name: p.get_one::<String>("name").cloned(),
+                restart: p.get_flag("restart"),
+                remove_source: p.get_flag("move"),
+                delete_files: p.get_flag("delete-files"),
+            },
+        ),
+        _ => cli::remote_list(paths),
+    }
+}
+
 /// `mcsm schedule …`
 fn schedule(target: &cli::Target, m: &ArgMatches) -> anyhow::Result<()> {
     use mcsm_core::schedule::{Action, Day, Task, When};
@@ -430,6 +456,41 @@ fn remote_cmd() -> Command {
         .about(tr!("Hôtes distants (ce PC en client)", "Remote hosts (this PC as client)"))
         .subcommand_required(true)
         .subcommand(
+            Command::new("transfer")
+                .about(tr!(
+                    "Copie un serveur arrêté d'un hôte appairé vers ce PC (reprend une copie interrompue)",
+                    "Copy a stopped server from a paired host to this PC (resumes an interrupted copy)"
+                ))
+                .arg(Arg::new("host").required(true).help(tr!("Hôte appairé (voir `mcsm remote list`)", "Paired host (see `mcsm remote list`)")))
+                .arg(Arg::new("server").required(true).help(tr!("Serveur sur l'hôte", "Server on the host")))
+                .arg(Arg::new("name").long("name").help(tr!("Nom de la copie locale", "Name of the local copy")))
+                .arg(
+                    Arg::new("restart")
+                        .long("restart")
+                        .action(ArgAction::SetTrue)
+                        .help(tr!("Recommencer depuis zéro au lieu de reprendre", "Start over instead of resuming")),
+                )
+                .arg(
+                    Arg::new("move")
+                        .long("move")
+                        .action(ArgAction::SetTrue)
+                        .help(tr!(
+                            "Ensuite, retirer l'original de MCSM sur l'hôte (fichiers gardés)",
+                            "Then remove the original from MCSM on the host (files kept)"
+                        )),
+                )
+                .arg(
+                    Arg::new("delete-files")
+                        .long("delete-files")
+                        .action(ArgAction::SetTrue)
+                        .requires("move")
+                        .help(tr!(
+                            "Avec --move : supprimer aussi les fichiers de l'original (irréversible)",
+                            "With --move: also delete the original's files (irreversible)"
+                        )),
+                ),
+        )
+        .subcommand(
             Command::new("pair")
                 .about(tr!("Appaire un hôte avec son code de connexion", "Pair a host with its access code"))
                 .arg(
@@ -632,17 +693,7 @@ fn main() -> anyhow::Result<()> {
         Some(("backup", m)) => backup(&target()?, m),
         Some(("schedule", m)) => schedule(&target()?, m),
         Some(("call", m)) => cli::raw(&target()?, &arg(m, "json")),
-        Some(("remote", m)) => match m.subcommand() {
-            Some(("pair", p)) => cli::remote_pair(
-                &paths,
-                &arg(p, "address"),
-                &arg(p, "code"),
-                p.get_one::<String>("name").map(String::as_str),
-                p.get_one::<String>("fingerprint").map(String::as_str),
-            ),
-            Some(("forget", p)) => cli::remote_forget(&paths, &arg(p, "name")),
-            _ => cli::remote_list(&paths),
-        },
+        Some(("remote", m)) => remote(&paths, m),
         Some(("host", m)) => match m.subcommand() {
             Some(("code", p)) => {
                 cli::host_code(&paths, &arg(p, "label"), cli::parse_role(&arg(p, "role"))?)
