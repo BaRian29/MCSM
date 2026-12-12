@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::{Manager, catalog, config, is_hytale, lock, ports, storage};
+use super::{Manager, catalog, config, is_hytale, lock, storage};
 use crate::archive::{self, Limits};
 use crate::backup;
 use crate::error::{Error, IoContext, Result};
@@ -141,10 +141,7 @@ fn prepare(mut entry: Entry) -> Result<Entry> {
 
 /// Déplace le port avant publication : le scan ne doit jamais pouvoir démarrer le serveur
 /// sur un port déjà attribué. Conserve une éventuelle restriction d'écoute (server-ip).
-fn resolve_port(registry: &Registry, entry: &mut Entry) -> Result<()> {
-    let Some(available) = ports::replacement_port(registry, entry)? else {
-        return Ok(());
-    };
+fn set_port(entry: &mut Entry, available: u16) -> Result<()> {
     match &mut entry.config.launch {
         Launch::Hytale { port, .. } => *port = available,
         Launch::Jar { .. } | Launch::ArgsFile { .. } => {
@@ -302,7 +299,9 @@ impl Manager {
         step(tr!("Enregistrement du serveur", "Registering the server"));
         // Un seul choix de nom et de port à la fois, sans verrou pendant le transfert.
         let mut registry = lock(&self.registry);
-        resolve_port(&registry, &mut entry)?;
+        if let Some(port) = self.replacement_port(&registry, &entry)? {
+            set_port(&mut entry, port)?;
+        }
         publish(&self.paths, &registry, &mut entry)?;
         let id = registry.insert(entry.dir.clone(), entry.config.clone());
         drop(registry);
@@ -506,6 +505,8 @@ mod tests {
         write(&source, "HytaleServer.jar", "hytale");
         write(&source, "Assets.zip", "assets");
         write(&source, "universe/worlds/default/config.json", "{}");
+        let region = "universe/worlds/backups/chunks/0.region";
+        write(&source, region, "monde");
         let skipped = [
             "auth.enc",
             "auth.key",
@@ -519,6 +520,8 @@ mod tests {
             "f.mcsm-part",
             "hytale-backups/1.zip",
             "backups/world.zip",
+            "universe/worlds/backups/backups/old.zip",
+            "universe/worlds/backups/auth.key",
         ];
         for name in skipped {
             write(&source, name, "privé");
@@ -538,6 +541,7 @@ mod tests {
                 .join("universe/worlds/default/config.json")
                 .is_file()
         );
+        assert_eq!(fs::read(copy.dir.join(region)).unwrap(), b"monde");
         assert_eq!(fs::read(copy.dir.join("Assets.zip")).unwrap(), b"assets");
         assert!(copy.dir.join("HytaleServer.jar").is_file());
         assert!(source.join("auth.enc").exists());

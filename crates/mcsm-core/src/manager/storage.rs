@@ -290,16 +290,15 @@ impl Manager {
         self.notify();
     }
 
-    /// Refuse de toucher aux fichiers d'un serveur en cours de restauration : une écriture
-    /// pourrait être perdue, ou glissée dans l'état restauré.
+    /// Refuse de modifier les fichiers pendant une opération qui exige un état stable.
     ///
     /// # Errors
     /// Restauration en cours.
     pub(super) fn ensure_not_restoring(&self, id: &ServerId) -> Result<()> {
         if lock(&self.restoring).contains(id) {
             return Err(Error::Invalid(trf!(
-                "restauration ou export de « {} » en cours : réessaie plus tard",
-                "“{}” is being restored or exported: try again later",
+                "restauration, export ou mise à jour de « {} » en cours : réessaie plus tard",
+                "“{}” is being restored, exported or updated: try again later",
                 id.0
             )));
         }
@@ -311,7 +310,7 @@ impl Manager {
         lock(&self.backups_running).contains(id)
     }
 
-    /// Empêche le démarrage et les modifications pendant une restauration ou un export.
+    /// Empêche le démarrage et les modifications pendant une restauration, un export ou une mise à jour.
     pub(super) fn freeze_stopped(
         &self,
         id: &ServerId,
@@ -324,8 +323,8 @@ impl Manager {
         // ouverte pendant un `mcsm backup restore`) ou resté actif après un arrêt brutal.
         if self.state(id).is_alive() || super::process::process_running_in(&entry.dir).is_some() {
             return Err(Error::Invalid(trf!(
-                "arrête « {} » avant de restaurer une sauvegarde ou de transférer le serveur",
-                "stop “{}” before restoring a backup or transferring the server",
+                "arrête « {} » avant de restaurer, transférer ou mettre à jour le serveur",
+                "stop “{}” before restoring, transferring or updating the server",
                 entry.config.name
             )));
         }

@@ -67,6 +67,12 @@ pub(crate) fn migratable(rel: &Path) -> bool {
     {
         return false;
     }
+    // Dans universe/worlds/, ce composant est le nom d'un monde Hytale.
+    // Les exclusions s'appliquent toujours à son contenu.
+    let rel = server
+        .strip_prefix("universe/worlds/backups")
+        .or_else(|_| server.strip_prefix("universe/worlds/hytale-backups"))
+        .unwrap_or(rel);
     !rel.components().any(|part| {
         let path = Path::new(part.as_os_str());
         let Some(name) = path.to_str() else {

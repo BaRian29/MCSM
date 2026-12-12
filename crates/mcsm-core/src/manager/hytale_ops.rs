@@ -10,9 +10,8 @@ use crate::{tr, trf};
 impl Manager {
     // ---------------------------------------------------------------- Hytale
 
-    pub(super) fn hytale_entry(&self, key: &str) -> Result<(ServerId, Entry)> {
+    fn hytale_entry(&self, key: &str) -> Result<(ServerId, Entry)> {
         let (id, entry) = self.entry(key)?;
-        self.ensure_not_restoring(&id)?;
         if is_hytale(&entry) {
             Ok((id, entry))
         } else {
@@ -32,6 +31,7 @@ impl Manager {
     /// Pas un serveur Hytale, ou serveur arrêté.
     pub fn hytale_login(&self, key: &str) -> Result<()> {
         let (id, entry) = self.hytale_entry(key)?;
+        self.ensure_not_restoring(&id)?;
         let rt = self.runtime(&id);
         let mut guard = lock(&rt);
         if !guard.state.is_alive() {
@@ -58,8 +58,11 @@ impl Manager {
         new_auth: Option<HytaleAuth>,
         new_backup: Option<u32>,
     ) -> Result<ServerConfig> {
-        let (id, mut entry) = self.hytale_entry(key)?;
-        let _reservation = new_port
+        // Même exclusion que lors de la mise à jour, prise avant de lire les options.
+        let id = lock(&self.registry).resolve(key)?.0.clone();
+        let frozen = super::storage::ServerGuard::take(&self.restoring, &id)?;
+        let (_, mut entry) = self.hytale_entry(&id.0)?;
+        let reservation = new_port
             .map(|p| self.reserve_port(p, Some(&id)))
             .transpose()?;
         if let Launch::Hytale {
@@ -83,6 +86,8 @@ impl Manager {
         if let Some(e) = lock(&self.registry).get_mut(&id) {
             e.config = entry.config.clone();
         }
+        drop(reservation);
+        drop(frozen);
         self.notify();
         Ok(entry.config)
     }
@@ -102,17 +107,16 @@ impl Manager {
         key: &str,
         update: impl FnOnce(&mut Entry) -> Result<String>,
     ) -> Result<String> {
-        let (id, mut entry) = self.hytale_entry(key)?;
-        // Le jar et les assets sont remplacés séparément. Ni démarrage ni copie entre les deux.
-        let busy = super::storage::ExclusiveGuard::take(self, &id)?;
-        if self.state(&id).is_alive() {
-            return Err(Error::AlreadyRunning(entry.config.name));
-        }
+        let (id, entry) = self.entry(key)?;
+        // La mise à jour réécrit aussi mcsm.toml après le téléchargement. Une édition
+        // entre-temps serait perdue et pourrait libérer le port pour une autre copie.
+        let guards = self.freeze_stopped(&id, &entry)?;
+        let (_, mut entry) = self.hytale_entry(&id.0)?;
         let message = update(&mut entry)?;
         if let Some(e) = lock(&self.registry).get_mut(&id) {
             e.config = entry.config;
         }
-        drop(busy);
+        drop(guards);
         self.notify();
         Ok(message)
     }
@@ -122,6 +126,37 @@ impl Manager {
 mod tests {
     use crate::manager::tests::test_server;
     use std::fs;
+
+    #[test]
+    fn transfer_during_hytale_update_keeps_the_original_port_reserved() {
+        let (root, m, _) = test_server();
+        let dir = root.path().join("hytale");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("HytaleServer.jar"), "v1").unwrap();
+        fs::write(dir.join("Assets.zip"), "v1").unwrap();
+        m.import_existing(&dir, None).unwrap();
+        let path = root.path().join("export.zip");
+        m.export_server("hytale", &path, &|_| {}).unwrap();
+
+        m.update_hytale_with("hytale", |_| {
+            // Pendant l'autorisation du téléchargeur, l'ancienne configuration est
+            // encore celle que la mise à jour va réenregistrer.
+            let edit = m.configure_hytale("hytale", Some(5521), None, Some(15));
+            let copy = m.import_server_archive(&path, "Copie", &|_| {})?;
+            assert_eq!(copy.port, Some(5521));
+            assert!(edit.is_err());
+            assert!(m.set_backup_policy("hytale", Some(3), None).is_err());
+            Ok("v2".into())
+        })
+        .unwrap();
+        assert_eq!(m.detail("hytale").unwrap().summary.port, Some(5520));
+        m.configure_hytale("hytale", Some(5522), None, Some(15))
+            .unwrap();
+        assert_eq!(
+            crate::registry::load_config(&dir).unwrap().launch.port(),
+            Some(5522)
+        );
+    }
 
     #[test]
     fn export_cannot_split_a_hytale_update_between_jar_and_assets() {

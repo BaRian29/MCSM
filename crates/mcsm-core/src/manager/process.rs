@@ -124,7 +124,7 @@ impl Manager {
                 entry.config.name
             )));
         }
-        self.ensure_port_available_to_start(&id, &entry)?;
+        let reservation = self.ensure_port_available_to_start(&id, &entry)?;
         if let Some(pid) = process_running_in(&entry.dir) {
             return Err(Error::Invalid(trf!(
                 "un programme (PID {pid}) tourne déjà dans le dossier de « {} », sans doute un serveur resté actif après un arrêt brutal de MCSM : arrête-le (kill {pid}) avant de le redémarrer, sinon deux serveurs écriraient le même monde",
@@ -171,6 +171,7 @@ impl Manager {
             ),
         );
         guard.child = Some(child);
+        guard.launch_port = Some(reservation.port);
         guard.state = RunState::Starting;
         guard.stop_requested = false;
         guard.backup_after_stop = false;
@@ -184,6 +185,7 @@ impl Manager {
         guard.auth_file = is_hytale(&entry).then(|| entry.dir.join(hytale::AUTH_FILE));
         drop(guard);
         drop(busy);
+        drop(reservation);
         if let Some(out) = stdout {
             self.spawn_reader(Arc::clone(&rt), out, Stream::Out);
         }

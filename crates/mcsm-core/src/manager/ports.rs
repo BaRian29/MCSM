@@ -61,40 +61,6 @@ fn first_free(hytale: bool, used: &HashSet<u16>) -> Result<u16> {
         })
 }
 
-fn used_ports(registry: &Registry) -> Result<HashSet<u16>> {
-    let mut used = registry.pending_ports.clone();
-    for (_, entry) in registry.iter() {
-        used.insert(game_port(entry)?);
-    }
-    Ok(used)
-}
-
-/// À l'import d'une copie, ne proposer un autre port qu'en cas de conflit. L'appelant
-/// garde le verrou du registre jusqu'à publication pour réserver ce port.
-pub(super) fn replacement_port(registry: &Registry, entry: &Entry) -> Result<Option<u16>> {
-    let used = used_ports(registry)?;
-    let requested = game_port(entry)?;
-    if requested != 0 && !used.contains(&requested) {
-        return Ok(None);
-    }
-    first_free(is_hytale(entry), &used).map(Some)
-}
-
-/// Premier conflit parmi les serveurs concernés. Au démarrage, ignorer les
-/// serveurs arrêtés avant de lire leur configuration.
-fn port_user(
-    registry: &Registry,
-    port: u16,
-    include: impl Fn(&ServerId) -> bool,
-) -> Result<Option<&str>> {
-    for (id, entry) in registry.iter() {
-        if include(id) && game_port(entry)? == port {
-            return Ok(Some(&entry.config.name));
-        }
-    }
-    Ok(None)
-}
-
 /// Le registre reste accessible pendant le téléchargement et l'autorisation Hytale.
 /// La réservation disparaît aussi en cas d'échec.
 #[must_use = "garder la réservation jusqu’à l’enregistrement du serveur"]
@@ -112,15 +78,71 @@ impl Drop for PortReservation<'_> {
 }
 
 impl Manager {
-    pub(super) fn reserve_auto_port(&self, hytale: bool) -> Result<PortReservation<'_>> {
-        let mut registry = lock(&self.registry);
-        let port = first_free(hytale, &used_ports(&registry)?)?;
-        registry.pending_ports.insert(port);
-        drop(registry);
+    fn launch_port(&self, id: &ServerId) -> Option<u16> {
+        self.read_runtime(id, |rt| rt.launch_port)
+    }
+
+    fn used_ports(&self, registry: &Registry) -> Result<HashSet<u16>> {
+        let mut used = registry.pending_ports.clone();
+        for (id, entry) in registry.iter() {
+            used.insert(game_port(entry)?);
+            used.extend(self.launch_port(id));
+        }
+        Ok(used)
+    }
+
+    /// À l'import d'une copie, ne proposer un autre port qu'en cas de conflit. L'appelant
+    /// garde le verrou du registre jusqu'à publication pour réserver ce port.
+    pub(super) fn replacement_port(
+        &self,
+        registry: &Registry,
+        entry: &Entry,
+    ) -> Result<Option<u16>> {
+        let used = self.used_ports(registry)?;
+        let requested = game_port(entry)?;
+        if requested != 0 && !used.contains(&requested) {
+            return Ok(None);
+        }
+        first_free(is_hytale(entry), &used).map(Some)
+    }
+
+    /// Premier conflit parmi les serveurs concernés. Au démarrage, ignorer les
+    /// serveurs arrêtés avant de lire leur configuration.
+    fn port_user<'a>(
+        &self,
+        registry: &'a Registry,
+        port: u16,
+        include: impl Fn(&ServerId) -> bool,
+    ) -> Result<Option<&'a str>> {
+        for (id, entry) in registry.iter() {
+            if include(id) && (self.launch_port(id) == Some(port) || game_port(entry)? == port) {
+                return Ok(Some(&entry.config.name));
+            }
+        }
+        Ok(None)
+    }
+
+    fn hold_port(
+        &self,
+        mut registry: std::sync::MutexGuard<'_, Registry>,
+        port: u16,
+    ) -> Result<PortReservation<'_>> {
+        if !registry.pending_ports.insert(port) {
+            return Err(Error::Invalid(trf!(
+                "le port {port} est déjà réservé",
+                "port {port} is already reserved"
+            )));
+        }
         Ok(PortReservation {
             manager: self,
             port,
         })
+    }
+
+    pub(super) fn reserve_auto_port(&self, hytale: bool) -> Result<PortReservation<'_>> {
+        let registry = lock(&self.registry);
+        let port = first_free(hytale, &self.used_ports(&registry)?)?;
+        self.hold_port(registry, port)
     }
 
     /// Vérifier et réserver sous le même verrou que la publication d'une copie.
@@ -135,24 +157,14 @@ impl Manager {
                 "port {port} is invalid"
             )));
         }
-        let mut registry = lock(&self.registry);
-        if let Some(name) = port_user(&registry, port, |id| Some(id) != except)? {
+        let registry = lock(&self.registry);
+        if let Some(name) = self.port_user(&registry, port, |id| Some(id) != except)? {
             return Err(Error::Invalid(trf!(
                 "le port {port} est déjà utilisé par le serveur « {name} » : choisis-en un autre",
                 "port {port} is already used by server “{name}”: choose another one"
             )));
         }
-        if !registry.pending_ports.insert(port) {
-            return Err(Error::Invalid(trf!(
-                "le port {port} est déjà réservé",
-                "port {port} is already reserved"
-            )));
-        }
-        drop(registry);
-        Ok(PortReservation {
-            manager: self,
-            port,
-        })
+        self.hold_port(registry, port)
     }
 
     /// Refuse de démarrer un serveur si un autre serveur **en marche** occupe son port
@@ -164,9 +176,10 @@ impl Manager {
         &self,
         id: &ServerId,
         entry: &Entry,
-    ) -> Result<()> {
+    ) -> Result<PortReservation<'_>> {
         let port = game_port(entry)?;
-        if let Some(name) = port_user(&lock(&self.registry), port, |other| {
+        let registry = lock(&self.registry);
+        if let Some(name) = self.port_user(&registry, port, |other| {
             other != id && self.state(other).is_alive()
         })? {
             return Err(Error::Invalid(trf!(
@@ -175,7 +188,9 @@ impl Manager {
                 entry.config.name
             )));
         }
-        Ok(())
+        // Pendant le lancement, la réservation couvre l'intervalle avant la publication
+        // du port du processus dans Runtime.
+        self.hold_port(registry, port)
     }
 
     /// Suggestion à partir des ports connus. Valider le choix avant de l'affecter.
@@ -184,7 +199,7 @@ impl Manager {
         let registry = lock(&self.registry);
         let used = registry
             .iter()
-            .filter_map(|(_, e)| game_port(e).ok())
+            .flat_map(|(id, e)| game_port(e).ok().into_iter().chain(self.launch_port(id)))
             .chain(registry.pending_ports.iter().copied())
             .collect();
         drop(registry);
@@ -200,7 +215,9 @@ impl Manager {
         let port = game_port(entry)?;
         let registry = lock(&self.registry);
         if !registry.pending_ports.contains(&port)
-            && port_user(&registry, port, |other| other != id)?.is_none()
+            && self
+                .port_user(&registry, port, |other| other != id)?
+                .is_none()
         {
             return Ok(());
         }
@@ -215,6 +232,41 @@ mod tests {
     use super::*;
     use crate::model::{Flavor, Launch, ServerConfig};
     use crate::paths::Paths;
+
+    #[test]
+    fn transfer_reserves_the_live_port_until_server_exit() {
+        use crate::manager::storage::tests::fake_java;
+        use crate::model::RunState;
+        use std::time::Duration;
+
+        let (root, m, dir) = crate::manager::tests::test_server();
+        fake_java(&m, &dir);
+        m.set_properties("test", &[("server-port".into(), "25565".into())])
+            .unwrap();
+        let zip = root.path().join("server.zip");
+        m.export_server("test", &zip, &|_| {}).unwrap();
+        let timeout = Duration::from_secs(10);
+        m.start("test").unwrap();
+        assert_eq!(m.wait_ready("test", timeout).unwrap(), RunState::Running);
+
+        // 25565 reste occupé jusqu'à l'arrêt, 25566 est prévu au redémarrage.
+        m.set_properties("test", &[("server-port".into(), "25566".into())])
+            .unwrap();
+        let copy = m.import_server_archive(&zip, "Copie", &|_| {}).unwrap();
+        assert_eq!(copy.port, Some(25567));
+        assert_eq!(m.free_port(false), 25568);
+        assert!(m.reserve_port(25565, None).is_err());
+        assert_eq!(m.reserve_auto_port(false).unwrap().port, 25568);
+
+        // Même une édition manuelle de la copie ne doit pas permettre le conflit.
+        std::fs::write(copy.dir.join("server.properties"), "server-port=25565\n").unwrap();
+        let (id, entry) = m.entry(&copy.id.0).unwrap();
+        assert!(m.ensure_port_available_to_start(&id, &entry).is_err());
+        m.stop("test").unwrap();
+        assert!(m.wait_stopped(&ServerId::from("test"), timeout));
+        assert!(m.ensure_port_available_to_start(&id, &entry).is_ok());
+        assert!(m.reserve_port(25565, Some(&id)).is_ok());
+    }
 
     /// Gestionnaire isolé avec des serveurs Minecraft fictifs (nom, port).
     fn manager_with(servers: &[(&str, u16)]) -> (std::sync::Arc<Manager>, std::path::PathBuf) {

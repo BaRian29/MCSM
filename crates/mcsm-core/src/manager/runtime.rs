@@ -24,6 +24,8 @@ const LOG_CAPACITY: usize = 5000;
 pub(super) struct Runtime {
     pub(super) state: RunState,
     pub(super) child: Option<Child>,
+    /// Port du processus lancé, même si le prochain démarrage en prévoit un autre.
+    pub(super) launch_port: Option<u16>,
     pub(super) stdin: Option<ChildStdin>,
     log: ConsoleBuffer<LOG_CAPACITY>,
     next_seq: u64,
@@ -54,6 +56,7 @@ impl Default for Runtime {
         Self {
             state: RunState::Stopped,
             child: None,
+            launch_port: None,
             stdin: None,
             log: ConsoleBuffer::default(),
             next_seq: 1,
@@ -238,6 +241,7 @@ pub(super) fn poll_exit(rt: &Mutex<Runtime>) -> Option<bool> {
     });
     if let Ok(Some(_)) = exited {
         guard.child = None;
+        guard.launch_port = None;
         guard.stdin = None;
         guard.players.disconnect_all();
     }
