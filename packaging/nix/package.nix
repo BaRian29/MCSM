@@ -3,6 +3,10 @@
   lib,
   rustPlatform,
   makeWrapper,
+  pkg-config,
+  # Fournisseur TLS de rustls (aws-lc-rs) : nixpkgs impose la bibliothèque système
+  # (AWS_LC_SYS_USE_SYSTEM=1 dans cargoSetupHook) au lieu de la compiler depuis les sources.
+  aws-lc,
   dbus,
   # Chargées au démarrage par l'interface (egui / winit) : absentes du chemin de
   # recherche des bibliothèques sur NixOS, elles sont ajoutées par le lanceur.
@@ -50,7 +54,11 @@ rustPlatform.buildRustPackage {
   # Les tests tournent dans la CI ; certains attendent un système de fichiers ordinaire.
   doCheck = false;
 
-  nativeBuildInputs = [ makeWrapper ];
+  nativeBuildInputs = [
+    makeWrapper
+    pkg-config
+  ];
+  buildInputs = [ aws-lc ];
 
   postInstall = ''
     install -Dm644 packaging/mcsm.desktop $out/share/applications/mcsm.desktop
