@@ -555,6 +555,7 @@ impl Manager {
     pub fn set_schedule(&self, key: &str, mut tasks: Vec<Task>) -> Result<Vec<Task>> {
         schedule::validate(&mut tasks)?;
         let (id, mut entry) = self.entry(key)?;
+        self.ensure_not_restoring(&id)?;
         // Une tâche nouvelle ou modifiée repart de zéro, même si elle reprend l'identifiant
         // d'une tâche supprimée : elle n'hérite pas de sa dernière exécution.
         let unchanged = |t: &Task| {

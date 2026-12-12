@@ -283,6 +283,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         }
         theme::badge(ui, s.state.label(), theme::state_color(s.state));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            super::migration::button(app, ui, s);
             if !app.target.is_remote()
                 && ui
                     .button(tr!("Dossier", "Folder"))

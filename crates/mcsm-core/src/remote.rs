@@ -28,6 +28,7 @@ use crate::paths::Paths;
 
 mod client;
 mod host;
+pub mod migration;
 pub mod redact;
 
 pub use client::{Client, Link, Profile, Profiles, with_default_port};
@@ -82,6 +83,10 @@ pub fn is_local_network(ip: std::net::IpAddr) -> bool {
 
 /// Réglages côté hôte, stockés dans `config.toml` (section `[remote]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Ces options indépendantes sont des clés du fichier config.toml."
+)]
 pub struct HostSettings {
     #[serde(default)]
     pub enabled: bool,
@@ -99,6 +104,10 @@ pub struct HostSettings {
     /// Les clients distants (et leur Claude) peuvent-ils lire/modifier les fichiers des serveurs ?
     #[serde(default = "yes")]
     pub allow_files: bool,
+    /// Une copie complète contient aussi des données privées de plugins.
+    /// Un hôte existant doit pouvoir choisir de l'autoriser après la mise à jour.
+    #[serde(default)]
+    pub allow_migration: bool,
     /// Codes Admin acceptés depuis Internet (désactivé : seulement depuis le réseau local ou un
     /// VPN). Un code Admin donne le contrôle complet de l'hôte : divulgué, il ne doit pas
     /// suffire depuis n'importe où.
@@ -123,6 +132,7 @@ impl Default for HostSettings {
             verifier: String::new(),
             codes: Vec::new(),
             allow_files: true,
+            allow_migration: false,
             admin_from_internet: false,
         }
     }
@@ -248,13 +258,15 @@ pub fn op_name(req: &Request) -> Option<String> {
 
 /// Fonctions annoncées par l'hôte dans la réponse à `who_am_i` : un client récent masque
 /// celles qu'un hôte plus ancien ne connaît pas, au lieu d'échouer sans explication.
-pub const FEATURES: [&str; 4] = [
+pub const FEATURES: [&str; 5] = [
     "players",
     "mod_updates",
     // Restaurer et supprimer une sauvegarde, rotation et sauvegarde à l'arrêt (1.1).
     "backup_restore",
     // Tâches planifiées (1.1).
     "schedule",
+    // Transfert par morceaux d'un serveur arrêté entre deux PC (1.4).
+    "migration",
 ];
 
 /// Réponse de `who_am_i` : droits accordés et fonctions de l'hôte.

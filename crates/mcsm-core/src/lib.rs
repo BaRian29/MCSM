@@ -35,6 +35,7 @@ pub mod schedule;
 pub mod sync;
 mod timestamp;
 pub mod topology;
+pub mod transfer;
 
 pub use error::{Error, Result};
 pub use i18n::Lang;

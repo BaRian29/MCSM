@@ -273,6 +273,21 @@ pub enum Request {
         file: String,
         data_b64: String,
     },
+    /// Fige un serveur arrêté dans le cache de l'hôte et renvoie son manifeste.
+    PrepareMigration {
+        server: String,
+    },
+    /// Un morceau en base64, à partir de l'octet `offset` de l'archive.
+    ReadMigration {
+        server: String,
+        sha256: String,
+        offset: u64,
+    },
+    /// Supprime uniquement l'instantané portant cette empreinte.
+    ReleaseMigration {
+        server: String,
+        sha256: String,
+    },
     /// Hytale : `/auth persistence Encrypted` puis `/auth login device` (serveur démarré).
     HytaleLogin {
         server: String,
@@ -315,6 +330,9 @@ impl Request {
             | Self::WriteFile { .. }
             | Self::EditFile { .. }
             | Self::DeleteFile { .. }
+            | Self::PrepareMigration { .. }
+            | Self::ReadMigration { .. }
+            | Self::ReleaseMigration { .. }
             // Un .jar déposé dans mods/ est du code exécuté par le serveur.
             | Self::AddContentFile { .. } => true,
             Self::ListServers
@@ -385,6 +403,10 @@ impl Request {
             | Self::PlayerAction { .. }
             | Self::GetLogs { .. }
             | Self::HytaleLogin { .. }
+            // Seul l'hôte publie et sert les instantanés de ses serveurs.
+            | Self::PrepareMigration { .. }
+            | Self::ReadMigration { .. }
+            | Self::ReleaseMigration { .. }
             // Exécutée par le processus qui fait tourner les serveurs.
             | Self::RunTask { .. } => true,
             Self::ListServers
@@ -502,6 +524,9 @@ impl Request {
             | Self::ClearJobs
             | Self::Rescan
             | Self::InstallJava { .. }
+            | Self::PrepareMigration { .. }
+            | Self::ReadMigration { .. }
+            | Self::ReleaseMigration { .. }
             | Self::WhoAmI => Vec::new(),
         }
     }
@@ -567,6 +592,9 @@ impl Request {
             | Self::ClearJobs
             | Self::Rescan
             | Self::InstallJava { .. }
+            | Self::PrepareMigration { .. }
+            | Self::ReadMigration { .. }
+            | Self::ReleaseMigration { .. }
             | Self::WhoAmI => None,
         }
     }
@@ -975,6 +1003,27 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
                 },
             )?;
             Ok(json!({"added": added}))
+        }
+        Request::PrepareMigration { server } => {
+            let manifest = m.tracked(
+                trf!(
+                    "Préparation de la copie de {server}",
+                    "Preparing a copy of {server}"
+                ),
+                |step| m.prepare_migration(&server, step),
+            )?;
+            to_value(&manifest)
+        }
+        Request::ReadMigration {
+            server,
+            sha256,
+            offset,
+        } => m
+            .read_migration(&server, &sha256, offset)
+            .map(Value::String),
+        Request::ReleaseMigration { server, sha256 } => {
+            m.release_migration(&server, &sha256)?;
+            Ok(Value::Null)
         }
         Request::HytaleLogin { server } => {
             m.hytale_login(&server)?;

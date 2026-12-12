@@ -12,18 +12,18 @@ use crate::files;
 use crate::model::{BackupPolicy, RestoreScope, RunState, ServerId};
 
 /// Espace libre minimal pour lancer une sauvegarde.
-const MIN_FREE_FOR_BACKUP: u64 = 2 * 1024 * 1024 * 1024;
+pub const MIN_FREE_FOR_BACKUP: u64 = 2 * 1024 * 1024 * 1024;
 /// Pas de sauvegarde à l'arrêt si la précédente est plus récente que ça.
 pub const ON_STOP_MIN_INTERVAL: Duration = Duration::from_mins(10);
 
-/// Marque une sauvegarde en cours ; libérée à la destruction.
-struct BackupGuard<'a> {
+/// Réserve le serveur pour une sauvegarde ou une opération qui modifie plusieurs fichiers.
+pub(super) struct BackupGuard<'a> {
     manager: &'a Manager,
     id: ServerId,
 }
 
 impl<'a> BackupGuard<'a> {
-    fn take(manager: &'a Manager, id: &ServerId) -> Result<Self> {
+    pub(super) fn take(manager: &'a Manager, id: &ServerId) -> Result<Self> {
         if lock(&manager.backups_running).insert(id.clone()) {
             Ok(Self {
                 manager,
@@ -31,8 +31,8 @@ impl<'a> BackupGuard<'a> {
             })
         } else {
             Err(Error::Invalid(trf!(
-                "une sauvegarde de « {} » est déjà en cours",
-                "a backup of “{}” is already running",
+                "une opération sur les fichiers de « {} » est déjà en cours",
+                "a file operation on “{}” is already running",
                 id.0
             )))
         }
@@ -46,7 +46,7 @@ impl Drop for BackupGuard<'_> {
 }
 
 /// Marque une restauration en cours (fichiers du serveur gelés) ; libérée à la destruction.
-struct RestoreGuard<'a> {
+pub(super) struct RestoreGuard<'a> {
     manager: &'a Manager,
     id: ServerId,
 }
@@ -302,8 +302,8 @@ impl Manager {
     pub(super) fn ensure_not_restoring(&self, id: &ServerId) -> Result<()> {
         if lock(&self.restoring).contains(id) {
             return Err(Error::Invalid(trf!(
-                "restauration de « {} » en cours : réessaie quand elle sera terminée",
-                "“{}” is being restored: try again once it is done",
+                "restauration ou export de « {} » en cours : réessaie plus tard",
+                "“{}” is being restored or exported: try again later",
                 id.0
             )));
         }
@@ -313,6 +313,27 @@ impl Manager {
     /// Une sauvegarde (ou une restauration) de ce serveur est-elle en cours ?
     pub(super) fn backup_running(&self, id: &ServerId) -> bool {
         lock(&self.backups_running).contains(id)
+    }
+
+    /// Empêche le démarrage et les modifications pendant une restauration ou un export.
+    pub(super) fn freeze_stopped(
+        &self,
+        id: &ServerId,
+        entry: &crate::registry::Entry,
+    ) -> Result<(BackupGuard<'_>, RestoreGuard<'_>)> {
+        // Pris avant de lire l'état : `launch` refuse de démarrer tant qu'il est tenu.
+        let busy = BackupGuard::take(self, id)?;
+        let frozen = RestoreGuard::take(self, id);
+        // Le second test couvre un serveur lancé par une autre instance de MCSM (interface
+        // ouverte pendant un `mcsm backup restore`) ou resté actif après un arrêt brutal.
+        if self.state(id).is_alive() || super::process::process_running_in(&entry.dir).is_some() {
+            return Err(Error::Invalid(trf!(
+                "arrête « {} » avant de restaurer une sauvegarde ou de transférer le serveur",
+                "stop “{}” before restoring a backup or transferring the server",
+                entry.config.name
+            )));
+        }
+        Ok((busy, frozen))
     }
 
     /// Restaure une sauvegarde, serveur arrêté. L'état actuel est d'abord sauvegardé
@@ -330,18 +351,7 @@ impl Manager {
         step: &dyn Fn(&str),
     ) -> Result<PathBuf> {
         let (id, entry) = self.entry(key)?;
-        // Pris avant de lire l'état : `launch` refuse de démarrer tant qu'il est tenu.
-        let _busy = BackupGuard::take(self, &id)?;
-        let frozen = RestoreGuard::take(self, &id);
-        // Le second test couvre un serveur lancé par une autre instance de MCSM (interface
-        // ouverte pendant un `mcsm backup restore`) ou resté actif après un arrêt brutal.
-        if self.state(&id).is_alive() || super::process::process_running_in(&entry.dir).is_some() {
-            return Err(Error::Invalid(trf!(
-                "arrête « {} » avant de restaurer une sauvegarde",
-                "stop “{}” before restoring a backup",
-                entry.config.name
-            )));
-        }
+        let (_busy, frozen) = self.freeze_stopped(&id, &entry)?;
         let dest = self.backup_dir(&id);
         let zip = backup::find(&dest, file)?;
         crate::archive::open(&zip)?;
@@ -419,14 +429,11 @@ impl Manager {
         keep: Option<u32>,
         on_stop: Option<bool>,
     ) -> Result<BackupPolicy> {
-        if keep.is_some_and(|k| k > backup::MAX_KEEP) {
-            return Err(Error::Invalid(trf!(
-                "rotation : {} sauvegardes au plus (0 = toutes les garder)",
-                "rotation: {} backups at most (0 = keep them all)",
-                backup::MAX_KEEP
-            )));
+        if let Some(keep) = keep {
+            check_rotation(keep)?;
         }
         let (id, mut entry) = self.entry(key)?;
+        self.ensure_not_restoring(&id)?;
         if let Some(keep) = keep {
             entry.config.backup.keep = keep;
         }
@@ -443,12 +450,23 @@ impl Manager {
     }
 }
 
+pub(super) fn check_rotation(keep: u32) -> Result<()> {
+    if keep > backup::MAX_KEEP {
+        return Err(Error::Invalid(trf!(
+            "rotation : {} sauvegardes au plus (0 = toutes les garder)",
+            "rotation: {} backups at most (0 = keep them all)",
+            backup::MAX_KEEP
+        )));
+    }
+    Ok(())
+}
+
 /// Dossiers du monde, relatifs au dossier du serveur : `universe` pour Hytale ; pour
 /// Minecraft, `level-name` (défaut `world`) et ses dimensions séparées de Paper/Spigot.
 ///
 /// # Errors
 /// `level-name` qui sort du dossier du serveur.
-fn world_dirs(entry: &crate::registry::Entry) -> Result<Vec<PathBuf>> {
+pub(super) fn world_dirs(entry: &crate::registry::Entry) -> Result<Vec<PathBuf>> {
     if is_hytale(entry) {
         return Ok(vec![PathBuf::from("universe")]);
     }
@@ -711,6 +729,7 @@ mod tests {
                 .is_err()
         );
         assert!(m.list_files("test", None, false).is_err());
+        assert!(m.delete("test", true).is_err());
         drop(restoring);
         m.write_file("test", "notes.txt", "x").unwrap();
     }

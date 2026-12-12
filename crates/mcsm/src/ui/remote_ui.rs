@@ -70,6 +70,20 @@ pub fn host_card(app: &mut App, ui: &mut egui::Ui) {
         {
             action = Some(HostAction::AllowFiles(files));
         }
+        let mut migration = settings.allow_migration;
+        if ui.add_enabled(settings.allow_files, egui::Checkbox::new(&mut migration,
+            tr!("Autoriser les transferts de serveurs (codes Admin)", "Allow server transfers (Admin codes)")))
+            .on_disabled_hover_text(tr!("Autorise d’abord la modification des fichiers à distance.", "Allow remote file editing first."))
+            .changed()
+        {
+            action = Some(HostAction::AllowMigration(migration));
+        }
+        if migration && settings.allow_files {
+            ui.label(RichText::new(tr!(
+                "Les administrateurs peuvent copier les serveurs arrêtés, y compris les mondes et les secrets éventuels de plugins. Désactive cette option après le transfert.",
+                "Admins can copy stopped servers, including worlds and any plugin secrets. Turn this off after the transfer."
+            )).small().color(theme::WARN));
+        }
         let mut admin_internet = settings.admin_from_internet;
         if ui
             .checkbox(
@@ -258,6 +272,7 @@ fn new_code_form(forms: &mut RemoteForms, ui: &mut egui::Ui, action: &mut Option
 enum HostAction {
     Enable(bool),
     AllowFiles(bool),
+    AllowMigration(bool),
     AdminFromInternet(bool),
     Bind(String),
     NewCode(String, Role),
@@ -279,6 +294,10 @@ fn apply_host(app: &mut App, action: HostAction) {
         }
         HostAction::AllowFiles(on) => {
             settings.allow_files = on;
+            Ok(())
+        }
+        HostAction::AllowMigration(on) => {
+            settings.allow_migration = on;
             Ok(())
         }
         HostAction::AdminFromInternet(on) => {

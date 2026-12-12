@@ -336,6 +336,19 @@ mcsm --remote livingroom register-claude      # adds "mcsm-livingroom" to Claude
 ### Claude and third-party content
 Logs (player chat), mod files and Modrinth descriptions are written by others. MCSM flags them to Claude as untrusted data and tells it never to follow an instruction found in them; a Hytale authorization link is only kept if it comes from `hytale.com` right after a sign-in request (a player cannot paste a fake one in the chat). In the Claude tab, `claude` runs in an empty, private folder (no third-party `CLAUDE.md` or `.claude/settings.json`), with only MCSM's MCP server (`--strict-mcp-config`) and without `Bash`, `Write`, `Edit`, `WebFetch`, `WebSearch`, `Task`, or the PC reading tools (`Read`, `Glob`, `Grep`, `LS`): server files remain readable through MCSM's tools, confined to their folder, even if your personal Claude Code settings allow those tools. The name of the selected server is sanitized before entering its instructions. These protections reduce the risk of prompt injection without eliminating it: leave the “Files” checkbox unchecked if you don't need it.
 
+## Copy a server to another PC
+
+1. On the source PC, open **Settings → This PC as host**. Enable remote access, **Allow remote file editing** and **Allow server transfers**. Stop the server. Keep MCSM running. Both PCs need MCSM 1.4 or later.
+2. On the destination PC, connect to the source with a paired **Admin** code. Select the remote server and choose **Copy to this PC**.
+3. Check the source, confirm that you trust it and choose a local name. The copy includes executable JARs, mods, plugins, worlds and configuration. Plugin settings can contain secrets. Copy only between trusted PCs.
+4. Choose **Show local copy** after import. Review Java, the listening address, port and plugin settings before starting the copy. A fixed Minecraft `server-ip` may need to change. Reauthorize Hytale on the new PC if needed.
+
+Use **Pause** to interrupt reception without discarding the downloaded bytes. If you interrupt preparation before the first chunk, let the host finish preparing its snapshot before starting again.
+
+**After an interruption**, reconnect to the same host, select the same server and choose **Copy to this PC → Resume**. A private snapshot on the source stays unchanged while the world evolves. The destination keeps completed bytes in its cache, requests the rest in 2 MiB chunks over the paired TLS connection and verifies the whole archive with SHA-256. If the snapshot has expired from the cache or another copy replaced it, stop the source server and choose **Start over**. That option also lets you copy newer changes.
+
+The original stays on the source. Import creates a new, stopped server, choosing a free name and port if needed. Schedules and automatic restart are disabled. The transfer excludes MCSM pairing credentials, Hytale authorization files, backups and server logs. Replace symbolic links in the data with real files or directories before copying. MCSM refuses a linked world to avoid an incomplete copy. Turn off **Allow server transfers** when finished. Keep space for the archive on both PCs and for the extracted server on the destination. Until completion or replacement, the source may retain one snapshot per server. Clearing the MCSM cache can prevent resuming.
+
 ## Android app
 
 `crates/mcsm-android` is a mobile client for remote access. The phone runs no server: it connects to your host PC exactly like another client PC (same protocol, same pinned TLS, same Argon2id token, same role enforced by the host).

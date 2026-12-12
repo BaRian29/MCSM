@@ -21,7 +21,7 @@ pub(super) fn read_config(dir: &std::path::Path, name: &str) -> Result<String> {
         .at(&path)
 }
 
-fn write_config(dir: &std::path::Path, name: &str, text: &str) -> Result<()> {
+pub(super) fn write_config(dir: &std::path::Path, name: &str, text: &str) -> Result<()> {
     if text.len() > crate::files::MAX_BYTES {
         return Err(Error::Invalid(trf!(
             "{name} dépasse 1 Mio",
@@ -128,6 +128,7 @@ impl Manager {
     /// Serveur inconnu ou erreur d'écriture.
     pub fn update_settings(&self, key: &str, settings: Settings) -> Result<()> {
         let (id, mut entry) = self.entry(key)?;
+        self.ensure_not_restoring(&id)?;
         entry.config.memory = settings.memory;
         entry.config.java_path = settings.java_path.filter(|p| !p.as_os_str().is_empty());
         entry.config.jvm_args = settings.jvm_args;

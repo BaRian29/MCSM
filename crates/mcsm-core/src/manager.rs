@@ -27,6 +27,7 @@ mod config;
 mod content;
 mod hytale_ops;
 mod jobs;
+mod migration;
 mod players;
 mod ports;
 mod process;
@@ -34,6 +35,7 @@ mod runtime;
 mod sampler;
 mod scheduler;
 mod storage;
+mod transfer;
 
 pub use process::is_forbidden_in_command;
 pub use scheduler::{Entry as ScheduleEntry, Outcome as ScheduleOutcome, ScheduleView, TaskView};
@@ -45,6 +47,7 @@ const MAX_AUTO_RESTARTS: u32 = 3;
 
 pub(crate) use crate::sync::lock;
 pub use ports::MINECRAFT_DEFAULT_PORT;
+pub(crate) use storage::MIN_FREE_FOR_BACKUP;
 
 /// Statut d'une tâche de fond.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

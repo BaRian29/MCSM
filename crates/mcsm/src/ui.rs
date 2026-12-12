@@ -3,6 +3,7 @@
 mod claude_tab;
 mod create;
 mod hytale;
+mod migration;
 mod poller;
 mod remote_ui;
 mod resources;
@@ -116,7 +117,7 @@ pub struct App {
     /// Cible affichée : ce PC ou un hôte distant.
     target: Target,
     target_error: Option<String>,
-    /// Droits et fonctions de l'hôte distant (`None` = ce PC : tous les droits, tout à jour).
+    /// Droits et fonctions de l'hôte distant, inconnus avant la première réponse ou hors ligne.
     session: Option<remote::Session>,
     profiles: Profiles,
     listener: Option<remote::Listener>,
@@ -135,6 +136,7 @@ pub struct App {
     /// Contexte de la fenêtre courante (pour réveiller l'interface depuis un thread).
     ctx: Option<egui::Context>,
     create: Option<create::CreateDialog>,
+    migration: Option<migration::Dialog>,
     claude: claude_tab::ClaudeTab,
     settings: settings::SettingsPage,
     toasts: Vec<Toast>,
@@ -183,6 +185,7 @@ impl App {
             poller: None,
             ctx: None,
             create: None,
+            migration: None,
             toasts: Vec::new(),
             quitting: false,
             shell,
@@ -288,22 +291,20 @@ impl App {
 
     /// L'opération `op` est-elle permise sur la cible ? (l'hôte vérifie de toute façon)
     fn can(&self, op: &str) -> bool {
-        self.session
-            .as_ref()
-            .is_none_or(|s| s.grant.role.allows_op(op))
+        !self.target.is_remote()
+            || self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.grant.role.allows_op(op))
     }
 
     /// L'hôte propose-t-il cette fonction ? (faux pour un hôte plus ancien que ce PC)
     fn supports(&self, feature: &str) -> bool {
-        self.session.as_ref().is_none_or(|s| s.supports(feature))
+        !self.target.is_remote() || self.session.as_ref().is_some_and(|s| s.supports(feature))
     }
 
     /// Change la cible affichée.
     fn set_target(&mut self, target: Target) {
-        self.session = match &target {
-            Target::Local(_) => None,
-            Target::Remote(link) => link.session().ok(),
-        };
         self.target = target;
         self.target_error = None;
         self.servers.clear();
@@ -328,6 +329,7 @@ impl App {
 
     /// Un fil de lecture par hôte distant évite de bloquer la fenêtre.
     fn restart_poller(&mut self) {
+        self.session = None;
         self.poller = match (&self.target, &self.ctx) {
             (Target::Remote(_), Some(ctx)) => Some(poller::Poller::start(
                 self.target.clone(),
@@ -383,6 +385,7 @@ impl App {
                 poller.poke();
             }
             if let Some(poll) = poller.take() {
+                self.session = poll.session;
                 self.jobs = poll.jobs;
                 self.apply_list(poll.servers);
             }
@@ -664,6 +667,7 @@ impl eframe::App for App {
             Page::Settings => settings::show(self, ui),
         }
         create::show(self, &ctx);
+        migration::show(self, &ctx);
         self.toasts(&ctx);
         // Rafraîchissement périodique des états (le notify couvre les logs).
         ctx.request_repaint_after(Duration::from_secs(1));

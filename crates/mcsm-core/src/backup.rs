@@ -1,6 +1,6 @@
 //! Sauvegardes zip des serveurs (mondes + configuration, sans les bibliothèques).
 
-use std::io::Write;
+use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use zip::write::SimpleFileOptions;
 
 use crate::archive::{self, Extracted, Limits};
 use crate::error::{Error, IoContext, Result};
-use crate::trf;
+use crate::{tr, trf};
 
 /// Suffixe des copies faites automatiquement juste avant une restauration.
 const PRE_RESTORE: &str = "-pre-restore";
@@ -23,7 +23,7 @@ const PRESERVED: [&str; 3] = ["mcsm.toml", "auth.enc", "auth.key"];
 /// Liste des sauvegardes épinglées (un nom par ligne), dans le dossier des sauvegardes.
 const PINNED_FILE: &str = "pinned.txt";
 /// Nombre maximal de fichiers restaurés.
-const MAX_RESTORE_FILES: usize = 2_000_000;
+pub(crate) const MAX_RESTORE_FILES: usize = 2_000_000;
 
 /// Dossiers et fichiers régénérables ignorés (premier élément du chemin relatif).
 const SKIP: [&str; 13] = [
@@ -49,6 +49,67 @@ fn skipped(rel: &Path) -> bool {
     let first = rel.components().next();
     first.is_some_and(|c| SKIP.iter().any(|s| c.as_os_str() == *s))
         || crate::fsutil::is_temporary(rel)
+}
+
+/// Une migration conserve aussi les binaires et dépendances. Même filtre à la réception :
+/// ne jamais importer une identité, un verrou ou les restes d'une opération interrompue.
+pub(crate) fn migratable(rel: &Path) -> bool {
+    // Un fichier .log peut être le journal de transactions d'une base du monde (LevelDB).
+    // Ne retirer que les diagnostics du serveur, à la racine ou dans Server/ pour Hytale.
+    let rel = rel.strip_prefix(".").unwrap_or(rel);
+    let server = rel.strip_prefix("Server").unwrap_or(rel);
+    if server.starts_with("logs")
+        || server.starts_with("crash-reports")
+        || matches!(
+            server.to_str(),
+            Some("server.log" | "latest.log" | "debug.log")
+        )
+    {
+        return false;
+    }
+    !rel.components().any(|part| {
+        let path = Path::new(part.as_os_str());
+        let Some(name) = path.to_str() else {
+            return false;
+        };
+        crate::files::is_secret(path)
+            || crate::fsutil::is_temporary(path)
+            || matches!(
+                name,
+                "cert.der"
+                    | "key.der"
+                    | ".hytale-downloader-credentials.json"
+                    | "backups"
+                    | "hytale-backups"
+                    | "session.lock"
+                    | ".git"
+                    | ".ssh"
+                    | ".env"
+            )
+            || name.starts_with("auth.enc.")
+            || name.starts_with("auth.key.")
+    })
+}
+
+/// La configuration provient du registre figé au début de la copie, sans chemin de Java
+/// local. Elle remplace le fichier sur disque uniquement dans l'archive.
+pub(crate) struct Migration<'a> {
+    pub config: &'a str,
+    pub remaining: Limits,
+}
+
+impl Migration<'_> {
+    fn reserve(&mut self, bytes: u64) -> Result<()> {
+        if self.remaining.max_files == 0 || bytes > self.remaining.max_bytes {
+            return Err(Error::Invalid(tr!(
+                "serveur trop volumineux pour le transfert : espace libre insuffisant ou trop de fichiers",
+                "server too large to transfer: insufficient disk space or too many files"
+            ).into()));
+        }
+        self.remaining.max_files = self.remaining.max_files.saturating_sub(1);
+        self.remaining.max_bytes = self.remaining.max_bytes.saturating_sub(bytes);
+        Ok(())
+    }
 }
 
 /// Les archives (`.jar`, `.zip`) sont déjà compressées : les recompresser coûte du temps
@@ -88,18 +149,35 @@ fn append_dir(
     root: &Path,
     dir: &Path,
     dest_dir: &Path,
+    mut migration: Option<&mut Migration<'_>>,
 ) -> Result<()> {
     for entry in std::fs::read_dir(dir).at(dir)? {
         let entry = entry.at(dir)?;
         let path = entry.path();
         let rel = path.strip_prefix(root).unwrap_or(&path);
-        if skipped(rel) || path == dest_dir {
+        let skip = if migration.is_some() {
+            rel == Path::new(crate::registry::CONFIG_FILE) || !migratable(rel)
+        } else {
+            skipped(rel)
+        };
+        if skip || path == dest_dir {
             continue;
         }
         // Ne pas suivre les liens ni ouvrir les tubes nommés.
         let kind = entry.file_type().at(&path)?;
+        if let Some(transfer) = migration.as_deref_mut() {
+            // Ne pas produire une copie incomplète (ex. monde sur un lien symbolique).
+            let name = rel
+                .to_str()
+                .filter(|_| kind.is_dir() || kind.is_file())
+                .ok_or_else(|| Error::UnsafePath(rel.display().to_string()))?;
+            if kind.is_dir() {
+                transfer.reserve(0)?;
+                zip.add_directory(name, SimpleFileOptions::default())?;
+            }
+        }
         if kind.is_dir() {
-            append_dir(zip, root, &path, dest_dir)?;
+            append_dir(zip, root, &path, dest_dir, migration.as_deref_mut())?;
         } else if kind.is_file() {
             // Le verrou du monde peut être inaccessible. Pour les données en revanche,
             // ne jamais annoncer une sauvegarde réussie avec des fichiers vides.
@@ -111,7 +189,19 @@ fn append_dir(
                 .large_file(true)
                 .compression_method(compression_for(&path));
             zip.start_file(rel.to_string_lossy(), options)?;
-            std::io::copy(&mut src, zip).at(&path)?;
+            if let Some(transfer) = migration.as_deref_mut() {
+                let size = src.metadata().at(&path)?.len();
+                transfer.reserve(size)?;
+                if std::io::copy(&mut src.take(size.saturating_add(1)), zip).at(&path)? != size {
+                    return Err(Error::Invalid(trf!(
+                        "fichier modifié pendant le transfert : {}",
+                        "file changed during transfer: {}",
+                        rel.display()
+                    )));
+                }
+            } else {
+                std::io::copy(&mut src, zip).at(&path)?;
+            }
         }
     }
     Ok(())
@@ -150,13 +240,33 @@ pub fn create_tagged(
 }
 
 fn create_archive(server_dir: &Path, dest_dir: &Path, dest: &Path) -> Result<()> {
+    write_archive(server_dir, dest_dir, dest, None)
+}
+
+pub(crate) fn write_archive(
+    server_dir: &Path,
+    dest_dir: &Path,
+    dest: &Path,
+    mut migration: Option<Migration<'_>>,
+) -> Result<()> {
     // Une archive en cours ou interrompue ne doit jamais être listée comme sauvegarde.
     let mut tmp = tempfile::Builder::new()
         .suffix(".mcsm-part")
         .tempfile_in(dest_dir)
         .at(dest_dir)?;
     let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(tmp.as_file_mut()));
-    append_dir(&mut zip, server_dir, server_dir, dest_dir)?;
+    if let Some(transfer) = &mut migration {
+        transfer.reserve(u64::try_from(transfer.config.len()).unwrap_or(u64::MAX))?;
+        zip.start_file(crate::registry::CONFIG_FILE, SimpleFileOptions::default())?;
+        zip.write_all(transfer.config.as_bytes()).at(dest)?;
+    }
+    append_dir(
+        &mut zip,
+        server_dir,
+        server_dir,
+        dest_dir,
+        migration.as_mut(),
+    )?;
     zip.finish()?.flush().at(dest)?;
     tmp.persist_noclobber(dest).map_err(|e| e.error).at(dest)?;
     Ok(())

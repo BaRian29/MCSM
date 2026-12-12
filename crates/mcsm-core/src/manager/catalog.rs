@@ -152,6 +152,8 @@ impl Manager {
     /// Serveur en marche, inconnu, ou erreur de suppression.
     pub fn delete(&self, key: &str, delete_files: bool) -> Result<()> {
         let (id, entry) = self.entry(key)?;
+        self.ensure_not_restoring(&id)?;
+        let _busy = super::storage::BackupGuard::take(self, &id)?;
         if self.state(&id).is_alive() {
             return Err(Error::AlreadyRunning(entry.config.name));
         }
@@ -172,7 +174,10 @@ impl Manager {
 ///
 /// # Errors
 /// Fichier de lancement hors du dossier du serveur.
-fn sanitize_imported(mut config: ServerConfig, javas: &[PathBuf]) -> Result<ServerConfig> {
+pub(super) fn sanitize_imported(
+    mut config: ServerConfig,
+    javas: &[PathBuf],
+) -> Result<ServerConfig> {
     use crate::model::Launch;
     let files: Vec<&Path> = match &config.launch {
         Launch::Jar { jar } => vec![jar],

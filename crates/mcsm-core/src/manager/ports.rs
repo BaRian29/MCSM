@@ -6,8 +6,9 @@
 use super::{Manager, is_hytale, lock};
 use crate::error::{Error, Result};
 use crate::model::{HYTALE_DEFAULT_PORT, ServerId};
-use crate::registry::Entry;
-use crate::trf;
+use crate::registry::{Entry, Registry};
+use crate::{tr, trf};
+use std::collections::HashSet;
 
 /// Port par défaut d'un serveur Minecraft.
 pub const MINECRAFT_DEFAULT_PORT: u16 = 25565;
@@ -42,6 +43,36 @@ pub(super) fn configured_port(entry: &Entry) -> Result<Option<u16>> {
                 })
         })
         .transpose()
+}
+
+const fn default_port(hytale: bool) -> u16 {
+    if hytale {
+        HYTALE_DEFAULT_PORT
+    } else {
+        MINECRAFT_DEFAULT_PORT
+    }
+}
+
+fn first_free(hytale: bool, used: &HashSet<u16>) -> Option<u16> {
+    (default_port(hytale)..=u16::MAX).find(|p| !used.contains(p))
+}
+
+/// À l'import d'une copie, ne proposer un autre port qu'en cas de conflit. L'appelant
+/// garde le verrou du registre jusqu'à publication pour réserver ce port.
+pub(super) fn replacement_port(registry: &Registry, entry: &Entry) -> Result<Option<u16>> {
+    let used = registry
+        .iter()
+        .map(|(_, e)| game_port(e))
+        .collect::<Result<HashSet<_>>>()?;
+    let requested = game_port(entry)?;
+    if requested != 0 && !used.contains(&requested) {
+        return Ok(None);
+    }
+    first_free(is_hytale(entry), &used)
+        .map(Some)
+        .ok_or_else(|| {
+            Error::Invalid(tr!("aucun port de jeu disponible", "no game port available").into())
+        })
 }
 
 impl Manager {
@@ -102,18 +133,11 @@ impl Manager {
     /// Suggestion à partir des ports connus. Valider le choix avant de l'affecter.
     #[must_use]
     pub fn free_port(&self, hytale: bool) -> u16 {
-        let start = if hytale {
-            HYTALE_DEFAULT_PORT
-        } else {
-            MINECRAFT_DEFAULT_PORT
-        };
-        let used: std::collections::HashSet<u16> = lock(&self.registry)
+        let used = lock(&self.registry)
             .iter()
             .filter_map(|(_, e)| game_port(e).ok())
             .collect();
-        (start..=u16::MAX)
-            .find(|p| !used.contains(p))
-            .unwrap_or(start)
+        first_free(hytale, &used).unwrap_or_else(|| default_port(hytale))
     }
 
     /// Port libre pour un serveur fraîchement importé (modpack) : remplace un `server-port`
