@@ -362,8 +362,10 @@ impl Manager {
         }
         step(tr!("Copie de l'état actuel", "Copying the current state"));
         let safety = backup::create_tagged(&entry.dir, &dest, &id.0, true)?;
+        // Libérer la place avant de calculer le budget d'extraction. La nouvelle copie
+        // peut faire sortir de la rotation la source, encore nécessaire en cas d'échec.
         let pins = lock(&self.pins);
-        let _rotated = backup::prune(&dest, &id.0, entry.config.backup.keep);
+        let _rotated = backup::prune_except(&dest, &id.0, entry.config.backup.keep, Some(&zip));
         drop(pins);
         step(&trf!("Restauration de {file}", "Restoring {file}"));
         let room = crate::metrics::disk_free(&entry.dir)
@@ -378,6 +380,9 @@ impl Manager {
                 "restore cancelled: {e} — copy of the previous state: {safety_name}"
             ))
         })?;
+        let pins = lock(&self.pins);
+        let _rotated = backup::prune(&dest, &id.0, entry.config.backup.keep);
+        drop(pins);
         drop(frozen);
         // Une ancienne configuration peut viser un port pris depuis par un autre serveur.
         if let Ok((_, restored)) = self.entry(key)
@@ -518,6 +523,73 @@ pub(super) mod tests {
         let file = m.backup("test", &no_steps).unwrap();
         std::thread::sleep(Duration::from_millis(1100));
         file.file_name().unwrap().to_string_lossy().into_owned()
+    }
+
+    fn oldest_safety_copy(m: &Manager) -> PathBuf {
+        let zip = m.backup("test", &no_steps).unwrap();
+        let file = |i| zip.with_file_name(format!("test-20200101-{i:06}-pre-restore.zip"));
+        for i in 0..backup::PRE_RESTORE_KEEP {
+            std::fs::copy(&zip, file(i)).unwrap();
+        }
+        file(0)
+    }
+
+    #[test]
+    fn frees_expired_copies_before_budgeting_restore_space() {
+        let (_root, m, _) = test_server();
+        let oldest = oldest_safety_copy(&m);
+        let source = m
+            .backups("test")
+            .unwrap()
+            .into_iter()
+            .find(|b| !b.pre_restore)
+            .unwrap();
+        let extracting = std::cell::Cell::new(false);
+        m.restore_backup("test", &source.name, RestoreScope::All, &|step| {
+            if step.contains(&source.name) {
+                extracting.set(true);
+                assert!(source.file.is_file());
+                assert!(!oldest.exists());
+            }
+        })
+        .unwrap();
+        assert!(extracting.get());
+    }
+
+    #[test]
+    fn restores_the_oldest_safety_copy_before_rotation() {
+        let (_root, m, dir) = test_server();
+        write(&dir, "world/level.dat", "before");
+        let oldest = oldest_safety_copy(&m);
+        write(&dir, "world/level.dat", "after");
+        let name = oldest.file_name().unwrap().to_str().unwrap();
+        let safety = m
+            .restore_backup("test", name, RestoreScope::All, &no_steps)
+            .unwrap();
+        assert_eq!(read(&dir, "world/level.dat").as_deref(), Some("before"));
+        assert!(safety.is_file());
+        assert_eq!(
+            m.backups("test")
+                .unwrap()
+                .iter()
+                .filter(|b| b.pre_restore)
+                .count(),
+            backup::PRE_RESTORE_KEEP
+        );
+    }
+
+    #[test]
+    fn failed_world_restore_does_not_destroy_the_selected_safety_copy() {
+        let (_root, m, dir) = test_server();
+        let oldest = oldest_safety_copy(&m);
+        write(&dir, "world/level.dat", "after");
+        let name = oldest.file_name().unwrap().to_str().unwrap();
+        assert!(
+            m.restore_backup("test", name, RestoreScope::World, &no_steps)
+                .is_err()
+        );
+        assert!(oldest.is_file());
+        assert_eq!(read(&dir, "world/level.dat").as_deref(), Some("after"));
     }
 
     #[test]

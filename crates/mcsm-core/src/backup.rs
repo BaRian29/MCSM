@@ -332,6 +332,16 @@ fn made_by_mcsm(name: &str, id: &str) -> Option<bool> {
 /// [`PRE_RESTORE_KEEP`] dernières copies d'avant restauration. Renvoie les fichiers supprimés.
 #[must_use = "le nombre de sauvegardes supprimées est à signaler"]
 pub fn prune(dest_dir: &Path, id: &str, keep: u32) -> Vec<PathBuf> {
+    prune_except(dest_dir, id, keep, None)
+}
+
+/// En cas d'échec de restauration, conserver la source pour pouvoir réessayer.
+pub(crate) fn prune_except(
+    dest_dir: &Path,
+    id: &str,
+    keep: u32,
+    protected: Option<&Path>,
+) -> Vec<PathBuf> {
     let keep = usize::try_from(keep).unwrap_or(usize::MAX);
     let mut regular: usize = 0;
     let mut pre: usize = 0;
@@ -348,7 +358,10 @@ pub fn prune(dest_dir: &Path, id: &str, keep: u32) -> Vec<PathBuf> {
             }
             None => false,
         };
-        if excess && std::fs::remove_file(&backup.file).is_ok() {
+        if excess
+            && protected != Some(backup.file.as_path())
+            && std::fs::remove_file(&backup.file).is_ok()
+        {
             removed.push(backup.file);
         }
     }
