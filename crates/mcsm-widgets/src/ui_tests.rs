@@ -1,0 +1,141 @@
+//! Gestes sur un écran de téléphone, sans fenêtre ni réseau.
+
+use crate::ui_test::{frame, tap};
+use egui::Context;
+use mcsm_core::control::Request;
+use mcsm_core::model::{FlavorKind, RunState, ServerId, ServerSummary};
+use mcsm_core::players::PlayerAction;
+use mcsm_core::tr;
+
+use crate::Players;
+
+fn server() -> ServerSummary {
+    ServerSummary {
+        id: ServerId("test".into()),
+        name: "Test".into(),
+        mc_version: "1.21".into(),
+        flavor: FlavorKind::Fabric,
+        loader_version: None,
+        state: RunState::Running,
+        players: vec!["Alex".into()],
+        port: None,
+        dir: std::path::PathBuf::new(),
+    }
+}
+
+#[test]
+fn operator_selects_an_online_player_and_confirms_once() {
+    let ctx = Context::default();
+    let mut panel = Players::default();
+    let server = server();
+    let mut actions = Vec::new();
+    let mut render = |ui: &mut egui::Ui| {
+        if let Some(action) = panel.show(ui, &server, true, Some(&[])) {
+            actions.push(action);
+        }
+    };
+    for label in [
+        "Alex",
+        tr!("Choisir une action", "Choose an action"),
+        PlayerAction::Kick.label(),
+        tr!("Confirmer", "Confirm"),
+    ] {
+        tap(&ctx, label, &mut render);
+    }
+    assert_eq!(
+        actions,
+        [Request::PlayerAction {
+            server: "test".into(),
+            name: "Alex".into(),
+            action: PlayerAction::Kick
+        }]
+    );
+}
+
+#[test]
+fn viewer_sees_players_but_cannot_issue_commands() {
+    let ctx = Context::default();
+    let mut panel = Players::default();
+    let server = server();
+    let labels = frame(&ctx, Vec::new(), |ui| {
+        assert!(panel.show(ui, &server, false, Some(&[])).is_none());
+    });
+    assert!(labels.iter().any(|(label, _)| label == "Alex"));
+    assert!(
+        !labels
+            .iter()
+            .any(|(label, _)| label == tr!("Choisir une action", "Choose an action"))
+    );
+}
+
+#[test]
+fn update_and_rollback_each_take_one_tap_and_refresh_once() {
+    use crate::Updates;
+    use mcsm_core::{mod_updates::ContentUpdate, model::ContentItem};
+    use std::{
+        cell::Cell,
+        time::{Duration, Instant},
+    };
+    let ctx = Context::default();
+    let mut panel = Updates::default();
+    let server = server();
+    let offer = ContentUpdate {
+        file: "example.jar".into(),
+        version: "2.0".into(),
+        version_id: "next".into(),
+        current_sha512: "abc".into(),
+    };
+    let changed = Cell::new(0_u8);
+    let (send, recv) = std::sync::mpsc::channel();
+    let mut render = |ui: &mut egui::Ui| {
+        let item = ContentItem {
+            file: "example.jar".into(),
+            enabled: true,
+            size_bytes: 1,
+            can_rollback: changed.get() == 1,
+        };
+        let send = send.clone();
+        let reply = serde_json::json!([offer]);
+        if panel.show(ui, &server, &[item], true, move |req| {
+            let _ = send.send(req);
+            Ok(reply)
+        }) {
+            changed.set(changed.get().saturating_add(1));
+        }
+    };
+    let timeout = Instant::now();
+    for label in [
+        tr!("Rechercher les mises à jour", "Check for updates"),
+        tr!("Mettre à jour", "Update"),
+        tr!("Version précédente", "Roll back"),
+    ] {
+        while !frame(&ctx, vec![], &mut render)
+            .iter()
+            .any(|(t, _)| t == label)
+        {
+            assert!(timeout.elapsed() < Duration::from_secs(5), "{label}");
+        }
+        tap(&ctx, label, &mut render);
+    }
+    while changed.get() < 2 {
+        frame(&ctx, vec![], &mut render);
+        assert!(timeout.elapsed() < Duration::from_secs(5));
+    }
+    assert_eq!(
+        recv.try_iter().collect::<Vec<_>>(),
+        [
+            Request::ContentUpdates {
+                server: "test".into()
+            },
+            Request::UpdateContent {
+                server: "test".into(),
+                update: offer
+            },
+            Request::RollbackContent {
+                server: "test".into(),
+                file: "example.jar".into()
+            }
+        ]
+    );
+    assert_eq!(changed.get(), 2);
+}

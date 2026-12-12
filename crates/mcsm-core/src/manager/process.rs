@@ -151,6 +151,7 @@ impl Manager {
         if manual {
             guard.restarts = 0;
         }
+        let players = self.load_players(&entry.dir);
         let mut cmd = command_for(&entry, &java);
         cmd.current_dir(&entry.dir)
             .stdin(Stdio::piped())
@@ -175,7 +176,7 @@ impl Manager {
         guard.backup_after_stop = false;
         guard.stop_deadline = None;
         guard.started_at = Some(Instant::now());
-        guard.players.clear();
+        guard.players = players;
         guard.login_requested = None;
         guard.auth_url = None;
         guard.auth_status = hytale::AuthStatus::Unknown;
@@ -200,6 +201,7 @@ impl Manager {
         pipe: impl Read + Send + 'static,
         stream: Stream,
     ) {
+        let pid = lock(&rt).pid();
         let me = Weak::clone(&self.me);
         std::thread::spawn(move || {
             let mut reader = BufReader::new(pipe);
@@ -216,7 +218,11 @@ impl Manager {
                 buf.clear();
                 {
                     let mut guard = lock(&rt);
-                    guard.apply(&line);
+                    // Les derniers octets d'un ancien processus peuvent arriver après
+                    // l'arrêt, voire le redémarrage. Garder la trace sans modifier l'état.
+                    if pid.is_some() && guard.pid() == pid {
+                        guard.apply(&line);
+                    }
                     guard.push(stream, line);
                 }
                 if let Some(m) = me.upgrade() {
@@ -502,6 +508,23 @@ pub fn is_forbidden_in_command(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_console_output_is_visible_but_cannot_reconnect_a_player_after_exit() {
+        let (_root, m, _dir) = super::super::tests::test_server();
+        let rt = m.runtime(&ServerId::from("test"));
+        let (sent, received) = std::sync::mpsc::channel();
+        m.set_notify(move || sent.send(()).unwrap());
+        m.spawn_reader(rt, &b"Alex joined the game\n"[..], Stream::Out);
+        received.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(
+            m.logs("test", 0, 1).unwrap()[0].text,
+            "Alex joined the game"
+        );
+        let summary = m.detail("test").unwrap().summary;
+        assert_eq!(summary.state, RunState::Stopped);
+        assert_eq!(summary.players, Vec::<String>::new());
+    }
 
     #[test]
     fn only_a_successful_login_command_arms_hytale_authentication() {

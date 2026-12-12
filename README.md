@@ -163,6 +163,18 @@ Thresholds and advice depend on the game (Minecraft: 20 TPS, Hytale: 30 TPS).
 
 Claude has the same information: `get_metrics` (with the diagnosis), `cpu_topology` and `set_cpu_cores`. Ask it for example "my server is lagging, find out why".
 
+## Players
+
+On PC or Android, open **Players** to see who is online. Select a name from the live list or history, or type a name for an offline player. Choose an action and confirm it. Operators and Admins can kick, ban, unban, grant or revoke operator status, manage whitelist entries and switch the whitelist on or off. The host translates each action into the command for the game. Check the console for the game's reply.
+
+The host keeps the 200 most recent joins and departures per server across restarts. The times shown are local to the device. Minecraft and Hytale presence comes from the game logs. Moving between Hytale worlds counts as one session.
+
+## Mod and plugin updates
+
+In **Mods / Plugins**, select **Check for updates**. MCSM sends the SHA-512 hashes of the installed JARs to Modrinth in one request, including disabled files. This requires a known Minecraft version and a supported loader (Fabric, Forge, NeoForge or Paper). Private files and projects missing from Modrinth may have no result.
+
+An Admin can select **Update** next to a compatible release or **Roll back** to restore the previous file offline. The host verifies the release and the download, keeps the installed filename and enabled state, and saves one previous copy per file. Restart a running server to load the change. Removing or manually replacing a mod clears its rollback copy.
+
 ## Backups and restore
 
 A server's **Backups** tab (PC and Android), or `mcsm backup` on the command line.
@@ -260,7 +272,7 @@ Each `XXXX-XXXX-XXXX-XXXX` code (80 bits) is **shown only once**. The screen als
 | Role | Can do |
 |---|---|
 | **Viewer** | see servers, their state, the console, resources and lag diagnosis, `server.properties`, mods, backups, the schedule, read files |
-| **Operator** | everything Viewer does, plus start, stop, restart and kill a server, send console commands, make backups, run a scheduled task |
+| **Operator** | everything Viewer does, plus start, stop, restart and kill a server, send console commands, manage players, make backups, run a scheduled task |
 | **Admin** | everything: create servers, configure (properties, memory, Java, JVM arguments), mods, files, EULA, restore, delete and pin backups, rotation, schedule, deletion |
 
 - The role is checked **by the host on every request**. Changing it in the code list applies immediately, even to open sessions.
@@ -425,6 +437,7 @@ crates/
                     jvm (hsperfdata, jcmd), storage, diagnose
     topology.rs, files.rs, backup.rs, archive.rs (safe extraction), schedule.rs (scheduling), fsutil.rs (atomic writes, confined paths), sync.rs,
     ansi.rs, modrinth, mrpack…
+  mcsm-widgets/     shared egui player controls, mod updates and background tasks
   mcsm/             binary: egui GUI (slate and teal theme, server tabs in ui/servers/),
                     tray icon (ksni), stdio MCP server, CLI, `claude` driver
   mcsm-android/     Android client (egui + android-activity) for remote access, built with cargo-apk;
@@ -445,7 +458,7 @@ crates/
 - Remotely, the Claude tab cannot read or modify the host's files directly. It only goes through MCSM's tools.
 - Metrics rely on `/proc`: Linux only. The server's share shown per core is an approximation (last core used by each thread). The exact TPS is not read: use `spark` for fine profiling. Java virtual threads are not system threads: they run on the `ForkJoinPool-N-worker` workers, and their load is counted under "parallel pool", without per-task detail.
 - Quilt modpacks are not supported.
-- Hytale: the list of connected players is not detected yet (undocumented log format), and the downloader URL is found heuristically (`user_code=`). The official downloader only exists for x86_64 and arm64.
+- Hytale player detection depends on the server log format. MCSM identifies the downloader URL heuristically (`user_code=`). The official downloader only exists for x86_64 and arm64.
 - Old Forge versions (< 1.17) are launched through their universal jar; they need Java 8 exactly (downloaded automatically on creation, or from the Configuration tab).
 - The Android app does not create servers, import modpacks, edit server files or have a Claude tab: these features stay on the PC. The APK targets 64-bit ARM phones (Android 8 and later).
 

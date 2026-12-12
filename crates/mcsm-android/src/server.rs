@@ -76,6 +76,7 @@ const QUICK_COMMANDS: [&str; 4] = ["list", "save-all", "time set day", "weather 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Console,
+    Players,
     Resources,
     Config,
     Content,
@@ -130,8 +131,9 @@ fn section_menu(ui: &mut egui::Ui, current: Tab) -> Option<Tab> {
 }
 
 impl Tab {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Console,
+        Self::Players,
         Self::Resources,
         Self::Config,
         Self::Content,
@@ -142,6 +144,7 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Self::Console => "Console",
+            Self::Players => tr!("Joueurs", "Players"),
             Self::Resources => tr!("Ressources", "Resources"),
             Self::Config => "Config",
             Self::Content => "Mods",
@@ -193,7 +196,10 @@ pub struct ServerView {
     console: Console,
     props: Live<BTreeMap<String, String>>,
     form: Option<ConfigForm>,
+    players: mcsm_widgets::Players,
+    history: Live<Vec<mcsm_core::players::PlayerEvent>>,
     content: Live<Vec<ContentItem>>,
+    updates: mcsm_widgets::Updates,
     search: Search,
     backups: Live<Vec<BackupInfo>>,
     schedule: Live<mcsm_core::manager::ScheduleView>,
@@ -215,7 +221,10 @@ impl ServerView {
             console: Console::default(),
             props: Live::once(),
             form: None,
+            players: mcsm_widgets::Players::default(),
+            history: Live::every(Duration::from_secs(5)),
             content: Live::once(),
+            updates: mcsm_widgets::Updates::default(),
             search: Search::default(),
             backups: Live::every(Duration::from_secs(15)),
             schedule: Live::every(Duration::from_secs(10)),
@@ -259,6 +268,7 @@ impl ServerView {
             .tick(ctx, move || h.call(&Request::ServerInfo { server }));
         match self.tab {
             Tab::Console => self.console.tick(ctx, host, &self.id),
+            Tab::Players => {} // Chargé dans la vue, selon les fonctions de l’hôte.
             Tab::Resources => {
                 let (h, server) = (host.clone(), self.id.clone());
                 self.metrics.tick(ctx, move || {
@@ -397,6 +407,7 @@ pub fn show(
             ui.add_space(6.0);
             match view.tab {
                 Tab::Console => console(view, ui, ops, summary),
+                Tab::Players => players(view, ui, ops, summary),
                 Tab::Resources => {
                     let r = Resources {
                         metrics: view.metrics.value(),
@@ -511,6 +522,14 @@ fn header(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>, s: &Serve
     });
 }
 
+fn player_count(players: &[String]) -> String {
+    if players.is_empty() {
+        String::new()
+    } else {
+        trf!(" · {} en ligne", " · {} online", players.len())
+    }
+}
+
 /// Ligne d'informations : port, RAM, durée, joueurs.
 fn facts(s: &ServerSummary, d: &ServerDetail) -> String {
     let port = match (s.port, s.flavor == FlavorKind::Hytale) {
@@ -523,11 +542,7 @@ fn facts(s: &ServerSummary, d: &ServerDetail) -> String {
         .uptime_secs
         .map(|up| format!(" · {}h{:02}", up / 3600, (up % 3600) / 60))
         .unwrap_or_default();
-    let players = if s.players.is_empty() {
-        String::new()
-    } else {
-        format!(" · {}", s.players.join(", "))
-    };
+    let players = player_count(&s.players);
     trf!(
         "Port {port} · RAM {ram} / {} Mio{uptime}{players}",
         "Port {port} · RAM {ram} / {} MiB{uptime}{players}",
@@ -930,6 +945,33 @@ fn properties_card(ui: &mut egui::Ui, form: &mut ConfigForm, ops: &mut Ops<'_>, 
     });
 }
 
+fn players(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>, server: &ServerSummary) {
+    let supported = ops.supports("players");
+    if supported {
+        let (host, server) = (ops.host.clone(), view.id.clone());
+        view.history.tick(ops.ctx, move || {
+            host.call(&Request::PlayerHistory { server })
+        });
+        if let Some(error) = view.history.error() {
+            ui.colored_label(theme::ERR, error);
+        } else if view.history.value().is_none() {
+            ui.spinner();
+        }
+    } else {
+        ui.label(tr!(
+            "Mets à jour MCSM sur l’hôte pour gérer les joueurs et voir l’historique.",
+            "Update MCSM on the host for player actions and history."
+        ));
+    }
+    let manage = supported && ops.can("player_action");
+    if let Some(req) =
+        view.players
+            .show(ui, server, manage, view.history.value().map(Vec::as_slice))
+    {
+        ops.send(req, tr!("Commande envoyée", "Command sent"), Refresh::State);
+    }
+}
+
 fn content(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>) {
     let Some(kind) = view.detail.value().map(|d| d.content) else {
         ui.spinner();
@@ -959,6 +1001,20 @@ fn content(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>) {
                         .strong()
                         .color(theme::ACCENT),
                 );
+                if !is_hytale
+                    && ops.supports("mod_updates")
+                    && let (Some(items), Some(detail)) = (view.content.value(), view.detail.value())
+                {
+                    let link = ops.host.link();
+                    if view
+                        .updates
+                        .show(ui, &detail.summary, items, admin, move |req| {
+                            link.call_dedicated(&req)
+                        })
+                    {
+                        view.content.invalidate();
+                    }
+                }
                 if let Some(e) = view.content.error() {
                     ui.label(RichText::new(e).color(theme::ERR).small());
                 }
@@ -1189,6 +1245,14 @@ pub fn size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_rosters_leave_room_for_the_players_tab() {
+        let players: Vec<_> = (0..100).map(|i| format!("Player{i}")).collect();
+        let header = player_count(&players);
+        assert!(header.contains("100"));
+        assert!(header.len() < 32);
+    }
 
     #[test]
     fn mobile_console_limits_text_before_the_line_limit() {

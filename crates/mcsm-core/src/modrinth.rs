@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::http::{self, Checksum, urlencode};
+use crate::mod_updates::already_installed;
 
-const API: &str = "https://api.modrinth.com/v2";
+pub(crate) const API: &str = "https://api.modrinth.com/v2";
 
 /// Résultat de recherche.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +41,10 @@ pub struct Version {
     pub name: String,
     pub version_number: String,
     #[serde(default)]
+    pub date_published: String,
+    #[serde(default)]
+    pub environment: Option<String>,
+    #[serde(default)]
     pub version_type: String,
     #[serde(default)]
     pub game_versions: Vec<String>,
@@ -57,6 +62,8 @@ pub struct VersionFile {
     pub filename: String,
     #[serde(default)]
     pub primary: bool,
+    #[serde(default)]
+    pub size: Option<u64>,
     pub hashes: Hashes,
 }
 
@@ -205,8 +212,12 @@ pub fn install(
 ) -> Result<Vec<String>> {
     let mut installer = Installer {
         dir: target_dir,
-        loaders,
-        mc,
+        resolve: |project: &str, version_id: Option<&str>| {
+            version_id.map_or_else(
+                || best_version(project, loaders, Some(mc)),
+                |id| http::get_json::<Version>(&format!("{API}/version/{}", urlencode(id))),
+            )
+        },
         step,
         seen: BTreeSet::new(),
         installed: Vec::new(),
@@ -219,21 +230,17 @@ pub fn install(
 const MAX_PROJECTS: usize = 200;
 
 /// Installation récursive (projet + dépendances obligatoires), sans doublons.
-struct Installer<'a> {
+struct Installer<'a, F> {
     dir: &'a Path,
-    loaders: &'a [&'a str],
-    mc: &'a str,
+    resolve: F,
     step: &'a dyn Fn(&str),
     seen: BTreeSet<String>,
     installed: Vec<String>,
 }
 
-impl Installer<'_> {
+impl<F: Fn(&str, Option<&str>) -> Result<Version>> Installer<'_, F> {
     fn install(&mut self, project: &str, version_id: Option<&str>) -> Result<()> {
-        let version = match version_id {
-            Some(id) => http::get_json::<Version>(&format!("{API}/version/{}", urlencode(id)))?,
-            None => best_version(project, self.loaders, Some(self.mc))?,
-        };
+        let version = (self.resolve)(project, version_id)?;
         if !self.seen.insert(version.project_id.clone()) {
             return Ok(());
         }
@@ -260,16 +267,9 @@ impl Installer<'_> {
                 file.url
             )));
         }
-        let dest = self.dir.join(&file.filename);
-        if !dest.exists() {
-            (self.step)(&trf!(
-                "Téléchargement de {}",
-                "Downloading {}",
-                file.filename
-            ));
-            http::download(&file.url, &dest, Some(&file.hashes.best()), &|_, _| {})?;
-            self.installed.push(file.filename.clone());
-        }
+        // Ne pas activer un mod si l'une de ses dépendances est désactivée.
+        let present = already_installed(self.dir, file)?;
+        let before = self.installed.len();
         version
             .dependencies
             .iter()
@@ -278,13 +278,86 @@ impl Installer<'_> {
                 (_, Some(vid)) => self.install("", Some(vid)),
                 (Some(pid), None) if !self.seen.contains(pid) => self.install(pid, None),
                 _ => Ok(()),
-            })
+            })?;
+        // Une dépendance peut avoir installé le même fichier entre-temps.
+        if present || (before != self.installed.len() && already_installed(self.dir, file)?) {
+            return Ok(());
+        }
+        let dest = self.dir.join(&file.filename);
+        (self.step)(&trf!(
+            "Téléchargement de {}",
+            "Downloading {}",
+            file.filename
+        ));
+        http::download(&file.url, &dest, Some(&file.hashes.best()), &|_, _| {})?;
+        self.installed.push(file.filename.clone());
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disabled_dependency_blocks_the_parent_before_any_download() {
+        use serde_json::json;
+        use sha2::{Digest as _, Sha512};
+        let root = tempfile::tempdir().unwrap();
+        let disabled = root.path().join("lib-1.jar.disabled");
+        std::fs::write(&disabled, b"lib").unwrap();
+        let mut installer = Installer {
+            dir: root.path(),
+            resolve: |id: &str, _: Option<&str>| {
+                let mut version: Version = serde_json::from_value(json!({
+                    "id": id, "project_id": id, "name": id, "version_number": "2",
+                    "files": [{
+                        "filename": format!("{id}-2.jar"), "url": "https://cdn.modrinth.com/test.jar",
+                        "hashes":{"sha512":http::to_hex(&Sha512::digest(id.as_bytes())), "sha1":"unused"}
+                    }]
+                })).unwrap();
+                if id == "parent" {
+                    version.dependencies.push(Dependency {
+                        dependency_type: "required".into(),
+                        project_id: Some("lib".into()),
+                        version_id: None,
+                    });
+                }
+                Ok(version)
+            },
+            step: &|step| panic!("Unexpected download: {step}"),
+            seen: BTreeSet::new(),
+            installed: Vec::new(),
+        };
+        assert!(matches!(
+            installer.install("parent", None),
+            Err(Error::Invalid(_))
+        ));
+        assert_eq!(std::fs::read(disabled).unwrap(), b"lib");
+        assert_eq!(root.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn installing_a_dependency_recognizes_an_updated_jar_under_its_old_name() {
+        use sha2::{Digest as _, Sha512};
+        let root = tempfile::tempdir().unwrap();
+        let file: VersionFile = serde_json::from_value(serde_json::json!({
+            "filename": "lib-2.jar", "size": 3, "url": "https://cdn.modrinth.com/lib-2.jar",
+            "hashes":{"sha512":http::to_hex(&Sha512::digest(b"new")), "sha1":"unused"}
+        }))
+        .unwrap();
+        let path = root.path().join("lib-1.jar");
+        std::fs::write(&path, b"old").unwrap();
+        assert!(!already_installed(root.path(), &file).unwrap());
+        std::fs::write(&path, b"new").unwrap();
+        assert!(already_installed(root.path(), &file).unwrap());
+        std::fs::rename(&path, root.path().join("lib-1.jar.disabled")).unwrap();
+        assert!(already_installed(root.path(), &file).is_err());
+        let mut legacy = file;
+        legacy.filename = "lib-1.jar".into();
+        legacy.hashes.sha512 = None;
+        assert!(already_installed(root.path(), &legacy).is_err());
+    }
 
     #[test]
     fn modpack_downloads_are_restricted() {

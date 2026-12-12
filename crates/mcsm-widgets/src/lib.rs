@@ -1,0 +1,14 @@
+//! Composants communs aux deux interfaces. Le client gère les requêtes en arrière-plan.
+
+mod task;
+mod updates;
+pub use updates::Updates;
+mod players;
+pub use players::Players;
+pub use task::Task;
+
+#[cfg(any(test, feature = "ui-tests"))]
+pub mod ui_test;
+
+#[cfg(test)]
+mod ui_tests;

@@ -159,7 +159,9 @@ impl Manager {
         self.update_global(|g| g.imported.retain(|d| d != &entry.dir))?;
         if delete_files && entry.dir.starts_with(&self.paths.servers_dir) {
             std::fs::remove_dir_all(&entry.dir).at(&entry.dir)?;
+            self.remove_mod_history(&entry.dir);
         }
+        crate::fsutil::remove_leftover(&self.player_history_path(&entry.dir));
         self.notify();
         Ok(())
     }

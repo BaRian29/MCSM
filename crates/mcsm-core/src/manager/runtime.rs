@@ -1,7 +1,6 @@
 //! État d'exécution d'un serveur (processus, console, joueurs, authentification Hytale).
 
 use crate::{tr, trf};
-use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin};
@@ -11,6 +10,7 @@ use std::time::{Duration, Instant};
 /// Délai pendant lequel une URL d'autorisation est attendue après `auth login device`.
 const LOGIN_WINDOW: Duration = Duration::from_secs(120);
 
+use super::players::Players;
 use super::{MAX_AUTO_RESTARTS, lock};
 use crate::console::ConsoleBuffer;
 use crate::hytale;
@@ -18,9 +18,6 @@ use crate::logparse::{self, Event};
 use crate::model::{LogLine, RunState, Stream};
 
 const LOG_CAPACITY: usize = 5000;
-
-/// Joueurs connectés suivis au plus (bien au-delà d'un vrai serveur).
-const MAX_PLAYERS: usize = 10_000;
 
 /// État d'exécution d'un serveur.
 #[derive(Debug)]
@@ -30,7 +27,7 @@ pub(super) struct Runtime {
     pub(super) stdin: Option<ChildStdin>,
     log: ConsoleBuffer<LOG_CAPACITY>,
     next_seq: u64,
-    pub(super) players: BTreeSet<String>,
+    pub(super) players: Players,
     pub(super) stop_requested: bool,
     /// Arrêt demandé par l'utilisateur (pas un redémarrage ni la fermeture de MCSM) : la
     /// sauvegarde à l'arrêt peut s'appliquer.
@@ -60,7 +57,7 @@ impl Default for Runtime {
             stdin: None,
             log: ConsoleBuffer::default(),
             next_seq: 1,
-            players: BTreeSet::new(),
+            players: Players::default(),
             stop_requested: false,
             backup_after_stop: false,
             stop_deadline: None,
@@ -177,14 +174,9 @@ impl Runtime {
                 self.state = RunState::Running;
                 self.restarts = 0;
             }
-            // Plafond : une console inondée de « X joined the game » ne remplit pas la mémoire.
-            Some(Event::Joined(name)) if self.players.len() < MAX_PLAYERS => {
-                self.players.insert(name);
-            }
-            Some(Event::Left(name)) => {
-                self.players.remove(&name);
-            }
-            Some(Event::Ready | Event::Joined(_)) | None => {}
+            Some(Event::Joined(name)) => self.players.join(name),
+            Some(Event::Left(name)) => self.players.leave(name),
+            Some(Event::Ready) | None => {}
         }
     }
 
@@ -244,12 +236,30 @@ pub(super) fn poll_exit(rt: &Mutex<Runtime>) -> Option<bool> {
     let exited = guard.child.as_mut().map_or(Ok(Some(None)), |c| {
         c.try_wait().map(|s| s.map(|st| st.code()))
     });
+    if let Ok(Some(_)) = exited {
+        guard.child = None;
+        guard.stdin = None;
+        guard.players.disconnect_all();
+    }
+    // Publier le dernier lot avant de signaler l'arrêt, sans maintenir le verrou
+    // pendant la synchronisation du disque.
+    if let Some((path, bytes)) = guard.players.pending_write() {
+        drop(guard);
+        let result = crate::fsutil::write_atomic(&path, &bytes, 0o600);
+        guard = lock(rt);
+        if let Err(e) = result {
+            guard.push(
+                Stream::Mcsm,
+                trf!(
+                    "⚠ Enregistrement de l'historique des joueurs impossible : {e}",
+                    "⚠ Could not save player history: {e}"
+                ),
+            );
+        }
+    }
     let Ok(Some(code)) = exited else {
         return None;
     };
-    guard.child = None;
-    guard.stdin = None;
-    guard.players.clear();
     guard.login_requested = None;
     guard.auth_url = None;
     guard.auth_file = None;

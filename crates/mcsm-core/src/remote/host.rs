@@ -302,6 +302,29 @@ pub fn journal_tail(paths: &crate::paths::Paths, lines: usize) -> Vec<String> {
         .collect()
 }
 
+/// Une seule commande, sans accès au compte Hytale pour les opérateurs.
+fn refused_command(command: &str, role: Role) -> Option<&'static str> {
+    if command.chars().any(crate::manager::is_forbidden_in_command) {
+        Some(tr!(
+            "une commande console tient sur une seule ligne, sans caractère de contrôle",
+            "a console command fits on a single line, without control characters"
+        ))
+    } else if role != Role::Admin
+        && command
+            .trim()
+            .trim_start_matches('/')
+            .to_ascii_lowercase()
+            .starts_with("auth")
+    {
+        Some(tr!(
+            "les commandes « auth » (compte Hytale du serveur) sont réservées aux codes Admin",
+            "“auth” commands (the server's Hytale account) are reserved to Admin codes"
+        ))
+    } else {
+        None
+    }
+}
+
 /// Motif de refus d'une requête distante, le cas échéant.
 fn refused_remotely(
     m: &Manager,
@@ -314,31 +337,7 @@ fn refused_remotely(
             "opération réservée à l'hôte",
             "operation reserved to the host"
         )),
-        // Une seule ligne : un retour à la ligne glisserait une commande derrière une autre
-        // (`say x` puis `auth login device`). Refusé aussi par le gestionnaire.
-        Request::SendCommand { command, .. }
-            if command.chars().any(crate::manager::is_forbidden_in_command) =>
-        {
-            Some(tr!(
-                "une commande console tient sur une seule ligne, sans caractère de contrôle",
-                "a console command fits on a single line, without control characters"
-            ))
-        }
-        // La console Hytale gère aussi le compte lié au serveur (`auth login`, `auth logout`…) :
-        // un Opérateur pourrait sinon le rattacher à son propre compte.
-        Request::SendCommand { command, .. }
-            if role != Role::Admin
-                && command
-                    .trim()
-                    .trim_start_matches('/')
-                    .to_ascii_lowercase()
-                    .starts_with("auth") =>
-        {
-            Some(tr!(
-                "les commandes « auth » (compte Hytale du serveur) sont réservées aux codes Admin",
-                "“auth” commands (the server's Hytale account) are reserved to Admin codes"
-            ))
-        }
+        Request::SendCommand { command, .. } => refused_command(command, role),
         // Un code Opérateur divulgué pourrait sinon enchaîner les sauvegardes jusqu'à remplir
         // le disque (la limite des 2 Gio libres protège le système, pas le reste du disque).
         // Même limite pour une sauvegarde planifiée lancée à la main.
@@ -369,7 +368,6 @@ fn refused_remotely(
         | Request::RestartServer { .. }
         | Request::KillServer { .. }
         | Request::WaitUntilReady { .. }
-        | Request::SendCommand { .. }
         | Request::GetLogs { .. }
         | Request::ReadLogFile { .. }
         | Request::CreateServer(_)
@@ -378,6 +376,11 @@ fn refused_remotely(
         | Request::GetProperties { .. }
         | Request::SetProperties { .. }
         | Request::UpdateSettings { .. }
+        | Request::PlayerHistory { .. }
+        | Request::PlayerAction { .. }
+        | Request::ContentUpdates { .. }
+        | Request::UpdateContent { .. }
+        | Request::RollbackContent { .. }
         | Request::ListContent { .. }
         | Request::SearchContent { .. }
         | Request::InstallContent { .. }
@@ -481,6 +484,7 @@ const fn calls_online_service(req: &Request) -> bool {
     matches!(
         req,
         Request::SearchContent { .. }
+            | Request::ContentUpdates { .. }
             | Request::SearchModpacks { .. }
             | Request::ListVersions { .. }
     )
@@ -967,6 +971,28 @@ pub fn serve(manager: &Arc<Manager>) -> Result<Listener> {
 mod tests {
     use super::*;
     use std::io::Write as _;
+
+    #[test]
+    fn mod_update_checks_share_the_online_service_budget() {
+        let (_root, manager, _) = crate::manager::tests::test_server();
+        let viewer = Grant {
+            id: "c1".into(),
+            label: "test".into(),
+            role: Role::Viewer,
+        };
+        let settings = HostSettings::default();
+        let mut pace = Pace::new(0, Duration::from_secs(60));
+        let check = r#"{"op":"content_updates","server":"test"}"#;
+        assert_eq!(
+            answer(&manager, &settings, &viewer, check, &mut pace),
+            too_many_requests()
+        );
+        let history = r#"{"op":"player_history","server":"test"}"#;
+        assert_eq!(
+            answer(&manager, &settings, &viewer, history, &mut pace)["ok"],
+            true
+        );
+    }
 
     #[test]
     fn operators_cannot_chain_backups_through_scheduled_tasks() {

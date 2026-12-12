@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/mcsm-core", "crates/mcsm", "crates/mcsm-android"]
+members = ["crates/mcsm-core", "crates/mcsm", "crates/mcsm-android", "crates/mcsm-widgets"]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 license = "MIT"
 authors = ["BaRian29"]
@@ -11,6 +11,7 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 mcsm-core = { path = "crates/mcsm-core" }
+mcsm-widgets = { path = "crates/mcsm-widgets" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 toml = "1.2"

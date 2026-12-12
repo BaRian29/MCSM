@@ -163,6 +163,18 @@ Seuils et conseils dépendent du jeu (Minecraft : 20 TPS, Hytale : 30 TPS).
 
 Claude dispose des mêmes informations : `get_metrics` (avec le diagnostic), `cpu_topology` et `set_cpu_cores`. Demande-lui par exemple « mon serveur lag, regarde d'où ça vient ».
 
+## Joueurs
+
+Sur PC ou Android, ouvre **Joueurs** pour voir qui est en ligne. Sélectionne un joueur connecté ou un nom dans l’historique, ou saisis le nom d’un joueur absent. Choisis une action et confirme. Les codes Opérateur et Admin permettent d’expulser, de bannir, de débannir, de donner ou de retirer le rôle d’opérateur, de gérer les entrées de la liste blanche et de l’activer ou la désactiver. L’hôte traduit chaque action en commande du jeu. Consulte la console pour lire la réponse du serveur.
+
+L’hôte conserve les 200 dernières arrivées et sorties de chaque serveur, même après redémarrage. L’heure affichée est celle de l’appareil. MCSM lit les journaux de Minecraft et de Hytale pour suivre les présences. Un changement de monde dans Hytale compte pour une seule session.
+
+## Mise à jour des mods et plugins
+
+Dans **Mods / Plugins**, sélectionne **Rechercher les mises à jour**. MCSM envoie les empreintes SHA-512 des JAR installés à Modrinth en une requête, fichiers désactivés compris. La version Minecraft et le chargeur doivent être connus (Fabric, Forge, NeoForge ou Paper). Les projets privés ou absents de Modrinth peuvent ne donner aucun résultat.
+
+Avec un code Admin, sélectionne **Mettre à jour** en face d’une version compatible ou **Version précédente** pour revenir en arrière hors ligne. L’hôte vérifie la version et le téléchargement, conserve le nom et l’état d’activation du fichier et garde une copie précédente par fichier. Redémarre le serveur s’il tourne pour appliquer le changement. Supprimer ou remplacer manuellement un mod efface sa copie de retour arrière.
+
 ## Sauvegardes et restauration
 
 Onglet **Sauvegardes** d'un serveur (PC et Android), ou `mcsm backup` en ligne de commande.
@@ -260,7 +272,7 @@ Chaque code `XXXX-XXXX-XXXX-XXXX` (80 bits) n'est **affiché qu'une seule fois**
 | Rôle | Peut faire |
 |---|---|
 | **Lecture** | voir les serveurs, leur état, la console, les ressources et le diagnostic du lag, `server.properties`, les mods, les sauvegardes, le planning, lire les fichiers |
-| **Opérateur** | tout ce que fait Lecture, plus démarrer, arrêter, redémarrer et tuer un serveur, envoyer des commandes console, faire des sauvegardes, lancer une tâche planifiée |
+| **Opérateur** | tout ce que fait Lecture, plus démarrer, arrêter, redémarrer et tuer un serveur, envoyer des commandes console, gérer les joueurs, faire des sauvegardes, lancer une tâche planifiée |
 | **Admin** | tout : créer des serveurs, configurer (propriétés, mémoire, Java, arguments JVM), mods, fichiers, EULA, restaurer, supprimer et épingler des sauvegardes, rotation, planning, suppression |
 
 - Le rôle est vérifié **par l'hôte à chaque requête**. Le changer dans la liste des codes s'applique immédiatement, même aux sessions ouvertes.
@@ -425,6 +437,7 @@ crates/
                     jcmd), storage, diagnose
     topology.rs, files.rs, backup.rs, archive.rs (extraction sûre), schedule.rs (planning), fsutil.rs (écritures atomiques, chemins confinés), sync.rs,
     ansi.rs, modrinth, mrpack…
+  mcsm-widgets/     composants egui partagés, joueurs, mises à jour des mods et tâches de fond
   mcsm/             binaire : GUI egui (thème ardoise et sarcelle, onglets serveur dans ui/servers/),
                     icône de notification (ksni), serveur MCP stdio, CLI, pilotage de `claude`
   mcsm-android/     client Android (egui + android-activity) de l'accès distant, construit avec cargo-apk ;
@@ -445,7 +458,7 @@ crates/
 - À distance, l'onglet Claude ne peut pas lire ni modifier directement les fichiers de l'hôte. Il passe uniquement par les outils MCSM.
 - Les mesures reposent sur `/proc` : Linux uniquement. La part du serveur affichée par cœur est une approximation (dernier cœur utilisé par chaque thread). Le TPS exact n'est pas lu : utilise `spark` pour un profilage fin. Les threads virtuels Java ne sont pas des threads système : ils s'exécutent sur les workers `ForkJoinPool-N-worker`, et leur charge est comptée dans « Pool parallèle », sans détail par tâche.
 - Les modpacks Quilt ne sont pas supportés.
-- Hytale : la liste des joueurs connectés n'est pas encore détectée (format de log non documenté), et l'URL du téléchargeur est repérée par heuristique (`user_code=`). Le téléchargeur officiel n'existe qu'en x86_64 et arm64.
+- La détection des joueurs Hytale dépend du format des journaux. MCSM repère l’URL du téléchargeur par heuristique (`user_code=`). Le téléchargeur officiel n'existe qu'en x86_64 et arm64.
 - Les vieux Forge (< 1.17) se lancent via leur jar universel ; ils exigent Java 8 exactement (téléchargé automatiquement à la création, ou depuis l'onglet Configuration).
 - L'application Android ne crée pas de serveur, n'importe pas de modpack, n'édite pas les fichiers des serveurs et n'a pas d'onglet Claude : ces fonctions restent sur le PC. L'APK cible les téléphones ARM 64 bits (Android 8 et plus).
 

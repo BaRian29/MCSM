@@ -17,6 +17,7 @@ name = "desktop"
 
 [dependencies]
 mcsm-core.workspace = true
+mcsm-widgets.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 egui.workspace = true

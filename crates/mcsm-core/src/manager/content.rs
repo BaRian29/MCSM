@@ -3,16 +3,27 @@
 use crate::{tr, trf};
 use std::path::{Path, PathBuf};
 
-use super::{Manager, content_kind, is_hytale};
+use super::{Manager, content_kind, is_hytale, lock};
 use crate::error::{Error, IoContext, Result};
-use crate::model::{ContentItem, ContentKind};
+use crate::mod_updates::{self, ContentUpdate};
+use crate::model::{ContentItem, ContentKind, ServerId};
 use crate::modrinth;
 use crate::registry::Entry;
+
+mod rollback;
+use rollback::{History, Snapshot};
+
+struct ContentDir {
+    id: ServerId,
+    entry: Entry,
+    kind: ContentKind,
+    dir: PathBuf,
+}
 
 impl Manager {
     // ---------------------------------------------------------------- mods / plugins
 
-    pub(super) fn content_dir(&self, key: &str) -> Result<(Entry, ContentKind, PathBuf)> {
+    fn content_dir(&self, key: &str) -> Result<ContentDir> {
         let (id, entry) = self.entry(key)?;
         self.ensure_not_restoring(&id)?;
         let kind = content_kind(&entry).ok_or_else(|| {
@@ -25,7 +36,23 @@ impl Manager {
         })?;
         let dir = entry.dir.join(kind.dir());
         std::fs::create_dir_all(&dir).at(&dir)?;
-        Ok((entry, kind, dir))
+        if !dir.symlink_metadata().at(&dir)?.is_dir() {
+            return Err(Error::UnsafePath(kind.dir().to_owned()));
+        }
+        Ok(ContentDir {
+            id,
+            entry,
+            kind,
+            dir,
+        })
+    }
+
+    fn mod_history(&self, server: &Path) -> History {
+        History::load(&self.paths.data_dir.join("mod-updates"), server)
+    }
+
+    pub(super) fn remove_mod_history(&self, server: &Path) {
+        self.mod_history(server).purge();
     }
 
     /// Mods ou plugins installés.
@@ -33,7 +60,8 @@ impl Manager {
     /// # Errors
     /// Serveur inconnu ou sans support de contenu.
     pub fn content(&self, key: &str) -> Result<Vec<ContentItem>> {
-        let (_, _, dir) = self.content_dir(key)?;
+        let ContentDir { dir, entry, .. } = self.content_dir(key)?;
+        let previous = self.mod_history(&entry.dir);
         let mut items: Vec<ContentItem> = std::fs::read_dir(&dir)
             .at(&dir)?
             .flatten()
@@ -45,6 +73,7 @@ impl Manager {
                     .map(|base| (base.to_owned(), false))
                     .or_else(|| is_content_file(&name).then(|| (name.clone(), true)))
                     .map(|(file, enabled)| ContentItem {
+                        can_rollback: previous.available(&file),
                         file,
                         enabled,
                         size_bytes: size,
@@ -68,12 +97,20 @@ impl Manager {
     /// # Errors
     /// Fichier invalide ou introuvable.
     pub fn set_content_enabled(&self, key: &str, file: &str, enabled: bool) -> Result<()> {
-        let (_, _, dir) = self.content_dir(key)?;
+        let writes = lock(&self.content_writes);
+        let dir = self.content_dir(key)?.dir;
         let (on, off) = Self::content_file(&dir, file)?;
         let (from, to) = if enabled { (off, on) } else { (on, off) };
         if from.exists() {
+            if to.try_exists().at(&to)? {
+                return Err(Error::Invalid(trf!(
+                    "« {file} » existe à la fois en version active et désactivée",
+                    "“{file}” exists both enabled and disabled"
+                )));
+            }
             std::fs::rename(&from, &to).at(&from)?;
         }
+        drop(writes);
         self.notify();
         Ok(())
     }
@@ -83,12 +120,15 @@ impl Manager {
     /// # Errors
     /// Nom de fichier invalide ou erreur d'écriture.
     pub fn add_content_file(&self, key: &str, file: &str, bytes: &[u8]) -> Result<String> {
-        let (_, _, dir) = self.content_dir(key)?;
+        let writes = lock(&self.content_writes);
+        let ContentDir { dir, entry, .. } = self.content_dir(key)?;
         let (dest, disabled) = Self::content_file(&dir, file)?;
         crate::fsutil::write_atomic(&dest, bytes, 0o644)?;
+        self.mod_history(&entry.dir).forget(file);
         if disabled.exists() {
             std::fs::remove_file(&disabled).at(&disabled)?;
         }
+        drop(writes);
         self.notify();
         Ok(file.to_owned())
     }
@@ -98,11 +138,14 @@ impl Manager {
     /// # Errors
     /// Fichier invalide ou erreur de suppression.
     pub fn remove_content(&self, key: &str, file: &str) -> Result<()> {
-        let (_, _, dir) = self.content_dir(key)?;
+        let writes = lock(&self.content_writes);
+        let ContentDir { dir, entry, .. } = self.content_dir(key)?;
         let paths: [PathBuf; 2] = Self::content_file(&dir, file)?.into();
         for path in paths.iter().filter(|p| p.exists()) {
             std::fs::remove_file(path).at(path)?;
         }
+        self.mod_history(&entry.dir).forget(file);
+        drop(writes);
         self.notify();
         Ok(())
     }
@@ -112,7 +155,7 @@ impl Manager {
     /// # Errors
     /// Serveur inconnu ou erreur réseau.
     pub fn search_content(&self, key: &str, query: &str) -> Result<Vec<modrinth::Hit>> {
-        let (entry, kind, _) = self.content_dir(key)?;
+        let ContentDir { entry, kind, .. } = self.content_dir(key)?;
         no_modrinth_for_hytale(&entry)?;
         let flavor = entry.config.flavor.kind();
         let mc = (entry.config.mc_version != "?").then_some(entry.config.mc_version.as_str());
@@ -135,12 +178,122 @@ impl Manager {
         project: &str,
         step: &dyn Fn(&str),
     ) -> Result<Vec<String>> {
-        let (entry, _, dir) = self.content_dir(key)?;
+        let ContentDir { entry, dir, .. } = self.content_dir(key)?;
         no_modrinth_for_hytale(&entry)?;
         let loaders = entry.config.flavor.kind().modrinth_loaders();
         let installed = modrinth::install(&dir, project, loaders, &entry.config.mc_version, step)?;
         self.notify();
         Ok(installed)
+    }
+
+    /// Recherche en une seule requête les versions stables compatibles avec ce serveur.
+    ///
+    /// # Errors
+    /// Serveur incompatible, lecture ou requête impossible.
+    pub fn content_updates(&self, key: &str) -> Result<Vec<ContentUpdate>> {
+        let ContentDir { entry, dir, .. } = self.content_dir(key)?;
+        no_modrinth_for_hytale(&entry)?;
+        crate::mod_updates::check(
+            &dir,
+            entry.config.flavor.kind().modrinth_loaders(),
+            &entry.config.mc_version,
+        )
+    }
+
+    /// Remplace un mod ou plugin et conserve la version précédente.
+    ///
+    /// # Errors
+    /// Mise à jour périmée ou incompatible, échec de vérification ou d'écriture.
+    pub fn update_content(
+        &self,
+        key: &str,
+        update: &ContentUpdate,
+        step: &dyn Fn(&str),
+    ) -> Result<()> {
+        self.update_content_with(key, update, |entry, dir, dest| {
+            crate::mod_updates::download(
+                dir,
+                update,
+                entry.config.flavor.kind().modrinth_loaders(),
+                &entry.config.mc_version,
+                dest,
+                step,
+            )
+        })
+    }
+
+    fn update_content_with(
+        &self,
+        key: &str,
+        update: &ContentUpdate,
+        download: impl FnOnce(&Entry, &Path, &Path) -> Result<String>,
+    ) -> Result<()> {
+        let folder = self.content_dir(key)?;
+        no_modrinth_for_hytale(&folder.entry)?;
+        let selected = Snapshot::open(&folder.dir, &update.file)?;
+        // À côté du mod pour que le remplacement final reste un renommage atomique.
+        let staging = tempfile::Builder::new()
+            .suffix(".mcsm-tmp")
+            .tempdir_in(&folder.dir)
+            .at(&folder.dir)?;
+        let dest = staging.path().join("download");
+        let history = self.mod_history(&folder.entry.dir);
+        let saved = history.save(&selected.path, &update.current_sha512)?;
+        let next = download(&folder.entry, &folder.dir, &dest)?;
+        self.commit_content(&folder, &selected, || {
+            history.publish(
+                &update.file,
+                &update.current_sha512,
+                &next,
+                saved,
+                &dest,
+                &selected.path,
+            )
+        })
+    }
+
+    /// Rétablit le fichier précédant la dernière mise à jour.
+    ///
+    /// # Errors
+    /// Fichier modifié, copie introuvable ou erreur d'écriture.
+    pub fn rollback_content(&self, key: &str, file: &str) -> Result<()> {
+        let folder = self.content_dir(key)?;
+        no_modrinth_for_hytale(&folder.entry)?;
+        let selected = Snapshot::open(&folder.dir, file)?;
+        let history = self.mod_history(&folder.entry.dir);
+        let saved = history.recover(file, &selected.path, &folder.dir)?;
+        self.commit_content(&folder, &selected, || {
+            saved
+                .persist(&selected.path)
+                .map_err(|e| e.error)
+                .at(&selected.path)?;
+            history.forget(file);
+            Ok(())
+        })
+    }
+
+    fn commit_content(
+        &self,
+        folder: &ContentDir,
+        selected: &Snapshot,
+        commit: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let writes = lock(&self.content_writes);
+        let now = self.content_dir(&folder.id.0)?;
+        let restoring = lock(&self.restoring);
+        if restoring.contains(&folder.id)
+            || now.dir != folder.dir
+            || now.entry.config.flavor != folder.entry.config.flavor
+            || now.entry.config.mc_version != folder.entry.config.mc_version
+        {
+            return Err(mod_updates::stale());
+        }
+        selected.verify()?;
+        commit()?;
+        drop(restoring);
+        drop(writes);
+        self.notify();
+        Ok(())
     }
 }
 
@@ -158,5 +311,171 @@ fn no_modrinth_for_hytale(entry: &Entry) -> Result<()> {
         ))
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manager::tests::test_server;
+    use sha2::{Digest as _, Sha512};
+
+    fn fake_update(manager: &Manager, old: &[u8], new: &[u8]) -> Result<()> {
+        fake_update_on(manager, "test", old, new)
+    }
+
+    fn fake_update_on(manager: &Manager, key: &str, old: &[u8], new: &[u8]) -> Result<()> {
+        let update = ContentUpdate {
+            file: "example.jar".into(),
+            current_sha512: crate::http::to_hex(&Sha512::digest(old)),
+            version: "2.0".into(),
+            version_id: "new".into(),
+        };
+        manager.update_content_with(key, &update, |_, _, tmp| {
+            std::fs::write(tmp, new).at(tmp)?;
+            Ok(crate::http::to_hex(&Sha512::digest(new)))
+        })
+    }
+
+    #[test]
+    fn disabled_mod_can_be_updated_twice_then_rolled_back_offline() {
+        let (_root, manager, server) = test_server();
+        let dir = server.join("mods");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("example.jar.disabled");
+        std::fs::write(&path, b"one").unwrap();
+        fake_update(&manager, b"one", b"two").unwrap();
+        fake_update(&manager, b"two", b"three").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"three");
+        assert!(!dir.join("example.jar").exists());
+        let listed = manager.content("test").unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].can_rollback);
+        assert!(!listed[0].enabled);
+        manager
+            .set_content_enabled("test", "example.jar", true)
+            .unwrap();
+        manager.rollback_content("test", "example.jar").unwrap();
+        assert_eq!(std::fs::read(dir.join("example.jar")).unwrap(), b"two");
+        assert!(!manager.content("test").unwrap()[0].can_rollback);
+        assert!(manager.rollback_content("test", "example.jar").is_err());
+    }
+
+    #[test]
+    fn a_reused_server_id_cannot_restore_another_servers_mod() {
+        let (root, manager, server) = test_server();
+        let mods = server.join("mods");
+        std::fs::create_dir(&mods).unwrap();
+        std::fs::write(mods.join("example.jar"), b"one").unwrap();
+        fake_update(&manager, b"one", b"two").unwrap();
+        manager.delete("test", false).unwrap();
+        let other = root.path().join("imported/test");
+        std::fs::create_dir_all(other.join("mods")).unwrap();
+        std::fs::write(other.join("server.jar"), []).unwrap();
+        std::fs::write(other.join("mods/example.jar"), b"two").unwrap();
+        let second = manager.import_existing(&other, None).unwrap();
+        assert_eq!(second.id.0, "test");
+        assert!(!manager.content("test").unwrap()[0].can_rollback);
+        assert!(manager.rollback_content("test", "example.jar").is_err());
+        assert_eq!(
+            std::fs::read(other.join("mods/example.jar")).unwrap(),
+            b"two"
+        );
+    }
+
+    #[test]
+    fn rollback_survives_server_id_reassignment() {
+        let (root, manager, _server) = test_server();
+        let other = root.path().join("imported/test");
+        std::fs::create_dir_all(other.join("mods")).unwrap();
+        std::fs::write(other.join("server.jar"), []).unwrap();
+        std::fs::write(other.join("mods/example.jar"), b"one").unwrap();
+        let second = manager.import_existing(&other, None).unwrap();
+        assert_ne!(second.id.0, "test");
+        fake_update_on(&manager, &second.id.0, b"one", b"two").unwrap();
+        manager.delete("test", true).unwrap();
+        let manager = Manager::load(manager.paths.clone()).unwrap();
+        assert_eq!(manager.entry("test").unwrap().0, ServerId::from("test"));
+        assert!(manager.content("test").unwrap()[0].can_rollback);
+        manager.rollback_content("test", "example.jar").unwrap();
+        assert_eq!(
+            std::fs::read(other.join("mods/example.jar")).unwrap(),
+            b"one"
+        );
+    }
+
+    #[test]
+    fn deleting_server_files_cleans_only_mcsm_mod_copies() {
+        let (_root, manager, server) = test_server();
+        let mods = server.join("mods");
+        std::fs::create_dir(&mods).unwrap();
+        std::fs::write(mods.join("example.jar"), b"one").unwrap();
+        fake_update(&manager, b"one", b"two").unwrap();
+        let root = manager.paths.data_dir.join("mod-updates");
+        let dir = root.read_dir().unwrap().next().unwrap().unwrap().path();
+        let note = dir.join("personal-note.txt");
+        std::fs::write(&note, "mine").unwrap();
+        manager.delete("test", true).unwrap();
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "mine");
+        assert_eq!(dir.read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn interrupted_update_keeps_the_jar_and_its_previous_version() {
+        let (_root, manager, server) = test_server();
+        let mods = server.join("mods");
+        std::fs::create_dir(&mods).unwrap();
+        let jar = mods.join("example.jar");
+        std::fs::write(&jar, b"one").unwrap();
+        fake_update(&manager, b"one", b"two").unwrap();
+        let update = ContentUpdate {
+            file: "example.jar".into(),
+            current_sha512: crate::http::to_hex(&Sha512::digest(b"two")),
+            version: "3.0".into(),
+            version_id: "newer".into(),
+        };
+        let result = manager.update_content_with("test", &update, |_, _, tmp| {
+            std::fs::write(tmp, b"partial").at(tmp)?;
+            Err(Error::Checksum("test".into()))
+        });
+        assert!(matches!(result, Err(Error::Checksum(_))));
+        assert_eq!(std::fs::read(&jar).unwrap(), b"two");
+        assert_eq!(mods.read_dir().unwrap().count(), 1);
+        std::fs::write(&jar, b"manual").unwrap();
+        assert!(manager.rollback_content("test", "example.jar").is_err());
+        assert_eq!(std::fs::read(&jar).unwrap(), b"manual");
+        std::fs::write(&jar, b"two").unwrap();
+        manager.rollback_content("test", "example.jar").unwrap();
+        assert_eq!(std::fs::read(&jar).unwrap(), b"one");
+    }
+
+    #[test]
+    fn content_never_writes_through_a_linked_mods_folder() {
+        let (root, manager, server) = test_server();
+        let outside = root.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, server.join("mods")).unwrap();
+        let result = manager.add_content_file("test", "example.jar", b"mod");
+        assert!(matches!(result, Err(Error::UnsafePath(_))), "{result:?}");
+        assert!(!outside.join("example.jar").exists());
+    }
+
+    #[test]
+    fn enabling_a_duplicate_does_not_replace_an_installed_mod() {
+        let (_root, manager, server) = test_server();
+        let dir = server.join("mods");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("example.jar"), b"enabled").unwrap();
+        std::fs::write(dir.join("example.jar.disabled"), b"disabled").unwrap();
+        assert!(
+            manager
+                .set_content_enabled("test", "example.jar", true)
+                .is_err()
+        );
+        assert_eq!(std::fs::read(dir.join("example.jar")).unwrap(), b"enabled");
+        assert_eq!(
+            std::fs::read(dir.join("example.jar.disabled")).unwrap(),
+            b"disabled"
+        );
     }
 }

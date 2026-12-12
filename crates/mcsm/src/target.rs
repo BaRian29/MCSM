@@ -45,11 +45,16 @@ impl Target {
         let target = self.clone();
         std::thread::spawn(move || {
             // Résultat suivi côté hôte (liste des tâches, succès comme échec) : rien à faire ici.
-            let _ = match &target {
-                Self::Local(m) => control::handle(m, req),
-                Self::Remote(link) => link.call_dedicated(&req),
-            };
+            let _ = target.call_long(req);
         });
+    }
+
+    /// Une opération longue dispose de sa propre connexion réseau.
+    pub fn call_long(&self, req: Request) -> Result<Value> {
+        match self {
+            Self::Local(m) => control::handle(m, req),
+            Self::Remote(link) => link.call_dedicated(&req),
+        }
     }
 
     /// Exécute une requête courte et renvoie sa réponse brute.
@@ -268,6 +273,15 @@ impl Target {
                     on_stop: Some(policy.on_stop),
                 })
                 .map(drop),
+        }
+    }
+
+    pub fn player_history(&self, server: &str) -> Result<Vec<mcsm_core::players::PlayerEvent>> {
+        match self {
+            Self::Local(m) => m.player_history(server),
+            Self::Remote(link) => link.call_typed(&Request::PlayerHistory {
+                server: server.to_owned(),
+            }),
         }
     }
 

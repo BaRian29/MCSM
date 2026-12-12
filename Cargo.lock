@@ -1967,7 +1967,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mcsm"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1977,6 +1977,7 @@ dependencies = [
  "egui",
  "ksni",
  "mcsm-core",
+ "mcsm-widgets",
  "rfd",
  "serde_json",
  "signal-hook",
@@ -1984,11 +1985,12 @@ dependencies = [
 
 [[package]]
 name = "mcsm-android"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "eframe",
  "egui",
  "mcsm-core",
+ "mcsm-widgets",
  "serde",
  "thiserror 2.0.21",
  "winit",
@@ -1996,7 +1998,7 @@ dependencies = [
 
 [[package]]
 name = "mcsm-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "argon2",
  "base64",
@@ -2013,6 +2015,15 @@ dependencies = [
  "toml",
  "ureq",
  "zip",
+]
+
+[[package]]
+name = "mcsm-widgets"
+version = "1.2.0"
+dependencies = [
+ "egui",
+ "mcsm-core",
+ "serde_json",
 ]
 
 [[package]]

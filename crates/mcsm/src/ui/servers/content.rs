@@ -63,6 +63,28 @@ fn installed_heading(label: &str, count: Option<usize>) -> String {
     )
 }
 
+fn updates(app: &mut App, ui: &mut egui::Ui, server: &ServerSummary) {
+    let admin = app.can("update_content");
+    let view = &mut app.server_view;
+    let Some(items) = &view.content.value else {
+        return;
+    };
+    let target = app.target.clone();
+    let changed = egui::ScrollArea::vertical()
+        .id_salt("updates")
+        .max_height(ui.available_height() * 0.4)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            view.updates.show(ui, server, items, admin, move |request| {
+                target.call_long(request)
+            })
+        })
+        .inner;
+    if changed {
+        view.content = Refresh::default();
+    }
+}
+
 fn installed(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
     let count = app.server_view.content.value.as_ref().map(Vec::len);
     ui.horizontal(|ui| {
@@ -76,6 +98,9 @@ fn installed(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
         }
         hytale::add_files_button(app, ui, s);
     });
+    if app.supports("mod_updates") && s.flavor.game() == Game::Minecraft {
+        updates(app, ui, s);
+    }
     let inventory = &app.server_view.content;
     let Some(items) = &inventory.value else {
         if inventory.is_loading() {

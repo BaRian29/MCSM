@@ -144,12 +144,14 @@ pub enum Role {
 }
 
 /// Opérations de consultation.
-const VIEW_OPS: [&str; 19] = [
+const VIEW_OPS: [&str; 21] = [
     "list_servers",
     "server_info",
     "get_logs",
     "read_log_file",
     "get_properties",
+    "player_history",
+    "content_updates",
     "list_content",
     "search_content",
     "list_backups",
@@ -168,12 +170,13 @@ const VIEW_OPS: [&str; 19] = [
 ];
 
 /// Opérations d'exploitation (en plus de la consultation).
-const OPERATE_OPS: [&str; 9] = [
+const OPERATE_OPS: [&str; 10] = [
     "start_server",
     "stop_server",
     "restart_server",
     "kill_server",
     "send_command",
+    "player_action",
     "backup",
     "clear_jobs",
     "rescan",
@@ -245,7 +248,9 @@ pub fn op_name(req: &Request) -> Option<String> {
 
 /// Fonctions annoncées par l'hôte dans la réponse à `who_am_i` : un client récent masque
 /// celles qu'un hôte plus ancien ne connaît pas, au lieu d'échouer sans explication.
-pub const FEATURES: [&str; 2] = [
+pub const FEATURES: [&str; 4] = [
+    "players",
+    "mod_updates",
     // Restaurer et supprimer une sauvegarde, rotation et sauvegarde à l'arrêt (1.1).
     "backup_restore",
     // Tâches planifiées (1.1).
@@ -704,6 +709,22 @@ mod tests {
         assert!(Role::Viewer.allows_op("list_schedule") && !Role::Viewer.allows_op("run_task"));
         assert!(Role::Operator.allows_op("run_task") && !Role::Operator.allows_op("set_schedule"));
         assert!(Role::Admin.allows_op("set_schedule"));
+    }
+
+    #[test]
+    fn player_and_mod_permissions_follow_existing_roles() {
+        for op in ["player_history", "content_updates"] {
+            assert!(Role::Viewer.allows_op(op), "{op}");
+        }
+        assert!(!Role::Viewer.allows_op("player_action"));
+        assert!(Role::Operator.allows_op("player_action"));
+        for op in ["update_content", "rollback_content"] {
+            assert!(!Role::Operator.allows_op(op), "{op}");
+            assert!(Role::Admin.allows_op(op), "{op}");
+        }
+        for feature in ["players", "mod_updates"] {
+            assert!(Session::local().supports(feature), "{feature}");
+        }
     }
 
     #[test]

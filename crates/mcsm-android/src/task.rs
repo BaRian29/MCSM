@@ -1,52 +1,9 @@
 //! Travail en arrière-plan : le réseau ne bloque jamais l'interface.
 
-use std::sync::{Arc, Mutex, PoisonError};
+pub use mcsm_widgets::Task;
 use std::time::{Duration, Instant};
 
 use egui::Context;
-
-type Slot<T, E> = Arc<Mutex<Option<Result<T, E>>>>;
-
-/// Calcul en cours dans un thread (ou rien).
-pub struct Task<T, E = String>(Option<Slot<T, E>>);
-
-impl<T, E> Default for Task<T, E> {
-    fn default() -> Self {
-        Self(None)
-    }
-}
-
-impl<T: Send + 'static, E: Send + 'static> Task<T, E> {
-    /// Lance `f` dans un thread ; l'interface est redessinée dès qu'il se termine.
-    pub fn spawn(ctx: &Context, f: impl FnOnce() -> Result<T, E> + Send + 'static) -> Self {
-        let slot: Slot<T, E> = Arc::new(Mutex::new(None));
-        let out = Arc::clone(&slot);
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let result = f();
-            *out.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
-            ctx.request_repaint();
-        });
-        Self(Some(slot))
-    }
-
-    /// Un calcul est-il en cours ?
-    pub const fn is_running(&self) -> bool {
-        self.0.is_some()
-    }
-
-    /// Résultat, s'il est arrivé (la tâche redevient vide).
-    pub fn take(&mut self) -> Option<Result<T, E>> {
-        let result = self
-            .0
-            .as_ref()
-            .and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take());
-        if result.is_some() {
-            self.0 = None;
-        }
-        result
-    }
-}
 
 /// Donnée de l'hôte gardée à l'écran pendant qu'on la recharge.
 pub struct Live<T, E = String> {
@@ -64,7 +21,7 @@ impl<T: Send + 'static, E: Send + 'static> Live<T, E> {
         Self {
             value: None,
             error: None,
-            fetch: Task(None),
+            fetch: Task::idle(),
             fetched: None,
             period: Some(period),
         }
@@ -75,7 +32,7 @@ impl<T: Send + 'static, E: Send + 'static> Live<T, E> {
         Self {
             value: None,
             error: None,
-            fetch: Task(None),
+            fetch: Task::idle(),
             fetched: None,
             period: None,
         }

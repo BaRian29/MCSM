@@ -1,4 +1,4 @@
-//! Analyse des lignes de console Minecraft.
+//! Analyse des lignes de console Minecraft et Hytale.
 
 /// Événement reconnu dans une ligne de log.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,17 +11,50 @@ pub enum Event {
 
 /// Partie message d'une ligne `[12:00:00] [Server thread/INFO]: message`.
 fn message(line: &str) -> &str {
-    line.rsplit_once("]: ").map_or(line, |(_, msg)| msg).trim()
+    // Un message de chat peut lui-même contenir « ]: » suivi d'une fausse connexion.
+    let mut prefix = line.trim();
+    while let Some((_, rest)) = prefix.strip_prefix('[').and_then(|s| s.split_once(']')) {
+        if let Some(msg) = rest.strip_prefix(": ") {
+            return msg.trim();
+        }
+        prefix = rest.trim_start();
+    }
+    line.trim()
 }
 
 /// Pseudo plausible (Java : 3–16 caractères ; Bedrock via Geyser : préfixe `.` ou `*`) :
 /// une ligne de chat ou de mod ne fait pas apparaître de faux joueurs.
-fn is_player_name(name: &str) -> bool {
-    let core = name.trim_start_matches(['.', '*']);
-    (1..=32).contains(&core.chars().count())
+pub(crate) fn is_player_name(name: &str) -> bool {
+    let core = name.strip_prefix(['.', '*']).unwrap_or(name);
+    (1..=32).contains(&core.len())
+        && !core.starts_with('-')
         && core
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+/// Hytale annonce l'entrée effective dans un monde puis le départ de l'univers.
+/// Quitter un monde seul peut indiquer une téléportation vers un autre monde.
+fn hytale_player(line: &str) -> Option<Event> {
+    let line = line.trim_start();
+    let (first, rest) = line.strip_prefix('[')?.split_once(']')?;
+    let (tag, body) = if first.ends_with(" INFO") {
+        rest.trim_start().strip_prefix('[')?.split_once(']')?
+    } else {
+        (first, rest)
+    };
+    let msg = body.trim_start();
+    if tag.starts_with("World|") {
+        let (name, _) = msg
+            .strip_prefix("Player '")?
+            .split_once("' joined world '")?;
+        is_player_name(name).then(|| Event::Joined(name.to_owned()))
+    } else if tag == "Universe|P" {
+        let (name, _) = msg.strip_prefix("Removing player '")?.split_once('\'')?;
+        is_player_name(name).then(|| Event::Left(name.to_owned()))
+    } else {
+        None
+    }
 }
 
 /// Détecte un événement dans une ligne.
@@ -40,6 +73,7 @@ pub fn parse(line: &str) -> Option<Event> {
     player(" joined the game")
         .map(Event::Joined)
         .or_else(|| player(" left the game").map(Event::Left))
+        .or_else(|| hytale_player(line))
 }
 
 /// Niveau de log apparent, pour la coloration.
@@ -85,6 +119,39 @@ fn parse_vmrss_kb(status: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hytale_tracks_world_entry_and_universe_departure() {
+        assert_eq!(
+            parse(
+                "[2026/01/25 21:15:51 INFO] [World|default] Player 'Alex' joined world 'default' at location Vector3d{x=1} (uuid)"
+            ),
+            Some(Event::Joined("Alex".into()))
+        );
+        assert_eq!(
+            parse(
+                "[2026/01/19 19:24:24   INFO]            [Universe|P] Removing player 'Alex' (uuid)"
+            ),
+            Some(Event::Left("Alex".into()))
+        );
+        for line in [
+            "[World|default] Removing player 'Alex' (uuid)",
+            "[2026/11/23 12:52:07   INFO] [Chat] Bob: [foo]: Alex joined the game",
+            "[Chat] Bob: [foo]: Alex left the game",
+            "[Chat] Alice: [Universe|P] Removing player 'Alex' (uuid)",
+            "[Chat] Alice: [World|default] Player 'Bob' joined world 'default'",
+        ] {
+            assert_eq!(parse(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn chat_cannot_forge_a_minecraft_player_event_with_a_log_prefix() {
+        assert_eq!(
+            parse("[12:00:05] [Server thread/INFO]: <Alex> [foo]: Bob joined the game"),
+            None
+        );
+    }
 
     #[test]
     fn detects_events() {

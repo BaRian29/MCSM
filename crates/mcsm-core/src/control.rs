@@ -106,6 +106,27 @@ pub enum Request {
         #[serde(default)]
         auto_restart: Option<bool>,
     },
+    /// Historique des connexions, du plus récent au plus ancien.
+    PlayerHistory {
+        server: String,
+    },
+    PlayerAction {
+        server: String,
+        action: crate::players::PlayerAction,
+        #[serde(default)]
+        name: String,
+    },
+    ContentUpdates {
+        server: String,
+    },
+    UpdateContent {
+        server: String,
+        update: crate::mod_updates::ContentUpdate,
+    },
+    RollbackContent {
+        server: String,
+        file: String,
+    },
     ListContent {
         server: String,
     },
@@ -313,6 +334,11 @@ impl Request {
             | Self::GetProperties { .. }
             | Self::SetProperties { .. }
             | Self::UpdateSettings { .. }
+            | Self::PlayerHistory { .. }
+            | Self::PlayerAction { .. }
+            | Self::ContentUpdates { .. }
+            | Self::UpdateContent { .. }
+            | Self::RollbackContent { .. }
             | Self::ListContent { .. }
             | Self::SearchContent { .. }
             | Self::InstallContent { .. }
@@ -356,6 +382,7 @@ impl Request {
             | Self::KillServer { .. }
             | Self::WaitUntilReady { .. }
             | Self::SendCommand { .. }
+            | Self::PlayerAction { .. }
             | Self::GetLogs { .. }
             | Self::HytaleLogin { .. }
             // Exécutée par le processus qui fait tourner les serveurs.
@@ -370,6 +397,10 @@ impl Request {
             | Self::GetProperties { .. }
             | Self::SetProperties { .. }
             | Self::UpdateSettings { .. }
+            | Self::PlayerHistory { .. }
+            | Self::ContentUpdates { .. }
+            | Self::UpdateContent { .. }
+            | Self::RollbackContent { .. }
             | Self::ListContent { .. }
             | Self::SearchContent { .. }
             | Self::InstallContent { .. }
@@ -433,6 +464,11 @@ impl Request {
             | Self::AcceptEula { .. }
             | Self::GetProperties { .. }
             | Self::UpdateSettings { .. }
+            | Self::PlayerHistory { .. }
+            | Self::PlayerAction { .. }
+            | Self::ContentUpdates { .. }
+            | Self::UpdateContent { .. }
+            | Self::RollbackContent { .. }
             | Self::ListContent { .. }
             | Self::SearchContent { .. }
             | Self::InstallContent { .. }
@@ -494,6 +530,11 @@ impl Request {
             | Self::GetProperties { .. }
             | Self::SetProperties { .. }
             | Self::UpdateSettings { .. }
+            | Self::PlayerHistory { .. }
+            | Self::PlayerAction { .. }
+            | Self::ContentUpdates { .. }
+            | Self::UpdateContent { .. }
+            | Self::RollbackContent { .. }
             | Self::ListContent { .. }
             | Self::SearchContent { .. }
             | Self::InstallContent { .. }
@@ -718,6 +759,33 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
                 },
             )?;
             to_value(&m.detail(&server)?.config)
+        }
+        Request::PlayerHistory { server } => to_value(&m.player_history(&server)?),
+        Request::PlayerAction {
+            server,
+            action,
+            name,
+        } => {
+            m.player_action(&server, action, &name)?;
+            Ok(json!({"sent": true}))
+        }
+        Request::ContentUpdates { server } => to_value(&m.content_updates(&server)?),
+        Request::UpdateContent { server, update } => {
+            m.tracked(
+                trf!("Mise à jour de {}", "Updating {}", update.file),
+                |step| m.update_content(&server, &update, step),
+            )?;
+            Ok(json!({"updated": update.file}))
+        }
+        Request::RollbackContent { server, file } => {
+            m.tracked(
+                trf!(
+                    "Retour à la version précédente de {file}",
+                    "Rolling back {file}"
+                ),
+                |_| m.rollback_content(&server, &file),
+            )?;
+            Ok(json!({"restored": file}))
         }
         Request::ListContent { server } => to_value(&m.content(&server)?),
         Request::SearchContent { server, query } => to_value(&m.search_content(&server, &query)?),
