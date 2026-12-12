@@ -190,6 +190,7 @@ impl Client {
             ))
         })?;
         tcp.set_read_timeout(timeout)
+            .and_then(|()| tcp.set_write_timeout(timeout))
             .map_err(|e| Error::Remote(e.to_string()))?;
         let provider = provider();
         let verifier = Arc::new(Pinned {
@@ -449,8 +450,15 @@ impl Link {
     /// # Errors
     /// Hôte injoignable ou erreur renvoyée.
     pub fn call_dedicated(&self, req: &Request) -> Result<Value> {
+        // Même délai de connexion que pour les lectures courtes. L'installation
+        // peut ensuite attendre une autorisation ou télécharger plusieurs Gio.
+        self.dedicated(req, Duration::from_secs(20), Duration::from_hours(2))
+    }
+
+    fn dedicated(&self, req: &Request, handshake: Duration, job: Duration) -> Result<Value> {
         self.check_rejected()?;
-        let result = Client::connect(&self.profile, None).and_then(|mut c| c.call(req));
+        let result = Client::connect(&self.profile, Some(handshake))
+            .and_then(|mut client| client.call_with_timeout(req, job));
         self.remember(result)
     }
 }
@@ -597,6 +605,31 @@ mod tests {
         }
         assert!(safe_to_retry(&read));
         assert!(!safe_to_retry(&prepare) && !safe_to_retry(&release));
+    }
+
+    #[test]
+    fn dedicated_handshake_times_out_while_host_stays_silent() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let link = Link::new(Profile {
+            name: "test".into(),
+            address: listener.local_addr().unwrap().to_string(),
+            fingerprint: String::new(),
+            token: "00".into(),
+            role: None,
+        });
+        let (done, waiter) = std::sync::mpsc::channel();
+        let client = std::thread::spawn(move || {
+            let _ = done.send(link.dedicated(
+                &Request::ListServers,
+                Duration::from_millis(200),
+                Duration::from_hours(2),
+            ));
+        });
+        let (silent, _) = listener.accept().unwrap();
+        let first = waiter.recv_timeout(Duration::from_secs(5));
+        drop(silent);
+        client.join().unwrap();
+        assert!(matches!(first, Ok(Err(Error::Remote(_)))), "{first:?}");
     }
 
     #[test]
