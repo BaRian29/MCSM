@@ -545,7 +545,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 // ---------------------------------------------------------------- identité TLS de l'hôte
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 fn tls_err(e: &rustls::Error) -> Error {

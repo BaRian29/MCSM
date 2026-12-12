@@ -245,6 +245,42 @@ pub fn human_bytes(bytes: u64) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn downloads_reject_an_untrusted_host_without_a_global_tls_provider() {
+        let root = tempfile::tempdir().unwrap();
+        let host = crate::Manager::open(crate::Paths::rooted(root.path())).unwrap();
+        host.update_global(|g| {
+            g.remote.enabled = true;
+            g.remote.bind = "127.0.0.1:0".into();
+            g.remote.verifier = crate::remote::verifier_of(&[1; 32]);
+        })
+        .unwrap();
+        let listener = crate::remote::serve(&host).unwrap();
+
+        // Utiliser les paramètres TLS des téléchargements, sans le proxy de la machine.
+        let config = agent().config();
+        assert!(config.https_only());
+        let client = ureq::Agent::config_builder()
+            .proxy(None)
+            .tls_config(config.tls_config().clone())
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .new_agent();
+        let err = client
+            .get(format!("https://{}", listener.addr))
+            .call()
+            .unwrap_err();
+        let cause = match &err {
+            ureq::Error::Rustls(e) => Some(e),
+            ureq::Error::Io(e) => e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()),
+            _ => None,
+        };
+        assert!(
+            matches!(cause, Some(rustls::Error::InvalidCertificate(_))),
+            "{err:?}"
+        );
+    }
+
     /// Vecteurs connus (« abc ») : une mise à jour de `sha1`/`sha2` ne doit jamais changer les
     /// empreintes (vérification des téléchargements, codes d'accès, empreinte TLS).
     #[test]
