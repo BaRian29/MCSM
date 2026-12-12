@@ -153,7 +153,7 @@ impl Manager {
     pub fn delete(&self, key: &str, delete_files: bool) -> Result<()> {
         let (id, entry) = self.entry(key)?;
         self.ensure_not_restoring(&id)?;
-        let _busy = super::storage::BackupGuard::take(self, &id)?;
+        let _busy = super::storage::ExclusiveGuard::take(self, &id)?;
         if self.state(&id).is_alive() {
             return Err(Error::AlreadyRunning(entry.config.name));
         }

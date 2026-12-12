@@ -102,7 +102,7 @@ impl Manager {
     ) -> Result<String> {
         let (id, mut entry) = self.hytale_entry(key)?;
         // Le jar et les assets sont remplacés séparément. Ni démarrage ni copie entre les deux.
-        let busy = super::storage::BackupGuard::take(self, &id)?;
+        let busy = super::storage::ExclusiveGuard::take(self, &id)?;
         if self.state(&id).is_alive() {
             return Err(Error::AlreadyRunning(entry.config.name));
         }

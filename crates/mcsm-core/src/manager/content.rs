@@ -192,7 +192,7 @@ impl Manager {
         // Couvrir toute la chaîne des dépendances : une copie ne doit jamais séparer
         // le mod de ses bibliothèques, même pendant un téléchargement.
         let ContentDir { id, entry, dir, .. } = self.content_dir(key)?;
-        let busy = super::storage::BackupGuard::take(self, &id)?;
+        let busy = super::storage::ServerGuard::take(&self.installing_content, &id)?;
         no_modrinth_for_hytale(&entry)?;
         let installed = install(&entry, &dir)?;
         drop(busy);
@@ -331,8 +331,11 @@ fn no_modrinth_for_hytale(entry: &Entry) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manager::storage::tests::{fake_java, wait_for};
     use crate::manager::tests::test_server;
+    use crate::model::RunState;
     use sha2::{Digest as _, Sha512};
+    use std::time::Duration;
 
     fn fake_update(manager: &Manager, old: &[u8], new: &[u8]) -> Result<()> {
         fake_update_on(manager, "test", old, new)
@@ -491,6 +494,47 @@ mod tests {
             std::fs::read(dir.join("example.jar.disabled")).unwrap(),
             b"disabled"
         );
+    }
+
+    #[test]
+    fn restart_during_mod_installation_brings_the_server_back_online() {
+        let (_root, m, dir) = test_server();
+        std::fs::create_dir(dir.join("mods")).unwrap();
+        fake_java(&m, &dir);
+        m.start("test").unwrap();
+        let ready = || m.wait_ready("test", Duration::from_secs(10)).unwrap();
+        assert_eq!(ready(), RunState::Running);
+        m.install_content_with("test", |_, _| {
+            m.restart("test")?;
+            assert_eq!(ready(), RunState::Running);
+            Ok(Vec::new())
+        })
+        .unwrap();
+        m.stop("test").unwrap();
+        assert!(m.wait_stopped(&ServerId::from("test"), Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn stop_during_mod_installation_still_saves_the_world() {
+        let (_root, m, dir) = test_server();
+        std::fs::create_dir(dir.join("mods")).unwrap();
+        fake_java(&m, &dir);
+        m.set_backup_policy("test", None, Some(true)).unwrap();
+        m.start("test").unwrap();
+        assert_eq!(
+            m.wait_ready("test", Duration::from_secs(10)).unwrap(),
+            RunState::Running
+        );
+        m.install_content_with("test", |_, _| {
+            m.stop("test")?;
+            assert!(wait_for(|| m.jobs().iter().any(|job| !matches!(
+                job.status,
+                crate::manager::JobStatus::Running { .. }
+            ))));
+            assert_eq!(m.backups("test").unwrap().len(), 1);
+            Ok(Vec::new())
+        })
+        .unwrap();
     }
 
     #[test]
