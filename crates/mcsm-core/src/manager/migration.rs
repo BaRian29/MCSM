@@ -436,6 +436,70 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn transfer_respects_an_installation_waiting_for_hytale_authorization() {
+        use crate::hytale;
+        use crate::install::{CreateSpec, FlavorRequest};
+        use crate::model::{HYTALE_DEFAULT_PORT, Patchline};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (root, host, _) = test_server();
+        let source = root.path().join("hytale");
+        write(&source, "HytaleServer.jar", "hytale");
+        write(&source, "Assets.zip", "assets");
+        let original = host.import_existing(&source, None).unwrap();
+        let path = root.path().join("export.zip");
+        host.export_server(&original.id.0, &path, &|_| {}).unwrap();
+
+        // Téléchargeur hors ligne : la copie arrive avant la fin de l'installation.
+        let pc = Manager::load(crate::Paths::rooted(&root.path().join("pc"))).unwrap();
+        let cache = hytale::downloader_dir(&pc.paths.cache_dir);
+        let arch = hytale::downloader_arch(std::env::consts::ARCH).unwrap();
+        let binary = format!("hytale-downloader-linux-{arch}");
+        write(&cache, &binary, "#!/bin/sh\nexit 0\n");
+        fs::set_permissions(cache.join(binary), fs::Permissions::from_mode(0o700)).unwrap();
+        archive(
+            &cache.join("2026.01.01-test.zip"),
+            &[
+                ("Server/HytaleServer.jar", "hytale"),
+                ("Assets.zip", "assets"),
+            ],
+        );
+        let spec = CreateSpec {
+            name: "Local".into(),
+            mc_version: String::new(),
+            flavor: FlavorRequest::Hytale {
+                patchline: Patchline::Release,
+            },
+            memory_mb: None,
+            port: None,
+            accept_eula: false,
+            install_java: false,
+        };
+        let copied = std::cell::OnceCell::new();
+        let installed = pc
+            .create(&spec, &|_| {
+                copied.get_or_init(|| pc.import_server_archive(&path, "Copie", &|_| {}).unwrap());
+            })
+            .unwrap();
+        let copied = copied.into_inner().unwrap();
+        assert_eq!(installed.port, Some(HYTALE_DEFAULT_PORT));
+        assert_eq!(copied.port, Some(HYTALE_DEFAULT_PORT + 1));
+        assert_eq!(
+            registry::load_config(&copied.dir).unwrap().launch.port(),
+            copied.port
+        );
+        assert_eq!(pc.free_port(true), HYTALE_DEFAULT_PORT + 2);
+        // Une tentative ratée ne doit pas conserver le port choisi.
+        let retry = CreateSpec {
+            name: String::new(),
+            ..spec
+        };
+        assert!(pc.create(&retry, &|_| {}).is_err());
+        assert_eq!(pc.free_port(true), HYTALE_DEFAULT_PORT + 2);
+    }
+
+    #[test]
     fn hytale_migrates_assets_but_never_credentials_or_temporaries() {
         let (root, m, _) = test_server();
         let source = root.path().join("hytale");

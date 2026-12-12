@@ -44,10 +44,12 @@ impl Manager {
         }
         // Port choisi : refusé s'il est pris ; sinon le premier port libre du jeu.
         let hytale = matches!(spec.flavor, FlavorRequest::Hytale { .. });
-        let port = spec.port.unwrap_or_else(|| self.free_port(hytale));
-        self.ensure_port_free(port, None)?;
+        let reservation = match spec.port {
+            Some(port) => self.reserve_port(port, None)?,
+            None => self.reserve_auto_port(hytale)?,
+        };
         let spec = CreateSpec {
-            port: Some(port),
+            port: Some(reservation.port),
             ..spec.clone()
         };
         let (dir, config) = install::create(

@@ -59,6 +59,9 @@ impl Manager {
         new_backup: Option<u32>,
     ) -> Result<ServerConfig> {
         let (id, mut entry) = self.hytale_entry(key)?;
+        let _reservation = new_port
+            .map(|p| self.reserve_port(p, Some(&id)))
+            .transpose()?;
         if let Launch::Hytale {
             port,
             auth,
@@ -67,7 +70,6 @@ impl Manager {
         } = &mut entry.config.launch
         {
             if let Some(p) = new_port {
-                self.ensure_port_free(p, Some(&id))?;
                 *port = p;
             }
             if let Some(a) = new_auth {
