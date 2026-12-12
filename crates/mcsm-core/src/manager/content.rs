@@ -366,7 +366,7 @@ impl Manager {
         &self,
         key: &str,
         update: &ContentUpdate,
-        download: impl FnOnce(&Entry, &Path, &Path) -> Result<String>,
+        download: impl FnOnce(&Entry, &Path, &Path) -> Result<(String, Vec<String>)>,
     ) -> Result<()> {
         self.with_content_write(key, ContentWrite::Job, |folder| {
             no_modrinth_for_hytale(&folder.entry)?;
@@ -379,8 +379,8 @@ impl Manager {
             let dest = staging.path().join("download");
             let history = self.mod_history(&folder.entry.dir);
             let saved = history.save(&selected.path, &update.current_sha512)?;
-            let next = download(&folder.entry, &folder.dir, &dest)?;
-            self.commit_content(&folder, &selected, || {
+            let (next, added) = download(&folder.entry, &folder.dir, &dest)?;
+            let result = self.commit_content(&folder, &selected, || {
                 history.publish(
                     &update.file,
                     &update.current_sha512,
@@ -389,7 +389,14 @@ impl Manager {
                     &dest,
                     &selected.path,
                 )
-            })
+            });
+            if result.is_err() {
+                // Mod non remplacé : ses nouvelles dépendances n'ont rien à faire là.
+                for name in &added {
+                    crate::fsutil::remove_leftover(&folder.dir.join(name));
+                }
+            }
+            result
         })
     }
 
@@ -471,7 +478,7 @@ mod tests {
         };
         manager.update_content_with(key, &update, |_, _, tmp| {
             std::fs::write(tmp, new).at(tmp)?;
-            Ok(crate::http::to_hex(&Sha512::digest(new)))
+            Ok((crate::http::to_hex(&Sha512::digest(new)), Vec::new()))
         })
     }
 
@@ -594,7 +601,7 @@ mod tests {
                         .is_err()
                 );
                 std::fs::write(tmp, b"two").at(tmp)?;
-                Ok(crate::http::to_hex(&Sha512::digest(b"two")))
+                Ok((crate::http::to_hex(&Sha512::digest(b"two")), Vec::new()))
             })
             .unwrap();
         assert_eq!(
@@ -722,6 +729,34 @@ mod tests {
         manager.delete("test", true).unwrap();
         assert_eq!(std::fs::read_to_string(&note).unwrap(), "mine");
         assert_eq!(dir.read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn dependencies_added_for_an_update_are_removed_if_the_mod_is_not_replaced() {
+        let (_root, manager, server) = test_server();
+        let mods = server.join("mods");
+        std::fs::create_dir(&mods).unwrap();
+        let jar = mods.join("example.jar");
+        std::fs::write(&jar, b"one").unwrap();
+        let update = ContentUpdate {
+            file: "example.jar".into(),
+            current_sha512: crate::http::to_hex(&Sha512::digest(b"one")),
+            version: "2.0".into(),
+            version_id: "new".into(),
+        };
+        let result = manager.update_content_with("test", &update, |_, dir, tmp| {
+            std::fs::write(tmp, b"two").at(tmp)?;
+            std::fs::write(dir.join("library-1.jar"), b"lib").at(dir)?;
+            // Le mod change sous nos pieds entre le téléchargement et le remplacement.
+            std::fs::write(dir.join("example.jar"), b"manual").at(dir)?;
+            Ok((
+                crate::http::to_hex(&Sha512::digest(b"two")),
+                vec!["library-1.jar".into()],
+            ))
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&jar).unwrap(), b"manual");
+        assert!(!mods.join("library-1.jar").exists());
     }
 
     #[test]

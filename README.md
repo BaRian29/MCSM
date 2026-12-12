@@ -169,7 +169,7 @@ On PC or Android, open **Players** to see who is online. Select a name from the 
 
 The host keeps the 200 most recent joins and departures per server across restarts. The times shown are local to the device. Minecraft and Hytale presence comes from the game logs. Moving between Hytale worlds counts as one session.
 
-- **Players seen**: for each player, first and last visit, total play time and number of sessions (up to 5,000 players per server). The UUID Minecraft announces at login is kept.
+- **Players seen**: for each player, first and last visit, total play time and number of sessions (up to 5,000 players per server), sortable by last visit, play time, first visit or name. The UUID Minecraft announces at login is kept.
 - **Minecraft lists**: whitelist (and whether it is on), operators, banned players and banned addresses, read from `whitelist.json`, `ops.json`, `banned-players.json` and `banned-ips.json`. The button next to a name prepares its removal, to confirm. Banned IP addresses are masked for Viewer and Operator codes.
 - **Stopped Minecraft server**: actions edit those files directly (while running, the server rewrites them itself, so MCSM uses the console). The UUID of a player to add comes from their summary, otherwise from Mojang if the server checks accounts (`online-mode=true`). Offline-mode server and a player who never joined: start the server to add them. An unreadable file, or one replaced by a link, is never rewritten.
 - **Hytale**: its list format is undocumented; manage them with the actions while the server runs.
@@ -178,7 +178,7 @@ The host keeps the 200 most recent joins and departures per server across restar
 
 In **Mods / Plugins**, the check starts on its own when the tab opens; the host keeps the result for an hour while the mods folder does not change (**Check again** skips it). The number of available updates and the time of the check are shown. MCSM sends the SHA-512 hashes of the installed JARs to Modrinth in one request, including disabled files. This requires a known Minecraft version and a supported loader (Fabric, Forge, NeoForge or Paper). Private files and projects missing from Modrinth may have no result: they are listed under **Unknown source**, to update yourself.
 
-An Admin can select **Update** next to a compatible release or **Roll back** to restore the previous file offline. The host verifies the release and the download, keeps the installed filename and enabled state, and saves one previous copy per file. Restart a running server to load the change. Removing or manually replacing a mod clears its rollback copy.
+An Admin can select **Update** next to a compatible release or **Roll back** to restore the previous file offline. The host verifies the release and the download, keeps the installed filename and enabled state, and saves one previous copy per file. If the new release requires a Modrinth project that is missing, it is installed along with it (and removed if the replacement fails). If that project is already there in another version than the required one, or disabled, MCSM refuses and lets you update or enable it. Restart a running server to load the change. Removing or manually replacing a mod clears its rollback copy.
 
 - **Back up the server before updating** (checked by default): a full backup first, in case a mod migrates its configuration or the world; if it fails, nothing is updated.
 - **Update all**: a summary to confirm, a single backup, then each mod. A failure does not stop the others; each keeps its previous version.

@@ -351,11 +351,16 @@ fn targets(dep: &crate::modrinth::Dependency, version: &Version) -> bool {
         && dep.version_id.as_ref().is_none_or(|id| id == &version.id)
 }
 
+/// Vérifie les dépendances de la nouvelle version. Renvoie les projets obligatoires absents,
+/// à installer avec la mise à jour. Un projet déjà présent dans une autre version que celle
+/// exigée, ou une dépendance sans projet identifié, reste un refus : MCSM ne remplace pas
+/// un autre mod de lui-même.
 fn check_dependencies(
     current: &Version,
     next: &Version,
     installed: &HashMap<String, Version>,
-) -> Result<()> {
+) -> Result<Vec<String>> {
+    let mut missing = Vec::new();
     for dep in &next.dependencies {
         let Some(id) = dep.version_id.as_ref().or(dep.project_id.as_ref()) else {
             // Une simple indication de nom de fichier n'identifie aucun projet.
@@ -369,10 +374,19 @@ fn check_dependencies(
             )));
         }
         if !matches && dep.dependency_type == "required" {
-            return Err(Error::Invalid(trf!(
-                "Installe ou active d'abord la dépendance Modrinth « {id} »",
-                "Install or enable the Modrinth dependency “{id}” first"
-            )));
+            let absent = dep
+                .project_id
+                .as_ref()
+                .filter(|project| !installed.values().any(|v| &v.project_id == *project));
+            let Some(project) = absent else {
+                return Err(Error::Invalid(trf!(
+                    "Mets d'abord à jour la dépendance Modrinth « {id} » vers la version demandée",
+                    "First update the Modrinth dependency “{id}” to the required version"
+                )));
+            };
+            if !missing.contains(project) {
+                missing.push(project.clone());
+            }
         }
     }
     // Même si la nouvelle version n'a aucune dépendance, un autre mod peut
@@ -394,7 +408,7 @@ fn check_dependencies(
             )));
         }
     }
-    Ok(())
+    Ok(missing)
 }
 
 fn lookup_hashes(directory: &Path, update: &ContentUpdate) -> Result<Vec<String>> {
@@ -417,7 +431,7 @@ pub(crate) fn download(
     game: &str,
     dest: &Path,
     step: &dyn Fn(&str),
-) -> Result<String> {
+) -> Result<(String, Vec<String>)> {
     // L'appelant distant propose un identifiant. Seul l'hôte choisit l'URL et l'empreinte.
     if update.version_id.is_empty()
         || update.version_id.len() > 64
@@ -437,7 +451,7 @@ pub(crate) fn download(
     )?;
     let current = installed.remove(&update.current_sha512).ok_or_else(stale)?;
     let file = verified_file(update, &current, &next, loaders, game)?;
-    check_dependencies(&current, &next, &installed)?;
+    let missing = check_dependencies(&current, &next, &installed)?;
     let expected = file.hashes.sha512.as_ref().ok_or_else(stale)?;
     step(&trf!(
         "Téléchargement de {}",
@@ -445,7 +459,21 @@ pub(crate) fn download(
         file.filename
     ));
     http::download(&file.url, dest, Some(&file.hashes.best()), &|_, _| {})?;
-    Ok(expected.to_ascii_lowercase())
+    // Dépendances ajoutées en dernier : toutes vérifiées avant d'être publiées, et retirées
+    // par l'appelant si le remplacement du mod échoue ensuite.
+    let added = if missing.is_empty() {
+        Vec::new()
+    } else {
+        crate::modrinth::install_dependencies(
+            directory,
+            &next.project_id,
+            &missing,
+            loaders,
+            game,
+            step,
+        )?
+    };
+    Ok((expected.to_ascii_lowercase(), added))
 }
 
 pub(crate) fn stale() -> Error {
@@ -624,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_required_dependency_must_be_present_at_the_pinned_version() {
+    fn a_missing_required_dependency_is_installed_but_another_version_is_never_replaced() {
         let current = version(b"old");
         let mut next = version(b"new");
         next.dependencies.push(crate::modrinth::Dependency {
@@ -633,14 +661,26 @@ mod tests {
             dependency_type: "required".into(),
         });
         let mut known = HashMap::new();
-        assert!(check_dependencies(&current, &next, &known).is_err());
+        // Absente : à installer avec la mise à jour.
+        assert_eq!(
+            check_dependencies(&current, &next, &known).unwrap(),
+            ["library"]
+        );
+        // Présente dans une autre version que celle exigée : jamais remplacée d'office.
         let mut library = version(b"lib");
         library.project_id = "library".into();
         known.insert(digest(b"lib"), library.clone());
         assert!(check_dependencies(&current, &next, &known).is_err());
         library.id = "pin".into();
         known.insert(digest(b"lib"), library);
-        assert!(check_dependencies(&current, &next, &known).is_ok());
+        assert_eq!(
+            check_dependencies(&current, &next, &known).unwrap(),
+            Vec::<String>::new()
+        );
+        // Sans projet identifié : rien à installer de façon sûre.
+        next.dependencies[0].project_id = None;
+        assert!(check_dependencies(&current, &next, &HashMap::new()).is_err());
+        next.dependencies[0].project_id = Some("library".into());
         next.dependencies[0].dependency_type = "optional".into();
         assert!(check_dependencies(&current, &next, &HashMap::new()).is_ok());
         next.dependencies[0].dependency_type = "incompatible".into();

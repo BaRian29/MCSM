@@ -3,13 +3,55 @@
 use egui::Ui;
 use mcsm_core::control::Request;
 use mcsm_core::model::ServerSummary;
-use mcsm_core::players::{ListEntry, PlayerAction, PlayerEvent, PlayerOverview};
+use mcsm_core::players::{ListEntry, PlayerAction, PlayerEvent, PlayerOverview, PlayerStats};
 use mcsm_core::{tr, trf};
 
 #[derive(Default)]
 pub struct Players {
     name: String,
     action: Option<PlayerAction>,
+    sort: SortBy,
+}
+
+/// Ordre de la liste « Joueurs vus ».
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum SortBy {
+    #[default]
+    LastSeen,
+    PlayTime,
+    FirstSeen,
+    Name,
+}
+
+impl SortBy {
+    const ALL: [Self; 4] = [Self::LastSeen, Self::PlayTime, Self::FirstSeen, Self::Name];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::LastSeen => tr!("Dernière venue", "Last seen"),
+            Self::PlayTime => tr!("Temps de jeu", "Play time"),
+            Self::FirstSeen => tr!("Première venue", "First seen"),
+            Self::Name => tr!("Nom", "Name"),
+        }
+    }
+
+    /// Plus récent ou plus long d'abord ; noms dans l'ordre alphabétique, sans la casse.
+    fn sorted(self, stats: &[PlayerStats]) -> Vec<&PlayerStats> {
+        let mut list: Vec<&PlayerStats> = stats.iter().collect();
+        let by_name =
+            |a: &&PlayerStats, b: &&PlayerStats| a.name.to_lowercase().cmp(&b.name.to_lowercase());
+        match self {
+            Self::LastSeen => list.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| by_name(a, b))),
+            Self::PlayTime => {
+                list.sort_by(|a, b| b.total_secs.cmp(&a.total_secs).then_with(|| by_name(a, b)));
+            }
+            Self::FirstSeen => {
+                list.sort_by(|a, b| a.first.cmp(&b.first).then_with(|| by_name(a, b)));
+            }
+            Self::Name => list.sort_by(by_name),
+        }
+        list
+    }
 }
 
 impl Players {
@@ -213,13 +255,20 @@ impl Players {
                     ui.small(tr!("Aucun joueur pour l'instant.", "No player yet."));
                     return;
                 }
+                ui.horizontal_wrapped(|ui| {
+                    ui.small(tr!("Trier par :", "Sort by:"));
+                    for sort in SortBy::ALL {
+                        ui.selectable_value(&mut self.sort, sort, sort.label());
+                    }
+                });
+                let sorted = self.sort.sorted(stats);
                 let row = ui.spacing().interact_size.y * 2.0;
                 egui::ScrollArea::vertical()
                     .id_salt("summary")
                     .max_height(ui.available_height().max(row * 4.0) * 0.5)
                     .auto_shrink([false, true])
                     .show_rows(ui, row, stats.len(), |ui, range| {
-                        for s in stats.get(range).unwrap_or_default() {
+                        for s in sorted.get(range).unwrap_or_default().iter().copied() {
                             ui.horizontal_wrapped(|ui| {
                                 if ui.selectable_label(self.name == s.name, &s.name).clicked() {
                                     s.name.clone_into(&mut self.name);
@@ -288,6 +337,7 @@ mod tests {
         let mut panel = Players {
             name: "  Alex ".into(),
             action: Some(PlayerAction::Ban),
+            sort: SortBy::default(),
         };
         assert_eq!(
             panel.request("vanilla"),
@@ -304,5 +354,40 @@ mod tests {
             name, server, action: PlayerAction::WhitelistOn
         }) if name.is_empty() && server == "second")
         );
+    }
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+
+    fn player(name: &str, first: i64, last: i64, total_secs: u64) -> PlayerStats {
+        PlayerStats {
+            name: name.into(),
+            uuid: String::new(),
+            first,
+            last,
+            total_secs,
+            sessions: 1,
+        }
+    }
+
+    #[test]
+    fn players_seen_can_be_sorted_by_each_column() {
+        let stats = [
+            player("zoe", 10, 50, 300),
+            player("Alex", 20, 90, 100),
+            player("bob", 5, 70, 900),
+        ];
+        let names = |sort: SortBy| -> Vec<&str> {
+            sort.sorted(&stats)
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect()
+        };
+        assert_eq!(names(SortBy::LastSeen), ["Alex", "bob", "zoe"]);
+        assert_eq!(names(SortBy::PlayTime), ["bob", "zoe", "Alex"]);
+        assert_eq!(names(SortBy::FirstSeen), ["bob", "zoe", "Alex"]);
+        assert_eq!(names(SortBy::Name), ["Alex", "bob", "zoe"]);
     }
 }
