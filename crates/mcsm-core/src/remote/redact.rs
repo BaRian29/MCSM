@@ -253,6 +253,10 @@ fn inline_spans(text: &str) -> Vec<(usize, usize)> {
 /// Mot de passe d'une URL `schéma://utilisateur:mot_de_passe@hôte` (`MySQL` de `LuckPerms`,
 /// `MongoDB`, `Redis`…).
 fn url_credentials(lower: &str) -> Vec<(usize, usize)> {
+    // Une URL sans @ ne contient pas de couple utilisateur/mot de passe.
+    if !lower.contains('@') {
+        return Vec::new();
+    }
     lower
         .match_indices("://")
         .filter_map(|(at, _)| {
@@ -302,7 +306,26 @@ fn bearer_values(lower: &str) -> Vec<(usize, usize)> {
 /// Jetons reconnaissables à leur forme, sans clé devant : GitHub, Slack, AWS, `OpenAI`,
 /// bot Discord (`MTIz….GaBcDe.…`).
 fn shaped_tokens(text: &str) -> Vec<(usize, usize)> {
-    let is_delim = |c: char| c.is_whitespace() || "\"'`=:,;()[]{}<>".contains(c);
+    let is_delim = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\''
+                    | '`'
+                    | '='
+                    | ':'
+                    | ','
+                    | ';'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '<'
+                    | '>'
+            )
+    };
     let mut spans = Vec::new();
     let mut start = None;
     for (i, c) in text
@@ -324,6 +347,12 @@ fn shaped_tokens(text: &str) -> Vec<(usize, usize)> {
 }
 
 fn looks_like_token(word: &str) -> bool {
+    // Un journal contient surtout des mots courts. Le format le plus court
+    // reconnu ici fait 20 octets, préfixe compris.
+    const MIN_LEN: usize = 20;
+    if word.len() < MIN_LEN {
+        return false;
+    }
     let prefixed = [
         ("ghp_", 30),
         ("gho_", 30),
@@ -331,11 +360,11 @@ fn looks_like_token(word: &str) -> bool {
         ("ghs_", 30),
         ("ghr_", 30),
         ("github_pat_", 30),
-        ("xoxb-", 20),
-        ("xoxp-", 20),
-        ("xoxa-", 20),
+        ("xoxb-", MIN_LEN),
+        ("xoxp-", MIN_LEN),
+        ("xoxa-", MIN_LEN),
         ("sk-", 32),
-        ("akia", 20),
+        ("akia", MIN_LEN),
     ];
     if prefixed.iter().any(|(p, min)| {
         word.len() >= *min
