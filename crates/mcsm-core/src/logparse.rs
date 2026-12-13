@@ -81,8 +81,12 @@ pub fn parse(line: &str) -> Option<Event> {
     {
         return Some(Event::Ready);
     }
+    // Horizon écrit les annonces du jeu comme messages système (« System chat: … ») ; une
+    // ligne de chat commence toujours par `<pseudo>`, `[Not Secure]` ou `[pseudo]`.
+    let announcement = msg.strip_prefix("System chat: ").unwrap_or(msg);
     let player = |suffix: &str| {
-        msg.strip_suffix(suffix)
+        announcement
+            .strip_suffix(suffix)
             .filter(|name| is_player_name(name))
             .map(str::to_owned)
     };
@@ -147,6 +151,27 @@ fn parse_vmrss_kb(status: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn horizon_system_chat_arrivals_and_departures_are_recognised() {
+        // Horizon écrit les annonces du jeu comme des messages système.
+        assert_eq!(
+            parse("[09:20:01] [Server thread/INFO]: System chat: Steve joined the game"),
+            Some(Event::Joined("Steve".into()))
+        );
+        assert_eq!(
+            parse("[09:21:40] [Server thread/INFO]: System chat: Steve left the game"),
+            Some(Event::Left("Steve".into()))
+        );
+        // Un joueur ne peut pas l'imiter depuis le chat.
+        for chat in [
+            "[09:22:00] [Server thread/INFO]: <Bob> System chat: Steve joined the game",
+            "[09:22:00] [Server thread/INFO]: [Not Secure] <Bob> System chat: Alex left the game",
+            "[09:22:00] [Server thread/INFO]: [Not Secure] [Bob] System chat: Alex joined the game",
+        ] {
+            assert_eq!(parse(chat), None, "{chat}");
+        }
+    }
 
     #[test]
     fn uuid_announcement_is_recognised_but_never_from_chat() {

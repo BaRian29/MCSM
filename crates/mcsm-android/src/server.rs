@@ -1381,10 +1381,11 @@ fn search_card(
         );
         let edit = ui.add(
             egui::TextEdit::singleline(&mut search.query)
-                .hint_text(tr!(
-                    "Rechercher (Chunky, Lithium…)",
-                    "Search (Chunky, Lithium…)"
-                ))
+                .hint_text(if horizon {
+                    tr!("Rechercher (salvage, lights…)", "Search (salvage, lights…)")
+                } else {
+                    tr!("Rechercher (Chunky, Lithium…)", "Search (Chunky, Lithium…)")
+                })
                 .desired_width(f32::INFINITY),
         );
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
