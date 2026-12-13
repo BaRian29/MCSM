@@ -1171,7 +1171,11 @@ fn content(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>) {
                     )));
                 });
             } else {
-                search_card(ui, &mut view.search, ops, &server, admin);
+                let horizon = view
+                    .detail
+                    .value()
+                    .is_some_and(|d| d.summary.flavor == FlavorKind::Horizon);
+                search_card(ui, &mut view.search, ops, &server, admin, horizon);
             }
         });
 }
@@ -1260,13 +1264,21 @@ fn search_card(
     ops: &mut Ops<'_>,
     server: &str,
     admin: bool,
+    horizon: bool,
 ) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(
-            RichText::new(tr!("Ajouter depuis Modrinth", "Add from Modrinth"))
-                .strong()
-                .color(theme::ACCENT),
+            RichText::new(if horizon {
+                tr!(
+                    "Ajouter depuis le registre Horizon",
+                    "Add from the Horizon registry"
+                )
+            } else {
+                tr!("Ajouter depuis Modrinth", "Add from Modrinth")
+            })
+            .strong()
+            .color(theme::ACCENT),
         );
         let edit = ui.add(
             egui::TextEdit::singleline(&mut search.query)

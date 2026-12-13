@@ -131,6 +131,20 @@ MCSM puts an icon in the system tray, next to the clock (`StatusNotifierItem` pr
 
 Resources (CPU per core, heap, GC…) work as for Minecraft, plus a **per-world load**: Hytale runs one tick loop per world (`WorldThread - <world>`, 30 TPS target); MCSM shows for each its tick, lighting (`ChunkLighting`) and map (`WorldMap`). The diagnosis names the saturated world and gives Hytale advice (`MaxViewRadius`, spreading players across worlds) instead of Minecraft advice (Lithium, spark, Chunky…). Disk usage is broken down per world (`universe/worlds/*`).
 
+## Horizon servers
+
+[Horizon](https://playhorizon.dev) rewrites Minecraft Java 26.3 in Rust: a server without Java that starts in a second and accepts Java 26.3 and Horizon clients. In “New server”, pick the **Horizon** card (on PC, or in the Android wizard with an Admin code).
+
+1. **Official tools**: MCSM downloads Horizon's launcher from its **signed releases list** (pinned Ed25519 key, like the official install script), checks its SHA-256 and size, then installs the latest Nightly. Everything stays in a private MCSM folder (`~/.local/share/mcsm/horizon/`, mode 700), apart from your own Horizon.
+2. **Game files**: Horizon ships no Minecraft files. The first time, the job shows a **Microsoft link and a code**: sign in with the account that owns Minecraft: Java Edition (on the phone, Admin codes only). The 26.3 files (~2 GB) are then downloaded from Mojang, once per host. An unused code expires after about 15 minutes: start the operation again.
+3. **Server**: `horizon-server init` creates the folder (EULA, port, account checks), then MCSM runs `horizon-server run`. MCSM turns off Horizon's web panel, backups and restart: it already does monitoring, backups and automatic restart.
+4. **Configuration**: the Configuration tab reads and changes `server.toml` through `horizon-server config`, which checks every value. The `engine`, `api`, `panel`, `backups` and `updates` sections stay reserved to MCSM (`engine.path` names the program that runs), and the file tools can't change `server.toml`.
+5. **Players**: console, lists and actions as for Minecraft; on a stopped server, MCSM goes through `horizon-server` (whitelist, op, bans, with Horizon's account lookup).
+6. **Mods**: the Mods tab searches **Horizon's official registry** (content and WebAssembly mods for servers, reviewed by the Horizon team). Every file is checked as the launcher does: SHA-256, the author's minisign signature when they publish a key, mods the registry took down, and the right project's `horizon-mod.toml`. Mods go to `horizon-mods/` and are enabled in `horizon-mods.txt`; updates, roll back and backup first work as for Modrinth. Client-only mods don't install on a server.
+7. **Update**: with the server stopped, “⬆ Update Horizon” installs the latest signed Nightly (and prepares its files), “↩ Back to …” returns to the previous one.
+
+Resources measure the game process (`horizon-client`), not the supervisor. **Native mods** (Rust code compiled on the host, unsandboxed) are not supported yet.
+
 ## Resources and lag diagnosis (“Resources” tab)
 
 All values are measured against **what is allocated to the server**, not the whole machine.

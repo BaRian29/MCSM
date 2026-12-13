@@ -848,3 +848,37 @@ fn existing_form(d: &mut CreateDialog, game: Game, ui: &mut egui::Ui) -> Option<
         .clicked()
         .then(|| Submit::Existing(PathBuf::from(d.path.trim()), opt_name(&d.name)))
 }
+
+#[cfg(test)]
+mod picker_tests {
+    use super::*;
+    use mcsm_widgets::ui_test::frame;
+
+    fn cards(horizon: bool) -> Vec<(String, egui::Pos2)> {
+        let ctx = egui::Context::default();
+        let mut dialog = CreateDialog::new();
+        frame(&ctx, vec![], |ui| game_picker(&mut dialog, ui, horizon))
+            .into_iter()
+            .filter(|(t, _)| Game::ALL.iter().any(|g| g.label() == t))
+            .collect()
+    }
+
+    #[test]
+    fn horizon_is_the_third_card_next_to_minecraft_and_hytale() {
+        let cards = cards(true);
+        let names: Vec<&str> = cards.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(names, ["Minecraft", "Hytale", "Horizon"]);
+        let [minecraft, hytale, horizon] = [cards[0].1, cards[1].1, cards[2].1];
+        assert!(minecraft.x < hytale.x && hytale.x < horizon.x);
+        // Même rangée de cartes (l'écran de test est étroit : « Minecraft » peut passer à
+        // la ligne, d'où un centre un peu plus bas).
+        assert!((horizon.y - hytale.y).abs() < 1.0, "{cards:?}");
+        assert!((horizon.y - minecraft.y).abs() < 20.0, "{cards:?}");
+    }
+
+    #[test]
+    fn an_older_host_shows_only_minecraft_and_hytale() {
+        let names: Vec<String> = cards(false).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(names, ["Minecraft", "Hytale"]);
+    }
+}
