@@ -130,13 +130,15 @@ pub fn is_valid_id(id: &str) -> bool {
 
 // ------------------------------------------------------------------ index
 
+/// Dernier index lu et sa date.
+static INDEX: Mutex<Option<(Instant, Arc<Index>)>> = Mutex::new(None);
+
 /// Index du registre, gardé une heure en mémoire.
 ///
 /// # Errors
 /// Réseau ou index illisible.
 pub fn index() -> Result<Arc<Index>> {
-    static CACHE: Mutex<Option<(Instant, Arc<Index>)>> = Mutex::new(None);
-    let cache = || CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    let cache = || INDEX.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((at, index)) = cache().as_ref()
         && at.elapsed() < INDEX_CACHE
     {
@@ -152,6 +154,17 @@ pub fn index() -> Result<Arc<Index>> {
         );
     *cache() = Some((Instant::now(), Arc::clone(&index)));
     Ok(index)
+}
+
+/// Index déjà chargé (sans réseau), s'il date de moins d'une heure.
+#[must_use]
+pub fn cached_index() -> Option<Arc<Index>> {
+    INDEX
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .filter(|(at, _)| at.elapsed() < INDEX_CACHE)
+        .map(|(_, index)| Arc::clone(index))
 }
 
 impl Index {

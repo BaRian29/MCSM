@@ -63,6 +63,11 @@ pub(super) fn install(
 /// Lecture du dossier ou index indisponible.
 pub(super) fn updates(dir: &Path) -> Result<UpdateReport> {
     let index = horizon_mods::index()?;
+    updates_with(dir, &index)
+}
+
+fn updates_with(dir: &Path, index: &Index) -> Result<UpdateReport> {
+    disable_revoked(dir, index)?;
     let mut report = UpdateReport {
         checked_at: jiff::Timestamp::now().as_second(),
         ..UpdateReport::default()
@@ -88,6 +93,34 @@ pub(super) fn updates(dir: &Path) -> Result<UpdateReport> {
         });
     }
     Ok(report)
+}
+
+/// Désactive les mods actifs que le registre a retirés, comme le lanceur d'Horizon.
+/// Renvoie un message par mod désactivé.
+///
+/// # Errors
+/// Lecture du dossier ou renommage impossible.
+fn disable_revoked(dir: &Path, index: &Index) -> Result<Vec<String>> {
+    let mut messages = Vec::new();
+    for (file, manifest, bytes) in installed(dir)? {
+        let on = dir.join(&file);
+        if !on.is_file() {
+            continue;
+        }
+        let sha = crate::http::to_hex(&sha2::Sha256::digest(&bytes));
+        if let Some(reason) = index.revoked(&manifest.id, &sha) {
+            let off = dir.join(format!("{file}.disabled"));
+            if off.try_exists().at(&off)? {
+                continue;
+            }
+            std::fs::rename(&on, &off).at(&on)?;
+            messages.push(trf!(
+                "⚠ {file} désactivé : retiré du registre Horizon ({reason})",
+                "⚠ {file} disabled: taken down from the Horizon registry ({reason})"
+            ));
+        }
+    }
+    Ok(messages)
 }
 
 /// Télécharge la version proposée dans `dest` (fichier de travail) et renvoie l'empreinte
@@ -150,5 +183,43 @@ pub(super) fn refuse_revoked(disabled: &Path) -> Result<()> {
             manifest.id
         ))),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HMOD: &[u8] = include_bytes!("../../horizon_mods/flesh_to_leather-1.0.0.hmod");
+
+    fn index(revoked: bool) -> Index {
+        serde_json::from_value(serde_json::json!({
+            "projects": [{"id": "flesh_to_leather", "kind": "mod", "name": "Flesh to Leather",
+              "versions": [{"version": "1.0.0", "side": "both", "game": "26.3",
+                "file": {"name": "f.hmod", "url": "https://github.com/horizon-rust/horizon-mods/releases/download/x/f.hmod",
+                  "size": 812, "sha256": "2caac39306a051b53ae489137fa2a3a204fc8f156860fcbc4568275392a7e5c6"}}]}],
+            "revoked": if revoked {
+                serde_json::json!([{"id": "flesh_to_leather", "reason": "code malveillant"}])
+            } else {
+                serde_json::json!([])
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_mod_the_registry_took_down_is_turned_off_on_the_next_check() {
+        let server = tempfile::tempdir().unwrap();
+        let dir = server.path().join(horizon_mods::DIR);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("flesh_to_leather-1.0.0.hmod"), HMOD).unwrap();
+        // Rien de retiré : rien ne change.
+        updates_with(&dir, &index(false)).unwrap();
+        assert!(dir.join("flesh_to_leather-1.0.0.hmod").is_file());
+        // Retiré par le registre : désactivé, comme le fait le lanceur d'Horizon.
+        let report = updates_with(&dir, &index(true)).unwrap();
+        assert!(!dir.join("flesh_to_leather-1.0.0.hmod").exists());
+        assert!(dir.join("flesh_to_leather-1.0.0.hmod.disabled").is_file());
+        assert_eq!(report.updates, []);
     }
 }
