@@ -42,6 +42,14 @@ pub struct FileText {
     pub path: String,
     pub size: u64,
     pub content: String,
+    /// Faux : le fichier n'est pas en UTF-8 (Latin-1…) ; `content` remplace les octets
+    /// invalides par « � » et ne doit pas être réécrit tel quel.
+    #[serde(default = "utf8_by_default")]
+    pub utf8: bool,
+}
+
+const fn utf8_by_default() -> bool {
+    true
 }
 
 /// Résultat d'une écriture.
@@ -195,6 +203,7 @@ pub fn read(root: &Path, rel: &str) -> Result<FileText> {
     Ok(FileText {
         path: display(&rel_path),
         size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        utf8: std::str::from_utf8(&bytes).is_ok(),
         content: String::from_utf8_lossy(&bytes).into_owned(),
     })
 }
@@ -313,7 +322,14 @@ pub fn edit(root: &Path, history: &Path, rel: &str, old: &str, new: &str) -> Res
             tr!("old_text est vide", "old_text is empty").into(),
         ));
     }
-    let current = read(root, rel)?.content;
+    let text = read(root, rel)?;
+    if !text.utf8 {
+        return Err(Error::Invalid(trf!(
+            "{rel} n'est pas en UTF-8 : le modifier ici abîmerait ses caractères accentués",
+            "{rel} isn't UTF-8: editing it here would damage its accented characters"
+        )));
+    }
+    let current = text.content;
     match current.matches(old).count() {
         0 => Err(Error::Invalid(trf!(
             "texte introuvable dans {rel} (lis d'abord le fichier)",
@@ -477,6 +493,29 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn editing_a_file_that_is_not_utf8_never_corrupts_it() {
+        let root = tempfile::tempdir().unwrap();
+        let history = tempfile::tempdir().unwrap();
+        // « café » en Latin-1 : l'octet E9 n'est pas de l'UTF-8 valide.
+        let original = b"motd=caf\xe9\nmax-players=10\n".to_vec();
+        std::fs::write(root.path().join("server.properties"), &original).unwrap();
+        let result = edit(
+            root.path(),
+            history.path(),
+            "server.properties",
+            "max-players=10",
+            "max-players=20",
+        );
+        assert!(result.is_err(), "modification acceptée : {result:?}");
+        assert_eq!(
+            std::fs::read(root.path().join("server.properties")).unwrap(),
+            original
+        );
+        // Lisible quand même, en signalant que le texte n'est pas fidèle.
+        assert!(!read(root.path(), "server.properties").unwrap().utf8);
+    }
 
     fn sandbox(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("mcsm-files-{name}-{}", std::process::id()));
