@@ -250,6 +250,9 @@ impl Manager {
     /// Erreur d'écriture.
     pub fn update_global(&self, f: impl FnOnce(&mut GlobalConfig)) -> Result<()> {
         let mut global = lock(&self.global);
+        // Les autres processus MCSM (interface, `mcsm headless`, `mcsm remote …`) enregistrent
+        // le même fichier : relire, modifier et écrire se font sous un verrou commun.
+        let _shared = self.lock_global_file()?;
         // Une autre instance a pu changer les droits. Ne jamais écraser une configuration
         // illisible avec une ancienne copie en cache, même si sa date semble inchangée.
         let mut next = GlobalConfig::load(&self.paths)?;
@@ -258,6 +261,30 @@ impl Manager {
         *global = (next, config_mtime(&self.paths));
         drop(global);
         Ok(())
+    }
+
+    /// Verrou exclusif entre processus sur `config.toml` (fichier `config.toml.lock`),
+    /// relâché à la fermeture du fichier renvoyé.
+    fn lock_global_file(&self) -> Result<std::fs::File> {
+        use crate::error::IoContext as _;
+        use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+        // Dossier privé (0700) : personne d'autre ne peut y placer un lien.
+        let dir = &self.paths.config_dir;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .at(dir)?;
+        let path = dir.join("config.toml.lock");
+        let file = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .at(&path)?;
+        file.lock().at(&path)?;
+        Ok(file)
     }
 
     /// Télécharge (ou met à jour) le JDK `major` depuis Adoptium, puis relit les JVM.
@@ -513,6 +540,29 @@ pub(crate) mod tests {
         std::fs::write(&path, "[remote").unwrap();
         assert!(m.update_global(|g| g.claude_model = "test".into()).is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "[remote");
+    }
+
+    #[test]
+    fn two_processes_never_lose_each_others_settings() {
+        // L'interface, `mcsm headless` et `mcsm remote …` sont des processus distincts qui
+        // enregistrent le même config.toml : relire, modifier puis écrire sans verrou commun
+        // perd des changements (un code révoqué pourrait ainsi revenir).
+        let dir = tempfile::tempdir().unwrap();
+        let a = Manager::open(Paths::rooted(dir.path())).unwrap();
+        let b = Manager::open(Paths::rooted(dir.path())).unwrap();
+        let add = |m: Arc<Manager>, tag: &'static str| {
+            std::thread::spawn(move || {
+                for i in 0..150 {
+                    m.update_global(|g| g.imported.push(format!("/{tag}{i}").into()))
+                        .unwrap();
+                }
+            })
+        };
+        let (ta, tb) = (add(a, "a"), add(b, "b"));
+        ta.join().unwrap();
+        tb.join().unwrap();
+        let saved = GlobalConfig::load(&Paths::rooted(dir.path())).unwrap();
+        assert_eq!(saved.imported.len(), 300);
     }
 
     #[test]
