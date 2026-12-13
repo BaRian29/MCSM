@@ -100,7 +100,7 @@ fn updates_with(dir: &Path, index: &Index) -> Result<UpdateReport> {
 ///
 /// # Errors
 /// Lecture du dossier ou renommage impossible.
-fn disable_revoked(dir: &Path, index: &Index) -> Result<Vec<String>> {
+pub(super) fn disable_revoked(dir: &Path, index: &Index) -> Result<Vec<String>> {
     let mut messages = Vec::new();
     for (file, manifest, bytes) in installed(dir)? {
         let on = dir.join(&file);
@@ -205,6 +205,43 @@ mod tests {
             }
         }))
         .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mod_the_registry_took_down_is_turned_off_when_the_server_starts() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::Paths::rooted(root.path());
+        let server = paths.servers_dir.join("hz");
+        std::fs::create_dir_all(server.join(horizon_mods::DIR)).unwrap();
+        std::fs::write(server.join("eula.txt"), "eula=true\n").unwrap();
+        std::fs::write(
+            server
+                .join(horizon_mods::DIR)
+                .join("flesh_to_leather-1.0.0.hmod"),
+            HMOD,
+        )
+        .unwrap();
+        // `horizon-server` factice : il ne fait qu'attendre.
+        let tag = "nightly-2026-12-06-11cd443";
+        let program = crate::horizon::Toolkit::new(&paths.data_dir)
+            .server_program(tag)
+            .unwrap();
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = crate::horizon::initial_config("Hz", tag, 25987);
+        crate::registry::save_config(&server, &config).unwrap();
+        let manager = crate::Manager::load(paths).unwrap();
+        horizon_mods::set_cached_index(index(true));
+        manager.start("hz").unwrap();
+        let disabled = server
+            .join(horizon_mods::DIR)
+            .join("flesh_to_leather-1.0.0.hmod.disabled");
+        let started = disabled.is_file();
+        manager.kill("hz").unwrap();
+        assert!(started, "le mod retiré était encore actif au démarrage");
     }
 
     #[test]

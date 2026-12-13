@@ -167,6 +167,12 @@ pub fn cached_index() -> Option<Arc<Index>> {
         .map(|(_, index)| Arc::clone(index))
 }
 
+/// Remplace l'index en mémoire (tests, sans réseau).
+#[cfg(test)]
+pub fn set_cached_index(index: Index) {
+    *INDEX.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), Arc::new(index)));
+}
+
 impl Index {
     /// Raison du retrait d'un projet, ou d'un fichier précis de ce projet.
     #[must_use]

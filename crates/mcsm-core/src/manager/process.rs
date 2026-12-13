@@ -163,6 +163,8 @@ impl Manager {
             )));
         }
         let (mut cmd, program, banner) = self.command_and_banner(&entry)?;
+        // Horizon : un mod retiré du registre ne doit pas être chargé (comme le lanceur).
+        let revoked = Self::disable_revoked_at_start(&entry);
         // Tenu jusqu'au passage à `Starting` : une sauvegarde ou une restauration ne peut pas
         // commencer entre cette vérification et le lancement (voir `restore_backup`).
         let busy = lock(&self.backups_running);
@@ -191,6 +193,9 @@ impl Manager {
         let stderr = child.stderr.take();
         guard.stdin = child.stdin.take();
         guard.push(Stream::Mcsm, banner);
+        for message in revoked {
+            guard.push(Stream::Mcsm, message);
+        }
         guard.child = Some(child);
         guard.launch_port = Some(reservation.port);
         guard.state = RunState::Starting;

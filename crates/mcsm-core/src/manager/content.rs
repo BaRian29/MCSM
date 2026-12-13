@@ -214,6 +214,27 @@ impl Manager {
         )
     }
 
+    /// Au démarrage d'un serveur Horizon : désactive les mods que le registre a retirés,
+    /// d'après l'index déjà en mémoire (aucune attente réseau). Un message par mod.
+    pub(super) fn disable_revoked_at_start(entry: &Entry) -> Vec<String> {
+        let Some(index) = is_horizon(entry)
+            .then(crate::horizon_mods::cached_index)
+            .flatten()
+        else {
+            return Vec::new();
+        };
+        let dir = entry.dir.join(crate::horizon_mods::DIR);
+        if !dir.is_dir() {
+            return Vec::new();
+        }
+        horizon_content::disable_revoked(&dir, &index).unwrap_or_else(|e| {
+            vec![trf!(
+                "⚠ mods retirés du registre non vérifiés : {e}",
+                "⚠ mods taken down from the registry not checked: {e}"
+            )]
+        })
+    }
+
     /// Recherche sur Modrinth des mods/plugins compatibles avec ce serveur.
     ///
     /// # Errors
