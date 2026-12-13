@@ -362,7 +362,7 @@ pub fn delete(root: &Path, history: &Path, rel: &str) -> Result<Option<PathBuf>>
 }
 
 /// Fichiers qui règlent l'accès au serveur ou ce qu'il exécute (racine du serveur).
-const CONFIG_FILES: [&str; 16] = [
+const CONFIG_FILES: [&str; 18] = [
     // Minecraft
     "server.properties",
     "eula.txt",
@@ -383,16 +383,22 @@ const CONFIG_FILES: [&str; 16] = [
     // Velocity / BungeeCord (relais)
     "velocity.toml",
     "forwarding.secret",
+    // Horizon : réglages (déjà protégés) et liste des mods activés
+    "server.toml",
+    "horizon-mods.txt",
 ];
 
 /// Dossiers dont le contenu est exécuté par le serveur (mods, plugins, scripts, datapacks).
-const CODE_DIRS: [&str; 6] = [
+const CODE_DIRS: [&str; 8] = [
     "mods",
     "plugins",
     "kubejs",
     "scripts",
     "global_packs",
     "earlyplugins",
+    // Horizon : mods de contenu ou WebAssembly, et sources des mods natifs
+    "horizon-mods",
+    "horizon-native-mods",
 ];
 
 /// Extensions de code, de scripts ou d'archives chargés par le serveur (`KubeJS`, `CraftTweaker`,
@@ -493,6 +499,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn horizon_mods_and_settings_count_as_configuration() {
+        // Sans la case « Configuration », Claude ne doit pas pouvoir ajouter ou activer du
+        // code sur un serveur Horizon par les outils de fichiers.
+        for rel in [
+            "horizon-mods.txt",
+            "horizon-mods/zoom/horizon-mod.toml",
+            "horizon-mods/zoom/data/zoom/function/tick.mcfunction",
+            "horizon-native-mods/gamma/src/lib.rs",
+            "server.toml",
+        ] {
+            assert!(is_config_path(Path::new(rel)), "{rel}");
+        }
+        assert!(!is_config_path(Path::new("world/level.dat_old")));
+    }
 
     #[test]
     fn editing_a_file_that_is_not_utf8_never_corrupts_it() {
