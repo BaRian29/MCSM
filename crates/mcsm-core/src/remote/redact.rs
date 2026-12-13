@@ -127,8 +127,15 @@ pub fn redact_text(text: &str) -> String {
     out
 }
 
-/// Marqueurs suivis d'un code d'autorisation « device » (Hytale, téléchargeur).
-const CODE_MARKERS: [&str; 3] = ["user_code=", "enter code:", "user code:"];
+/// Marqueurs suivis d'un code d'autorisation « device » (Hytale, téléchargeur ; connexion
+/// Microsoft du lanceur Horizon, et sa traduction par MCSM).
+const CODE_MARKERS: [&str; 5] = [
+    "user_code=",
+    "enter code:",
+    "user code:",
+    "enter the code ",
+    "entre le code ",
+];
 
 /// Remplace les codes d'autorisation « device » d'un texte par le masque.
 ///
@@ -764,6 +771,31 @@ mod tests {
         for_limited_role(&Request::ListServers, &mut log);
         let text = log.to_string();
         assert!(!text.contains("ABCD") && !text.contains("WXYZ"), "{text}");
+    }
+
+    #[test]
+    fn microsoft_sign_in_codes_are_hidden_from_limited_codes() {
+        // Celui qui saisit le premier le code lie son compte Microsoft au lanceur Horizon de
+        // l'hôte : comme pour Hytale, seuls les codes Admin le voient.
+        let mut resp = json!({"ok": true, "data": [
+            {"title": "Création", "status": {"status": "running",
+              "step": "🔑 Connecte-toi à Microsoft : ouvre https://www.microsoft.com/link et entre le code P94UHLDC"}},
+            {"title": "Update", "status": {"status": "running",
+              "step": "🔑 Sign in to Microsoft: open https://www.microsoft.com/link and enter the code LS76UL2C"}},
+            {"title": "Échec", "status": {"status": "failed",
+              "error": "To sign in, open https://www.microsoft.com/link in a browser and enter the code D7D25S3U"}}
+        ]});
+        for_limited_role(&Request::ListJobs, &mut resp);
+        let text = resp.to_string();
+        for code in ["P94UHLDC", "LS76UL2C", "D7D25S3U"] {
+            assert!(!text.contains(code), "{code} : {text}");
+        }
+        // Le reste du texte reste lisible.
+        assert!(text.contains("microsoft.com/link"), "{text}");
+        assert!(matches!(
+            mask_device_codes("le code de connexion a expiré"),
+            Cow::Borrowed(_)
+        ));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use super::*;
+use std::path::{Path, PathBuf};
 
 /// Liste réelle publiée par Horizon le 2026-12-10 (signée par la clé de publication).
 const LIST: &str = include_str!("releases.json");
@@ -143,4 +144,46 @@ fn an_existing_horizon_folder_is_recognised_and_needs_horizon_installed() {
     assert_eq!(toolkit.installed_tags(), Vec::<String>::new());
     assert!(import(&toolkit, dir.path(), "x", 25600).is_err());
     assert!(!dir.path().join(crate::registry::CONFIG_FILE).exists());
+}
+
+/// Lanceur factice : note ses arguments et répond comme le vrai à `install latest`.
+#[cfg(unix)]
+fn fake_launcher(data: &Path) -> (Toolkit, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let toolkit = Toolkit::new(data);
+    let bin = data.join("horizon").join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = data.join("calls.log");
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in *install*) echo '{{\"installed\": \"nightly-2026-12-06-11cd443\"}}';; esac\n",
+        log.display()
+    );
+    let program = bin.join("horizon-launcher");
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (toolkit, log)
+}
+
+#[cfg(unix)]
+#[test]
+fn installing_never_lets_the_launcher_delete_versions_servers_still_use() {
+    // Le lanceur supprime par défaut les anciennes versions après une installation : un autre
+    // serveur, ou la version de « Revenir à … », perdrait son programme.
+    let data = tempfile::tempdir().unwrap();
+    let (toolkit, log) = fake_launcher(data.path());
+    assert_eq!(
+        toolkit.install_latest(&|_| {}).unwrap(),
+        "nightly-2026-12-06-11cd443"
+    );
+    let calls = std::fs::read_to_string(log).unwrap();
+    let lines: Vec<&str> = calls.lines().collect();
+    let off = lines
+        .iter()
+        .position(|l| *l == "settings prune-old-versions off")
+        .expect("suppression automatique non désactivée");
+    let install = lines
+        .iter()
+        .position(|l| l.ends_with("install latest"))
+        .unwrap();
+    assert!(off < install, "{calls}");
 }

@@ -500,6 +500,10 @@ impl Toolkit {
             "Installation de la dernière version d'Horizon",
             "Installing the latest Horizon release"
         ));
+        // Par défaut, le lanceur supprime après une installation les versions qu'aucune de
+        // ses instances n'utilise : il ne connaît pas les serveurs de MCSM, dont certains
+        // tournent encore sur une version plus ancienne (ou y reviennent avec « Revenir à »).
+        self.run(&["settings", "prune-old-versions", "off"], step)?;
         let out = self.run(&["--json", "install", "latest"], step)?;
         let tag = serde_json::from_str::<Value>(&out)
             .ok()
