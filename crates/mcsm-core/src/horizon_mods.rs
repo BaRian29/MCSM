@@ -167,6 +167,32 @@ pub fn cached_index() -> Option<Arc<Index>> {
         .map(|(_, index)| Arc::clone(index))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests : ce que « le réseau » renvoie au démarrage d'un serveur, sans l'index en mémoire.
+    pub static START_FETCH: std::cell::RefCell<Option<Arc<Index>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Index pour vérifier les mods au démarrage d'un serveur : celui en mémoire, sinon le
+/// registre, attendu au plus `wait` (sans réseau, `None` : le démarrage continue).
+#[must_use]
+pub fn index_for_start(wait: Duration) -> Option<Arc<Index>> {
+    #[cfg(test)]
+    if let Some(index) = START_FETCH.with(|f| f.borrow().clone()) {
+        return Some(index);
+    }
+    if let Some(index) = cached_index() {
+        return Some(index);
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Un registre lent ne bloque pas le démarrage : la lecture finit en arrière-plan et sert
+    // au démarrage suivant.
+    std::thread::spawn(move || {
+        let _ = tx.send(index());
+    });
+    rx.recv_timeout(wait).ok().and_then(Result::ok)
+}
+
 /// Remplace l'index en mémoire (tests, sans réseau).
 #[cfg(test)]
 pub fn set_cached_index(index: Index) {

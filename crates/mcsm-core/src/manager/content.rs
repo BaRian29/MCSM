@@ -38,6 +38,9 @@ enum ContentWrite {
     Job,
 }
 
+/// Attente maximale du registre des mods Horizon au démarrage d'un serveur.
+const START_INDEX_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl Manager {
     // ---------------------------------------------------------------- mods / plugins
 
@@ -217,27 +220,41 @@ impl Manager {
     /// Au démarrage d'un serveur Horizon : désactive les mods que le registre a retirés,
     /// d'après l'index déjà en mémoire (aucune attente réseau). Un message par mod.
     pub(super) fn disable_revoked_at_start(&self, id: &ServerId, entry: &Entry) -> Vec<String> {
-        let Some(index) = is_horizon(entry)
-            .then(crate::horizon_mods::cached_index)
-            .flatten()
-        else {
+        let dir = entry.dir.join(crate::horizon_mods::DIR);
+        let has_mods = std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some());
+        if !is_horizon(entry) || !has_mods {
             return Vec::new();
+        }
+        // Registre pas encore lu depuis le lancement de MCSM (onglet Mods jamais ouvert) : il
+        // est lu maintenant, sans retarder le démarrage de plus de quelques secondes.
+        let Some(index) = crate::horizon_mods::index_for_start(START_INDEX_WAIT) else {
+            return vec![tr!(
+                "⚠ registre des mods Horizon injoignable : les mods retirés du registre n'ont pas été vérifiés",
+                "⚠ Horizon mod registry unreachable: mods taken down from the registry were not checked"
+            )
+            .to_owned()];
         };
         // Une installation ou une mise à jour tient le dossier : elle n'est pas interrompue
         // (le mod retiré sera désactivé au prochain démarrage ou à la prochaine recherche).
         let Ok(_busy) = ServerGuard::take(&self.content_writes, id) else {
             return Vec::new();
         };
-        let dir = entry.dir.join(crate::horizon_mods::DIR);
-        if !dir.is_dir() {
-            return Vec::new();
-        }
-        horizon_content::disable_revoked(&dir, &index).unwrap_or_else(|e| {
-            vec![trf!(
+        match horizon_content::disable_revoked(&dir, &index) {
+            Ok(mut messages) => {
+                if !messages.is_empty() {
+                    // Horizon refuse d'ouvrir un monde qui contient des blocs d'un mod absent.
+                    messages.push(tr!(
+                        "ℹ Un mod retiré du registre ne peut pas être réactivé. Si Horizon refuse d'ouvrir le monde parce qu'il contient ses blocs : fais une sauvegarde, puis ajoute dans server.toml (onglet Fichiers) une section [missing_mods] avec allow = true ; le monde s'ouvrira sans ce mod et ses blocs seront perdus. Retire ensuite cette section.",
+                        "ℹ A mod taken down from the registry can't be turned back on. If Horizon refuses to open the world because it holds that mod's blocks: make a backup, then add to server.toml (Files tab) a [missing_mods] section with allow = true; the world will open without the mod and its blocks will be lost. Remove that section afterwards."
+                    ).to_owned());
+                }
+                messages
+            }
+            Err(e) => vec![trf!(
                 "⚠ mods retirés du registre non vérifiés : {e}",
                 "⚠ mods taken down from the registry not checked: {e}"
-            )]
-        })
+            )],
+        }
     }
 
     /// Recherche sur Modrinth des mods/plugins compatibles avec ce serveur.
