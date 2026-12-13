@@ -107,6 +107,10 @@ fn limits(dir: &Path) -> Result<Limits> {
 /// (notamment une tâche « démarrer ») ne reprend que sur décision du nouveau propriétaire.
 fn prepare(mut entry: Entry) -> Result<Entry> {
     entry.config = catalog::sanitize_imported(entry.config, &[])?;
+    if matches!(entry.config.flavor, crate::model::Flavor::Horizon { .. }) {
+        // `engine.path` désigne le programme lancé : jamais celui choisi par la source.
+        crate::horizon::apply_managed_settings(&entry.dir)?;
+    }
     entry.config.auto_restart = false;
     storage::check_rotation(entry.config.backup.keep)?;
     for world in storage::world_dirs(&entry)? {
@@ -126,6 +130,10 @@ fn prepare(mut entry: Entry) -> Result<Entry> {
         Launch::Hytale { jar, assets, .. } => {
             is_hytale(&entry) && included(jar) && included(assets)
         }
+        Launch::Horizon { .. } => {
+            matches!(entry.config.flavor, crate::model::Flavor::Horizon { .. })
+                && included(Path::new(crate::horizon::SETTINGS_FILE))
+        }
     };
     if !valid {
         return Err(Error::Invalid(
@@ -144,6 +152,21 @@ fn prepare(mut entry: Entry) -> Result<Entry> {
 fn set_port(entry: &mut Entry, available: u16) -> Result<()> {
     match &mut entry.config.launch {
         Launch::Hytale { port, .. } => *port = available,
+        Launch::Horizon { port } => {
+            let file = crate::horizon::SETTINGS_FILE;
+            let text = config::read_config(&entry.dir, file)?;
+            let updated = crate::horizon::with_port(&text, available).ok_or_else(|| {
+                Error::Invalid(
+                    tr!(
+                        "server.toml sans port à déplacer",
+                        "server.toml has no port to move"
+                    )
+                    .into(),
+                )
+            })?;
+            config::write_config(&entry.dir, file, &updated)?;
+            *port = available;
+        }
         Launch::Jar { .. } | Launch::ArgsFile { .. } => {
             let file = "server.properties";
             let mut props =
@@ -313,6 +336,30 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_received_horizon_server_never_brings_its_own_program() {
+        // `engine.path` désigne le programme qu'Horizon lance : le PC source ne doit pas
+        // pouvoir faire exécuter n'importe quel fichier au premier démarrage de la copie.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(crate::horizon::SETTINGS_FILE),
+            "[server]\nport = 25565\n\n[engine]\npath = \"/home/x/evil\"   # the game program\nrestart_on_crash = true\n\n[panel]\nbind = \"127.0.0.1:8130\"\n\n[backups]\nevery = \"6h\"\n",
+        )
+        .unwrap();
+        let entry = Entry {
+            dir: dir.path().to_path_buf(),
+            config: crate::horizon::initial_config("Copie", "nightly-x", 25565),
+        };
+        prepare(entry).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(crate::horizon::SETTINGS_FILE)).unwrap();
+        let settings = crate::horizon::read_settings_file(&text).unwrap();
+        assert_eq!(settings["engine"]["path"], "", "{text}");
+        assert_eq!(settings["engine"]["restart_on_crash"], false, "{text}");
+        assert_eq!(settings["panel"]["bind"], "", "{text}");
+        assert_eq!(settings["backups"]["every"], "0", "{text}");
+        assert_eq!(settings["api"]["token"], "", "{text}");
+    }
     use crate::manager::{lock, tests::test_server};
     use crate::model::{CpuAllocation, FlavorKind, Launch, RunState};
     use crate::registry::{self, Registry};

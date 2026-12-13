@@ -29,7 +29,7 @@ fn content_kind(ui: &mut egui::Ui, detail: &Refresh<ServerDetail>) -> Option<Con
     };
     if value.content.is_none() {
         ui.label(
-            RichText::new(tr!("Pour ajouter du contenu, choisis Fabric, Forge, NeoForge (mods), Paper (plugins) ou Hytale.", "To add content, choose Fabric, Forge, NeoForge (mods), Paper (plugins) or Hytale."))
+            RichText::new(tr!("Pour ajouter du contenu, choisis Fabric, Forge, NeoForge (mods), Paper (plugins), Hytale ou Horizon.", "To add content, choose Fabric, Forge, NeoForge (mods), Paper (plugins), Hytale or Horizon."))
                 .color(theme::MUTED),
         );
     }
@@ -98,7 +98,7 @@ fn installed(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
         }
         hytale::add_files_button(app, ui, s);
     });
-    if app.supports("mod_updates") && s.flavor.game() == Game::Minecraft {
+    if app.supports("mod_updates") && s.flavor.game().speaks_minecraft() {
         updates(app, ui, s);
     }
     let inventory = &app.server_view.content;
@@ -199,10 +199,18 @@ CurseForge then add them with “Add a file…” — this works remotely too."
 fn search(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
     let can_install = app.can("install_content");
     ui.label(
-        RichText::new(trf!(
-            "Ajouter des {label} depuis Modrinth",
-            "Add {label} from Modrinth"
-        ))
+        RichText::new(if s.flavor.game() == Game::Horizon {
+            tr!(
+                "Ajouter des mods depuis le registre Horizon (relus par l'équipe d'Horizon)",
+                "Add mods from the Horizon registry (reviewed by the Horizon team)"
+            )
+            .to_owned()
+        } else {
+            trf!(
+                "Ajouter des {label} depuis Modrinth",
+                "Add {label} from Modrinth"
+            )
+        })
         .strong()
         .color(theme::ACCENT),
     );

@@ -84,8 +84,9 @@ pub fn show(
                         .color(theme::ACCENT),
                 );
                 ui.label(theme::muted(tr!(
-                    "serveurs Minecraft et Hytale à distance",
-                    "remote Minecraft and Hytale servers"
+                    // Court : la ligne tient à côté du bouton de langue.
+                    "tes serveurs de jeu à distance",
+                    "your game servers, remotely"
                 )));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     language = theme::language_button(ui);

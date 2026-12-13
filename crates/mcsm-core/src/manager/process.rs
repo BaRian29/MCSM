@@ -86,6 +86,8 @@ fn command_for(entry: &crate::registry::Entry, java: &std::path::Path) -> Comman
     match &entry.config.launch {
         Launch::Jar { jar } => cmd.arg("-jar").arg(jar).arg("nogui"),
         Launch::ArgsFile { args_file } => cmd.arg(format!("@{}", args_file.display())).arg("nogui"),
+        // Horizon ne passe jamais par Java (voir `command_and_banner`).
+        Launch::Horizon { .. } => &mut cmd,
         Launch::Hytale {
             jar,
             assets,
@@ -106,6 +108,34 @@ fn command_for(entry: &crate::registry::Entry, java: &std::path::Path) -> Comman
 
 impl Manager {
     // ---------------------------------------------------------------- processus
+
+    /// Commande de lancement, programme lancé (pour les erreurs) et ligne d'accueil.
+    fn command_and_banner(
+        &self,
+        entry: &crate::registry::Entry,
+    ) -> Result<(Command, std::path::PathBuf, String)> {
+        if let crate::model::Flavor::Horizon { tag, .. } = &entry.config.flavor {
+            let toolkit = crate::horizon::Toolkit::new(&self.paths.data_dir);
+            let program = toolkit.server_program(tag)?;
+            if !program.is_file() {
+                return Err(Error::Invalid(trf!(
+                    "Horizon {tag} n'est pas installé sur ce PC : utilise « Mettre à jour Horizon » dans Configuration",
+                    "Horizon {tag} is not installed on this PC: use “Update Horizon” in Configuration"
+                )));
+            }
+            let cmd = toolkit.run_command(&program, entry.config.cpu.cores());
+            let banner = trf!("▶ Démarrage d'Horizon {tag}", "▶ Starting Horizon {tag}");
+            return Ok((cmd, program, banner));
+        }
+        let java = self.java_for(&entry.config)?;
+        let banner = trf!(
+            "▶ Démarrage avec {} ({} Mio max)",
+            "▶ Starting with {} ({} MiB max)",
+            java.display(),
+            entry.config.memory.max_mb()
+        );
+        Ok((command_for(entry, &java), java, banner))
+    }
 
     /// Démarre un serveur (à la demande : le compteur de redémarrages automatiques repart de 0).
     ///
@@ -132,7 +162,9 @@ impl Manager {
                 entry.config.name
             )));
         }
-        let java = self.java_for(&entry.config)?;
+        let (mut cmd, program, banner) = self.command_and_banner(&entry)?;
+        // Horizon : un mod retiré du registre ne doit pas être chargé (comme le lanceur).
+        let revoked = self.disable_revoked_at_start(&id, &entry);
         // Tenu jusqu'au passage à `Starting` : une sauvegarde ou une restauration ne peut pas
         // commencer entre cette vérification et le lancement (voir `restore_backup`).
         let busy = lock(&self.backups_running);
@@ -152,24 +184,18 @@ impl Manager {
             guard.restarts = 0;
         }
         let players = self.load_players(&entry.dir);
-        let mut cmd = command_for(&entry, &java);
         cmd.current_dir(&entry.dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = cmd.spawn().at(&java)?;
+        let mut child = cmd.spawn().at(&program)?;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         guard.stdin = child.stdin.take();
-        guard.push(
-            Stream::Mcsm,
-            trf!(
-                "▶ Démarrage avec {} ({} Mio max)",
-                "▶ Starting with {} ({} MiB max)",
-                java.display(),
-                entry.config.memory.max_mb()
-            ),
-        );
+        guard.push(Stream::Mcsm, banner);
+        for message in revoked {
+            guard.push(Stream::Mcsm, message);
+        }
         guard.child = Some(child);
         guard.launch_port = Some(reservation.port);
         guard.state = RunState::Starting;
@@ -298,7 +324,7 @@ impl Manager {
         if guard.write_line("stop").is_err()
             && let Some(child) = guard.child.as_mut()
         {
-            let _ = child.kill();
+            super::runtime::kill_tree(child);
         }
         drop(guard);
         self.notify();
@@ -318,7 +344,7 @@ impl Manager {
             .child
             .as_mut()
             .ok_or(Error::NotRunning(entry.config.name))?;
-        let _ = child.kill();
+        super::runtime::kill_tree(child);
         drop(guard);
         Ok(())
     }

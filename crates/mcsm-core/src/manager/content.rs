@@ -21,6 +21,7 @@ use crate::model::{ContentItem, ContentKind, ServerId};
 use crate::modrinth;
 use crate::registry::Entry;
 
+mod horizon_content;
 mod rollback;
 use rollback::{History, Snapshot};
 
@@ -142,20 +143,30 @@ impl Manager {
     /// # Errors
     /// Fichier invalide ou introuvable.
     pub fn set_content_enabled(&self, key: &str, file: &str, enabled: bool) -> Result<()> {
-        self.with_content_write(key, ContentWrite::Edit, |ContentDir { dir, .. }| {
-            let (on, off) = Self::content_file(&dir, file)?;
-            let (from, to) = if enabled { (off, on) } else { (on, off) };
-            if from.exists() {
-                if to.try_exists().at(&to)? {
-                    return Err(Error::Invalid(trf!(
-                        "« {file} » existe à la fois en version active et désactivée",
-                        "“{file}” exists both enabled and disabled"
-                    )));
+        self.with_content_write(
+            key,
+            ContentWrite::Edit,
+            |ContentDir { dir, entry, .. }| {
+                let (on, off) = Self::content_file(&dir, file)?;
+                if enabled && is_horizon(&entry) {
+                    horizon_content::refuse_revoked(&off)?;
                 }
-                std::fs::rename(&from, &to).at(&from)?;
-            }
-            Ok(())
-        })
+                let (from, to) = if enabled { (off, on) } else { (on, off) };
+                if from.exists() {
+                    if to.try_exists().at(&to)? {
+                        return Err(Error::Invalid(trf!(
+                            "« {file} » existe à la fois en version active et désactivée",
+                            "“{file}” exists both enabled and disabled"
+                        )));
+                    }
+                    std::fs::rename(&from, &to).at(&from)?;
+                }
+                if is_horizon(&entry) {
+                    crate::horizon_mods::sync_list(&entry.dir)?;
+                }
+                Ok(())
+            },
+        )
     }
 
     /// Ajoute un fichier de mod / plugin fourni tel quel (ex. un `.zip` `CurseForge` pour Hytale).
@@ -168,7 +179,13 @@ impl Manager {
             ContentWrite::Edit,
             |ContentDir { dir, entry, .. }| {
                 let (dest, disabled) = Self::content_file(&dir, file)?;
+                if is_horizon(&entry) {
+                    crate::horizon_mods::manifest(bytes)?;
+                }
                 crate::fsutil::write_atomic(&dest, bytes, 0o644)?;
+                if is_horizon(&entry) {
+                    crate::horizon_mods::sync_list(&entry.dir)?;
+                }
                 self.mod_history(&entry.dir).forget(file);
                 if disabled.exists() {
                     std::fs::remove_file(&disabled).at(&disabled)?;
@@ -197,12 +214,41 @@ impl Manager {
         )
     }
 
+    /// Au démarrage d'un serveur Horizon : désactive les mods que le registre a retirés,
+    /// d'après l'index déjà en mémoire (aucune attente réseau). Un message par mod.
+    pub(super) fn disable_revoked_at_start(&self, id: &ServerId, entry: &Entry) -> Vec<String> {
+        let Some(index) = is_horizon(entry)
+            .then(crate::horizon_mods::cached_index)
+            .flatten()
+        else {
+            return Vec::new();
+        };
+        // Une installation ou une mise à jour tient le dossier : elle n'est pas interrompue
+        // (le mod retiré sera désactivé au prochain démarrage ou à la prochaine recherche).
+        let Ok(_busy) = ServerGuard::take(&self.content_writes, id) else {
+            return Vec::new();
+        };
+        let dir = entry.dir.join(crate::horizon_mods::DIR);
+        if !dir.is_dir() {
+            return Vec::new();
+        }
+        horizon_content::disable_revoked(&dir, &index).unwrap_or_else(|e| {
+            vec![trf!(
+                "⚠ mods retirés du registre non vérifiés : {e}",
+                "⚠ mods taken down from the registry not checked: {e}"
+            )]
+        })
+    }
+
     /// Recherche sur Modrinth des mods/plugins compatibles avec ce serveur.
     ///
     /// # Errors
     /// Serveur inconnu ou erreur réseau.
     pub fn search_content(&self, key: &str, query: &str) -> Result<Vec<modrinth::Hit>> {
         let ContentDir { entry, kind, .. } = self.content_dir(key)?;
+        if is_horizon(&entry) {
+            return Ok(crate::horizon_mods::index()?.search(query));
+        }
         no_modrinth_for_hytale(&entry)?;
         let flavor = entry.config.flavor.kind();
         let mc = (entry.config.mc_version != "?").then_some(entry.config.mc_version.as_str());
@@ -226,6 +272,9 @@ impl Manager {
         step: &dyn Fn(&str),
     ) -> Result<Vec<String>> {
         self.install_content_with(key, |entry, dir| {
+            if is_horizon(entry) {
+                return horizon_content::install(entry, dir, project, step);
+            }
             let loaders = entry.config.flavor.kind().modrinth_loaders();
             modrinth::install(dir, project, loaders, &entry.config.mc_version, step)
         })
@@ -252,6 +301,16 @@ impl Manager {
     /// Serveur incompatible, lecture ou requête impossible.
     pub fn content_updates(&self, key: &str, refresh: bool) -> Result<UpdateReport> {
         let ContentDir { id, entry, dir, .. } = self.content_dir(key)?;
+        if is_horizon(&entry) {
+            // L'index du registre est déjà gardé une heure en mémoire.
+            let index = crate::horizon_mods::index()?;
+            // Désactiver un mod retiré écrit dans le dossier : seulement s'il est libre (une
+            // installation ou une mise à jour peut le tenir), jamais pendant leur travail.
+            if let Ok(_busy) = ServerGuard::take(&self.content_writes, &id) {
+                horizon_content::disable_revoked(&dir, &index)?;
+            }
+            return horizon_content::report(&dir, &index);
+        }
         no_modrinth_for_hytale(&entry)?;
         let listing = format!(
             "{}:{}:{}",
@@ -351,6 +410,9 @@ impl Manager {
 
     fn update_one(&self, key: &str, update: &ContentUpdate, step: &dyn Fn(&str)) -> Result<()> {
         self.update_content_with(key, update, |entry, dir, dest| {
+            if is_horizon(entry) {
+                return horizon_content::download_update(dir, update, dest, step);
+            }
             crate::mod_updates::download(
                 dir,
                 update,
@@ -439,11 +501,17 @@ impl Manager {
     }
 }
 
-/// Fichier de mod / plugin reconnu (`.jar`, ou `.zip` pour Hytale).
+/// Fichier de mod / plugin reconnu (`.jar`, `.zip` pour Hytale, `.hmod` pour Horizon).
 pub(super) fn is_content_file(name: &str) -> bool {
-    Path::new(name)
-        .extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("jar") || x.eq_ignore_ascii_case("zip"))
+    Path::new(name).extension().is_some_and(|x| {
+        x.eq_ignore_ascii_case("jar")
+            || x.eq_ignore_ascii_case("zip")
+            || x.eq_ignore_ascii_case("hmod")
+    })
+}
+
+const fn is_horizon(entry: &Entry) -> bool {
+    matches!(entry.config.flavor, crate::model::Flavor::Horizon { .. })
 }
 
 fn no_modrinth_for_hytale(entry: &Entry) -> Result<()> {

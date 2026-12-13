@@ -31,6 +31,21 @@ pub(super) fn write_config(dir: &std::path::Path, name: &str, text: &str) -> Res
     crate::fsutil::write_atomic(&dir.join(name), text.as_bytes(), 0o644)
 }
 
+/// Dossier du monde (`level-name`, `world.name`) : un chemin relatif qui reste dans le
+/// dossier du serveur. Sinon le jeu écrirait son monde ailleurs sur le disque, hors de
+/// portée des sauvegardes et des règles qui confinent les outils de fichiers.
+fn check_world_name(key: &str, value: &str) -> Result<()> {
+    let path = std::path::Path::new(value.trim());
+    if crate::fsutil::is_contained(path) && !crate::fsutil::normal_parts(path).is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Invalid(trf!(
+            "{key} : « {value} » doit être un nom de dossier dans celui du serveur",
+            "{key}: “{value}” must be a folder name inside the server folder"
+        )))
+    }
+}
+
 impl Manager {
     // ---------------------------------------------------------------- configuration
 
@@ -55,6 +70,18 @@ impl Manager {
     /// Serveur inconnu ou configuration illisible.
     pub fn properties(&self, key: &str) -> Result<Vec<(String, String)>> {
         let (_, entry) = self.entry(key)?;
+        if let crate::model::Flavor::Horizon { tag, .. } = &entry.config.flavor {
+            let toolkit = crate::horizon::Toolkit::new(&self.paths.data_dir);
+            // Version pas encore installée ici (copie reçue d'un autre PC) : lecture directe.
+            let map = match toolkit.config(tag, &entry.dir) {
+                Ok(map) => map,
+                Err(_) => crate::horizon::read_settings_file(&read_config(
+                    &entry.dir,
+                    crate::horizon::SETTINGS_FILE,
+                )?)?,
+            };
+            return Ok(crate::horizon::flatten_config(&map));
+        }
         if is_hytale(&entry) {
             let text = read_config(&entry.dir, hytale::CONFIG)?;
             return if text.is_empty() {
@@ -85,6 +112,17 @@ impl Manager {
                 "propriété invalide : {bad:?}",
                 "invalid property: {bad:?}"
             )));
+        }
+        for (key, value) in changes {
+            if matches!(
+                key.as_str(),
+                "level-name" | "world.name" | "properties.level-name"
+            ) {
+                check_world_name(key, value)?;
+            }
+        }
+        if let crate::model::Flavor::Horizon { tag, .. } = &entry.config.flavor {
+            return self.set_horizon_settings(&id, &entry, tag, changes);
         }
         if is_hytale(&entry) {
             let text = read_config(&entry.dir, hytale::CONFIG)?;
@@ -125,6 +163,53 @@ impl Manager {
         Ok(())
     }
 
+    /// `server.toml` d'un serveur Horizon : valeurs vérifiées par Horizon, port réservé
+    /// comme pour les autres serveurs et recopié dans `mcsm.toml`.
+    fn set_horizon_settings(
+        &self,
+        id: &crate::model::ServerId,
+        entry: &crate::registry::Entry,
+        tag: &str,
+        changes: &[(String, String)],
+    ) -> Result<()> {
+        if let Some((bad, _)) = changes
+            .iter()
+            .find(|(k, _)| !crate::horizon::is_editable_key(k))
+        {
+            return Err(Error::Invalid(trf!(
+                "réglage Horizon non modifiable ici : {bad}",
+                "Horizon setting not editable here: {bad}"
+            )));
+        }
+        let port = changes
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "server.port")
+            .map(|(_, value)| {
+                value.trim().parse::<u16>().map_err(|_| {
+                    Error::Invalid(trf!(
+                        "server.port : « {value} » n'est pas un port (1 à 65535)",
+                        "server.port: “{value}” is not a port (1 to 65535)"
+                    ))
+                })
+            })
+            .transpose()?;
+        let _reservation = port
+            .map(|port| self.reserve_port(port, Some(id)))
+            .transpose()?;
+        crate::horizon::Toolkit::new(&self.paths.data_dir).set_config(tag, &entry.dir, changes)?;
+        if let Some(port) = port {
+            let mut config = entry.config.clone();
+            config.launch = crate::model::Launch::Horizon { port };
+            registry::save_config(&entry.dir, &config)?;
+            if let Some(e) = lock(&self.registry).get_mut(id) {
+                e.config = config;
+            }
+        }
+        self.notify();
+        Ok(())
+    }
+
     /// Met à jour mémoire / Java / arguments / redémarrage auto.
     ///
     /// # Errors
@@ -148,6 +233,25 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::super::tests::test_server;
+
+    #[test]
+    fn the_world_folder_never_leaves_the_server_folder() {
+        let (_root, m, dir) = test_server();
+        for bad in ["../ailleurs", "/tmp/monde", "monde/../../x", ""] {
+            let change = [("level-name".to_owned(), bad.to_owned())];
+            assert!(
+                m.set_properties("test", &change).is_err(),
+                "{bad:?} accepté"
+            );
+        }
+        let ok = [("level-name".to_owned(), "monde 2".to_owned())];
+        m.set_properties("test", &ok).unwrap();
+        assert!(
+            std::fs::read_to_string(dir.join("server.properties"))
+                .unwrap()
+                .contains("level-name=monde 2")
+        );
+    }
 
     #[test]
     fn configuration_reads_reject_links_and_oversized_files() {

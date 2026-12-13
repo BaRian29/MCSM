@@ -259,7 +259,7 @@ pub fn op_name(req: &Request) -> Option<String> {
 
 /// Fonctions annoncées par l'hôte dans la réponse à `who_am_i` : un client récent masque
 /// celles qu'un hôte plus ancien ne connaît pas, au lieu d'échouer sans explication.
-pub const FEATURES: [&str; 5] = [
+pub const FEATURES: [&str; 6] = [
     "players",
     "mod_updates",
     // Restaurer et supprimer une sauvegarde, rotation et sauvegarde à l'arrêt (1.1).
@@ -268,6 +268,8 @@ pub const FEATURES: [&str; 5] = [
     "schedule",
     // Transfert par morceaux d'un serveur arrêté entre deux PC (1.4).
     "migration",
+    // Serveurs Horizon (Minecraft 26.3 en Rust) : création, réglages, mises à jour.
+    "horizon",
 ];
 
 /// Réponse de `who_am_i` : droits accordés et fonctions de l'hôte.

@@ -324,6 +324,12 @@ pub enum Request {
     UpdateHytale {
         server: String,
     },
+    /// Horizon : dernière Nightly signée, ou retour à la version d'avant (serveur arrêté).
+    UpdateHorizon {
+        server: String,
+        #[serde(default)]
+        rollback: bool,
+    },
     ClearJobs,
     Rescan,
     /// Télécharge (ou met à jour) un JDK Temurin depuis Adoptium dans le dossier de MCSM.
@@ -402,6 +408,7 @@ impl Request {
             | Self::HytaleLogin { .. }
             | Self::ConfigureHytale { .. }
             | Self::UpdateHytale { .. }
+            | Self::UpdateHorizon { .. }
             | Self::ClearJobs
             | Self::Rescan
             | Self::InstallJava { .. }
@@ -475,6 +482,7 @@ impl Request {
             | Self::AddContentFile { .. }
             | Self::ConfigureHytale { .. }
             | Self::UpdateHytale { .. }
+            | Self::UpdateHorizon { .. }
             | Self::ClearJobs
             | Self::Rescan
             | Self::InstallJava { .. }
@@ -544,6 +552,7 @@ impl Request {
             | Self::HytaleLogin { .. }
             | Self::ConfigureHytale { .. }
             | Self::UpdateHytale { .. }
+            | Self::UpdateHorizon { .. }
             | Self::ClearJobs
             | Self::Rescan
             | Self::InstallJava { .. }
@@ -614,6 +623,7 @@ impl Request {
             | Self::HytaleLogin { .. }
             | Self::ConfigureHytale { .. }
             | Self::UpdateHytale { .. }
+            | Self::UpdateHorizon { .. }
             | Self::ClearJobs
             | Self::Rescan
             | Self::InstallJava { .. }
@@ -1093,6 +1103,21 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
                 ),
                 |step| m.update_hytale(&server, step),
             )?;
+            Ok(json!({"updated": message}))
+        }
+        Request::UpdateHorizon { server, rollback } => {
+            let title = if rollback {
+                trf!(
+                    "Retour à la version précédente d'Horizon sur {server}",
+                    "Going back to the previous Horizon on {server}"
+                )
+            } else {
+                trf!(
+                    "Mise à jour Horizon de {server}",
+                    "Updating Horizon on {server}"
+                )
+            };
+            let message = m.tracked(title, |step| m.update_horizon(&server, rollback, step))?;
             Ok(json!({"updated": message}))
         }
         Request::ClearJobs => {

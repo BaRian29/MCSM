@@ -35,6 +35,8 @@ struct Open {
     original: String,
     text: String,
     new: bool,
+    /// Faux : fichier hors UTF-8 (Latin-1…), affiché en lecture seule pour ne pas l'abîmer.
+    utf8: bool,
 }
 
 enum Outcome {
@@ -152,6 +154,7 @@ impl Files {
                     original: file.content.clone(),
                     text: file.content,
                     new: false,
+                    utf8: file.utf8,
                 });
             }
             Ok(Outcome::Saved(path, content)) => {
@@ -240,6 +243,7 @@ impl Files {
             original: o.original.clone(),
             text: o.text.clone(),
             new: o.new,
+            utf8: o.utf8,
         });
         self.task = Task::spawn(ui.ctx(), move || {
             let text = |e: mcsm_core::Error| e.to_string();
@@ -311,6 +315,7 @@ impl Files {
                         original: String::new(),
                         text: String::new(),
                         new: true,
+                        utf8: true,
                     });
                 }
             });
@@ -353,12 +358,18 @@ impl Files {
         let Some(open) = &mut self.open else {
             return;
         };
-        let writable = can_write && !locked(&open.path);
+        let writable = can_write && !locked(&open.path) && open.utf8;
         let changed = open.text != open.original || open.new;
         ui.horizontal_wrapped(|ui| {
             ui.strong(&open.path);
             if !writable {
                 ui.small(tr!("(lecture seule)", "(read-only)"));
+            }
+            if !open.utf8 {
+                ui.small(tr!(
+                    "Fichier hors UTF-8 : les caractères « � » ne sont pas dans le fichier, il ne peut pas être modifié ici.",
+                    "Not a UTF-8 file: the “�” characters aren't in the file, it can't be edited here."
+                ));
             }
         });
         let mut close = false;
@@ -568,6 +579,7 @@ mod tests {
             original: "motd=hi".into(),
             text: "motd=moi".into(),
             new: false,
+            utf8: true,
         };
         assert!(save(&call, "test", &edited).is_err());
         let created = Open {
@@ -587,6 +599,7 @@ mod tests {
             original: "motd=ailleurs".into(),
             text: "motd=moi".into(),
             new: false,
+            utf8: true,
         };
         assert!(save(&call, "test", &unchanged).is_ok());
         let disk = disk.lock().unwrap();

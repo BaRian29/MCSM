@@ -15,6 +15,7 @@ ureq.workspace = true
 zip.workspace = true
 sha1.workspace = true
 sha2.workspace = true
+blake2.workspace = true
 rustls.workspace = true
 rcgen.workspace = true
 argon2.workspace = true

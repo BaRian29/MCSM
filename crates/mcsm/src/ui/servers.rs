@@ -332,7 +332,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         ui.horizontal_wrapped(|ui| {
             let muted = |t: String| RichText::new(t).small().color(theme::MUTED);
             let (proto, default_port) = match s.flavor.game() {
-                Game::Minecraft => ("TCP", 25565),
+                Game::Minecraft | Game::Horizon => ("TCP", 25565),
                 Game::Hytale => ("UDP", mcsm_core::model::HYTALE_DEFAULT_PORT),
             };
             ui.label(muted(trf!(
@@ -340,12 +340,18 @@ fn header(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
                 "Port {proto} {}",
                 s.port.unwrap_or(default_port)
             )));
-            ui.label(muted(trf!(
-                "· RAM {} / {} Mio",
-                "· RAM {} / {} MiB",
-                d.rss_mb.map_or_else(|| "—".to_owned(), |r| r.to_string()),
-                d.config.memory.max_mb()
-            )));
+            let ram = d.rss_mb.map_or_else(|| "—".to_owned(), |r| r.to_string());
+            // Horizon n'est pas une JVM : pas de mémoire maximale ni de Java.
+            let horizon = s.flavor.game() == Game::Horizon;
+            ui.label(muted(if horizon {
+                trf!("· RAM {ram} Mio", "· RAM {ram} MiB")
+            } else {
+                trf!(
+                    "· RAM {ram} / {} Mio",
+                    "· RAM {ram} / {} MiB",
+                    d.config.memory.max_mb()
+                )
+            }));
             if let Some(up) = d.uptime_secs {
                 ui.label(muted(trf!(
                     "· en ligne depuis {}h{:02}",
@@ -354,10 +360,12 @@ fn header(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
                     (up % 3600) / 60
                 )));
             }
-            ui.label(muted(d.java.as_ref().map_or_else(
-                || tr!("· ⚠ aucun Java compatible", "· ⚠ no compatible Java").to_owned(),
-                |j| format!("· {}", j.display()),
-            )));
+            if !horizon {
+                ui.label(muted(d.java.as_ref().map_or_else(
+                    || tr!("· ⚠ aucun Java compatible", "· ⚠ no compatible Java").to_owned(),
+                    |j| format!("· {}", j.display()),
+                )));
+            }
             if !s.players.is_empty() {
                 ui.label(muted(trf!(
                     "· {} joueur(s)",

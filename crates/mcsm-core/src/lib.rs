@@ -13,6 +13,8 @@ pub mod control;
 pub mod error;
 pub mod files;
 pub mod fsutil;
+pub mod horizon;
+pub mod horizon_mods;
 pub mod http;
 pub mod hytale;
 pub mod i18n;

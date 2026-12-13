@@ -26,7 +26,10 @@ impl Manager {
     pub fn create(&self, spec: &CreateSpec, step: &dyn Fn(&str)) -> Result<ServerSummary> {
         if spec.install_java {
             let major = match spec.flavor {
-                FlavorRequest::Hytale { .. } => HYTALE_JAVA,
+                // Horizon n'utilise pas Java pour jouer ; son lanceur trouve ou télécharge
+                // celui qu'il lui faut pour préparer les fichiers du jeu.
+                FlavorRequest::Horizon { .. } => None,
+                FlavorRequest::Hytale { .. } => Some(HYTALE_JAVA),
                 FlavorRequest::Vanilla
                 | FlavorRequest::Paper
                 | FlavorRequest::Fabric { .. }
@@ -37,12 +40,15 @@ impl Manager {
                         "Lecture du manifeste Mojang",
                         "Reading the Mojang manifest"
                     ));
-                    install::mojang::version(&spec.mc_version)?.java_major
+                    Some(install::mojang::version(&spec.mc_version)?.java_major)
                 }
             };
-            self.ensure_java(major, step)?;
+            if let Some(major) = major {
+                self.ensure_java(major, step)?;
+            }
         }
         // Port choisi : refusé s'il est pris ; sinon le premier port libre du jeu.
+        // Ports UDP de Hytale ; Horizon sert le port TCP de Minecraft.
         let hytale = matches!(spec.flavor, FlavorRequest::Hytale { .. });
         let reservation = match spec.port {
             Some(port) => self.reserve_port(port, None)?,
@@ -130,7 +136,13 @@ impl Manager {
             || tr!("Serveur importé", "Imported server").to_owned(),
             |n| n.to_string_lossy().into_owned(),
         );
-        let found = registry::guess_existing(&dir, name.unwrap_or(&fallback))?;
+        let name = name.unwrap_or(&fallback);
+        let found = match crate::horizon::looks_like_horizon(&dir) {
+            Some(port) if !dir.join(registry::CONFIG_FILE).is_file() => {
+                crate::horizon::import(&self.horizon(), &dir, name, port)?
+            }
+            _ => registry::guess_existing(&dir, name)?,
+        };
         // Un `mcsm.toml` venu d'ailleurs est filtré comme une modification distante : il ne
         // doit pas imposer un programme à lancer ni des arguments JVM dangereux.
         let javas: Vec<PathBuf> = self.javas().into_iter().map(|j| j.path).collect();
@@ -186,6 +198,7 @@ pub(super) fn sanitize_imported(
         Launch::Jar { jar } => vec![jar],
         Launch::ArgsFile { args_file } => vec![args_file],
         Launch::Hytale { jar, assets, .. } => vec![jar, assets],
+        Launch::Horizon { .. } => Vec::new(),
     };
     if let Some(bad) = files.into_iter().find(|p| !crate::fsutil::is_contained(p)) {
         return Err(Error::Invalid(trf!(
@@ -196,13 +209,49 @@ pub(super) fn sanitize_imported(
     }
     config.java_path = config.java_path.filter(|p| javas.contains(p));
     config.jvm_args.retain(|a| crate::jvmargs::is_safe(a));
+    config.name = clean_name(&config.name);
     Ok(config)
+}
+
+/// Nom venu d'un `mcsm.toml` étranger : sans caractère de contrôle (séquences
+/// d'échappement du terminal, retours à la ligne), 200 caractères au plus, jamais vide.
+fn clean_name(name: &str) -> String {
+    let kept: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(200)
+        .collect();
+    let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    if kept.is_empty() {
+        tr!("Serveur importé", "Imported server").to_owned()
+    } else {
+        kept
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::{Launch, ServerConfig};
+
+    #[test]
+    fn an_imported_name_never_carries_control_characters() {
+        // Un `mcsm.toml` venu d'ailleurs : son nom finit dans `mcsm list`, les journaux et
+        // les interfaces. Une séquence d'échappement pourrait piloter le terminal (OSC 52
+        // écrit dans le presse-papiers).
+        let mut config = crate::horizon::initial_config("x", "nightly-x", 25565);
+        config.name = format!("Survie\u{1b}]52;c;ZXZpbA==\u{7}\nsuite {}", "z".repeat(300));
+        let clean = sanitize_imported(config, &[]).unwrap();
+        assert!(
+            !clean.name.chars().any(char::is_control),
+            "{:?}",
+            clean.name
+        );
+        assert!(clean.name.starts_with("Survie") && clean.name.chars().count() <= 200);
+        let mut empty = crate::horizon::initial_config("x", "nightly-x", 25565);
+        empty.name = "\u{1b}\n ".into();
+        assert_eq!(sanitize_imported(empty, &[]).unwrap().name, clean_name(""));
+    }
 
     #[test]
     fn sanitizes_imported_config() {

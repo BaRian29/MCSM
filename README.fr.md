@@ -131,6 +131,20 @@ MCSM place une icône dans la zone de notification, à côté de l'horloge (prot
 
 Les ressources (CPU par cœur, heap, GC…) fonctionnent comme pour Minecraft, avec en plus une **charge par monde** : Hytale fait tourner une boucle de tick par monde (`WorldThread - <monde>`, cible 30 TPS), MCSM affiche pour chacun son tick, l'éclairage (`ChunkLighting`) et la carte (`WorldMap`). Le diagnostic nomme le monde saturé et donne des conseils Hytale (`MaxViewRadius`, répartition des joueurs entre mondes) au lieu des conseils Minecraft (Lithium, spark, Chunky…). L'occupation disque est détaillée par monde (`universe/worlds/*`).
 
+## Serveurs Horizon
+
+[Horizon](https://playhorizon.dev) réécrit Minecraft Java 26.3 en Rust : un serveur sans Java, qui démarre en une seconde et accepte les clients Java 26.3 et Horizon. Dans « Nouveau serveur », choisis la carte **Horizon** (sur PC ou dans l'assistant Android, code Admin).
+
+1. **Outils officiels** : MCSM télécharge le lanceur d'Horizon depuis sa **liste des versions signée** (clé Ed25519 épinglée, comme le script d'installation officiel), vérifie son empreinte SHA-256 et sa taille, puis installe la dernière Nightly. Tout reste dans un dossier privé de MCSM (`~/.local/share/mcsm/horizon/`, droits 700), isolé de ton propre Horizon.
+2. **Fichiers du jeu** : Horizon ne fournit aucun fichier de Minecraft. La première fois, la tâche affiche un **lien Microsoft et un code** : connecte-toi avec le compte qui possède Minecraft: Java Edition (sur le téléphone, réservé aux codes Admin). Les fichiers 26.3 (~2 Go) sont ensuite téléchargés chez Mojang, une seule fois par hôte. Un code non utilisé expire au bout d'environ 15 minutes : relance alors l'opération.
+3. **Serveur** : `horizon-server init` crée le dossier (EULA, port, vérification des comptes) puis MCSM lance `horizon-server run`. MCSM coupe le panneau web, les sauvegardes et le redémarrage d'Horizon : il fait déjà la surveillance, les sauvegardes et le redémarrage automatique.
+4. **Configuration** : l'onglet Configuration lit et modifie `server.toml` par `horizon-server config`, qui vérifie chaque valeur. Les sections `engine`, `api`, `panel`, `backups` et `updates` restent réservées à MCSM (`engine.path` désigne le programme lancé), et `server.toml` ne se modifie pas par les outils de fichiers.
+5. **Joueurs** : console, listes et actions comme pour Minecraft ; serveur arrêté, MCSM passe par `horizon-server` (liste blanche, op, bannissements, avec la recherche de compte d'Horizon).
+6. **Mods** : l'onglet Mods cherche dans le **registre officiel d'Horizon** (mods de contenu et WebAssembly pour le serveur, relus par l'équipe d'Horizon). Chaque fichier est vérifié comme par le lanceur : empreinte SHA-256, signature minisign de l'auteur s'il en publie une, mods retirés par le registre, et `horizon-mod.toml` du bon projet. Les mods vont dans `horizon-mods/` et sont activés dans `horizon-mods.txt` ; mises à jour, version précédente et sauvegarde préalable comme pour Modrinth. Les mods « client » ne s'installent pas sur un serveur.
+7. **Mise à jour** : serveur arrêté, « ⬆ Mettre à jour Horizon » installe la dernière Nightly signée (et prépare ses fichiers), « ↩ Revenir à … » rend la version d'avant.
+
+Un serveur Horizon déjà créé ailleurs (`horizon-server init`) s'importe par « Serveur existant » : il tourne avec la version d'Horizon installée par MCSM (crée d'abord un serveur Horizon pour l'installer). Les ressources mesurent le processus du jeu (`horizon-client`), pas le superviseur, et « Tuer » arrête aussi le jeu. Les **mods natifs** (code Rust compilé sur l'hôte, sans bac à sable) ne sont pas encore pris en charge.
+
 ## Ressources et diagnostic du lag (onglet « Ressources »)
 
 Toutes les valeurs sont rapportées à **ce qui est alloué au serveur**, pas à la machine entière.

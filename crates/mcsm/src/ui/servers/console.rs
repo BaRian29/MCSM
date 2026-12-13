@@ -16,7 +16,7 @@ pub(super) fn console(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         hytale::auth_banner(app, ui, s);
     }
     let hint = match s.flavor.game() {
-        Game::Minecraft => tr!(
+        Game::Minecraft | Game::Horizon => tr!(
             "Commande — ex. say Bonjour, op Steve, gamerule keepInventory true",
             "Command — e.g. say Hello, op Steve, gamerule keepInventory true"
         ),

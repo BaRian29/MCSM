@@ -255,7 +255,8 @@ fn show_page(
             });
         }
         Page::Create => {
-            if let Some(request) = s.form.get_or_insert_default().show(ui, &s.host) {
+            let horizon = features.iter().any(|f| f == "horizon");
+            if let Some(request) = s.form.get_or_insert_default().show(ui, &s.host, horizon) {
                 ops.send(
                     request,
                     tr!("Serveur créé", "Server created"),
@@ -420,9 +421,26 @@ fn jobs_bar(ui: &mut egui::Ui, s: &Session) {
                 )));
                 crate::hytale::device_link(ui, url);
             }
-            None => {
-                ui.label(theme::muted(step));
-            }
+            None => match mcsm_core::horizon::sign_in_prompt(step) {
+                // Même règle : connecter un compte Microsoft au lanceur de l'hôte est réservé
+                // aux codes Admin.
+                Some(_) if !admin => {
+                    ui.label(theme::muted(tr!(
+                        "Connexion Microsoft en attente sur l'hôte",
+                        "Waiting for a Microsoft sign-in on the host"
+                    )));
+                }
+                Some((url, code)) => {
+                    ui.label(theme::muted(tr!(
+                        "Connecte-toi avec le compte Microsoft qui possède Minecraft: Java Edition :",
+                        "Sign in with the Microsoft account that owns Minecraft: Java Edition:"
+                    )));
+                    crate::horizon::sign_in_link(ui, url, code);
+                }
+                None => {
+                    ui.label(theme::muted(step));
+                }
+            },
         }
     }
 }

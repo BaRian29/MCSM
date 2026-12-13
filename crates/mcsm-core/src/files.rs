@@ -42,6 +42,14 @@ pub struct FileText {
     pub path: String,
     pub size: u64,
     pub content: String,
+    /// Faux : le fichier n'est pas en UTF-8 (Latin-1…) ; `content` remplace les octets
+    /// invalides par « � » et ne doit pas être réécrit tel quel.
+    #[serde(default = "utf8_by_default")]
+    pub utf8: bool,
+}
+
+const fn utf8_by_default() -> bool {
+    true
 }
 
 /// Résultat d'une écriture.
@@ -87,6 +95,10 @@ const SECRET_FILES: [&str; 2] = ["auth.enc", "auth.key"];
 pub fn is_secret(rel: &Path) -> bool {
     rel.file_name()
         .is_some_and(|n| SECRET_FILES.iter().any(|s| n == *s))
+        // Horizon y range l'adresse et le jeton de son contrôle local pendant qu'il tourne.
+        || crate::fsutil::normal_parts(rel)
+            .first()
+            .is_some_and(|first| first == ".horizon")
 }
 
 /// Résout `rel` dans `root` en refusant toute sortie, y compris par lien symbolique.
@@ -191,6 +203,7 @@ pub fn read(root: &Path, rel: &str) -> Result<FileText> {
     Ok(FileText {
         path: display(&rel_path),
         size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        utf8: std::str::from_utf8(&bytes).is_ok(),
         content: String::from_utf8_lossy(&bytes).into_owned(),
     })
 }
@@ -309,7 +322,14 @@ pub fn edit(root: &Path, history: &Path, rel: &str, old: &str, new: &str) -> Res
             tr!("old_text est vide", "old_text is empty").into(),
         ));
     }
-    let current = read(root, rel)?.content;
+    let text = read(root, rel)?;
+    if !text.utf8 {
+        return Err(Error::Invalid(trf!(
+            "{rel} n'est pas en UTF-8 : le modifier ici abîmerait ses caractères accentués",
+            "{rel} isn't UTF-8: editing it here would damage its accented characters"
+        )));
+    }
+    let current = text.content;
     match current.matches(old).count() {
         0 => Err(Error::Invalid(trf!(
             "texte introuvable dans {rel} (lis d'abord le fichier)",
@@ -342,7 +362,7 @@ pub fn delete(root: &Path, history: &Path, rel: &str) -> Result<Option<PathBuf>>
 }
 
 /// Fichiers qui règlent l'accès au serveur ou ce qu'il exécute (racine du serveur).
-const CONFIG_FILES: [&str; 16] = [
+const CONFIG_FILES: [&str; 18] = [
     // Minecraft
     "server.properties",
     "eula.txt",
@@ -363,16 +383,22 @@ const CONFIG_FILES: [&str; 16] = [
     // Velocity / BungeeCord (relais)
     "velocity.toml",
     "forwarding.secret",
+    // Horizon : réglages (déjà protégés) et liste des mods activés
+    "server.toml",
+    "horizon-mods.txt",
 ];
 
 /// Dossiers dont le contenu est exécuté par le serveur (mods, plugins, scripts, datapacks).
-const CODE_DIRS: [&str; 6] = [
+const CODE_DIRS: [&str; 8] = [
     "mods",
     "plugins",
     "kubejs",
     "scripts",
     "global_packs",
     "earlyplugins",
+    // Horizon : mods de contenu ou WebAssembly, et sources des mods natifs
+    "horizon-mods",
+    "horizon-native-mods",
 ];
 
 /// Extensions de code, de scripts ou d'archives chargés par le serveur (`KubeJS`, `CraftTweaker`,
@@ -473,6 +499,45 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn horizon_mods_and_settings_count_as_configuration() {
+        // Sans la case « Configuration », Claude ne doit pas pouvoir ajouter ou activer du
+        // code sur un serveur Horizon par les outils de fichiers.
+        for rel in [
+            "horizon-mods.txt",
+            "horizon-mods/zoom/horizon-mod.toml",
+            "horizon-mods/zoom/data/zoom/function/tick.mcfunction",
+            "horizon-native-mods/gamma/src/lib.rs",
+            "server.toml",
+        ] {
+            assert!(is_config_path(Path::new(rel)), "{rel}");
+        }
+        assert!(!is_config_path(Path::new("world/level.dat_old")));
+    }
+
+    #[test]
+    fn editing_a_file_that_is_not_utf8_never_corrupts_it() {
+        let root = tempfile::tempdir().unwrap();
+        let history = tempfile::tempdir().unwrap();
+        // « café » en Latin-1 : l'octet E9 n'est pas de l'UTF-8 valide.
+        let original = b"motd=caf\xe9\nmax-players=10\n".to_vec();
+        std::fs::write(root.path().join("server.properties"), &original).unwrap();
+        let result = edit(
+            root.path(),
+            history.path(),
+            "server.properties",
+            "max-players=10",
+            "max-players=20",
+        );
+        assert!(result.is_err(), "modification acceptée : {result:?}");
+        assert_eq!(
+            std::fs::read(root.path().join("server.properties")).unwrap(),
+            original
+        );
+        // Lisible quand même, en signalant que le texte n'est pas fidèle.
+        assert!(!read(root.path(), "server.properties").unwrap().utf8);
+    }
 
     fn sandbox(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("mcsm-files-{name}-{}", std::process::id()));

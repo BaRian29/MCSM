@@ -113,8 +113,10 @@ impl Updates {
         }
         let id = &server.id.0;
         let mut request = None;
-        let supported = !server.flavor.modrinth_loaders().is_empty()
-            && !matches!(server.mc_version.as_str(), "" | "?");
+        // Horizon : registre officiel d'Horizon au lieu de Modrinth.
+        let supported = server.flavor == mcsm_core::model::FlavorKind::Horizon
+            || (!server.flavor.modrinth_loaders().is_empty()
+                && !matches!(server.mc_version.as_str(), "" | "?"));
         let busy = self.task.is_running();
         if supported && !self.asked && !busy {
             self.asked = true;
@@ -226,8 +228,8 @@ impl Updates {
             .id_salt("unknown_source")
             .show(ui, |ui| {
                 ui.small(tr!(
-                    "Inconnus de Modrinth (installés à la main ou depuis un autre site) : à mettre à jour toi-même.",
-                    "Unknown to Modrinth (added by hand or from another site): update them yourself."
+                    "Inconnus du catalogue (installés à la main ou depuis un autre site) : à mettre à jour toi-même.",
+                    "Unknown to the catalog (added by hand or from another site): update them yourself."
                 ));
                 for file in &report.unknown {
                     ui.label(file);
