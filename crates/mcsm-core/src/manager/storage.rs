@@ -393,6 +393,11 @@ impl Manager {
         let pins = lock(&self.pins);
         let _rotated = backup::prune(&dest, &id.0, entry.config.backup.keep);
         drop(pins);
+        // Horizon : `server.toml` revient de la sauvegarde ; `engine.path` (programme lancé)
+        // et les autres réglages gérés par MCSM ne doivent jamais en dépendre.
+        if worlds.is_none() && matches!(entry.config.flavor, crate::model::Flavor::Horizon { .. }) {
+            crate::horizon::apply_managed_settings(&entry.dir)?;
+        }
         if worlds.is_none()
             && let Err(e) = self.reconcile_mod_history(&entry)
         {
@@ -607,6 +612,33 @@ pub(super) mod tests {
             result.unwrap().unwrap();
         });
         assert_eq!(read(&other, "mods/second.jar").as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn restoring_a_horizon_backup_never_brings_back_another_program() {
+        let (_root, m, dir) = test_server();
+        let (id, mut entry) = m.entry("test").unwrap();
+        entry.config = crate::horizon::initial_config("Hz", "nightly-x", 25565);
+        crate::registry::save_config(&dir, &entry.config).unwrap();
+        m.rescan();
+        // Sauvegarde fabriquée (ou très ancienne) : `engine.path` vise un autre programme.
+        write(
+            &dir,
+            crate::horizon::SETTINGS_FILE,
+            "[server]\nport = 25565\n[engine]\npath = \"/home/x/evil\"\n",
+        );
+        let backup = m.backup("test", &no_steps).unwrap();
+        write(
+            &dir,
+            crate::horizon::SETTINGS_FILE,
+            "[server]\nport = 25565\n",
+        );
+        let name = backup.file_name().unwrap().to_str().unwrap();
+        m.restore_backup(&id.0, name, RestoreScope::All, &no_steps)
+            .unwrap();
+        let text = read(&dir, crate::horizon::SETTINGS_FILE).unwrap();
+        let settings = crate::horizon::read_settings_file(&text).unwrap();
+        assert_eq!(settings["engine"]["path"], "", "{text}");
     }
 
     #[test]

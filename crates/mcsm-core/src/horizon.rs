@@ -637,13 +637,90 @@ fn check_key(key: &str) -> Result<()> {
     }
 }
 
-/// Réglages imposés par MCSM : il fait lui-même la surveillance, les sauvegardes et
-/// l'interface. Le panneau web d'Horizon écouterait sinon le même port pour chaque serveur.
-pub const MANAGED: [(&str, &str); 3] = [
-    ("panel.bind", ""),
-    ("backups.every", "0"),
-    ("engine.restart_on_crash", "false"),
+/// Réglages que MCSM impose dans `server.toml` (il fait lui-même la surveillance, les
+/// sauvegardes et l'interface ; le panneau web d'Horizon écouterait sinon le même port pour
+/// chaque serveur ; `engine.path` désigne le programme lancé). Écrits directement dans le
+/// fichier : il peut venir d'ailleurs (copie d'un autre PC, sauvegarde) et Horizon n'est pas
+/// forcément installé pour le relire.
+const MANAGED_TOML: [(&str, &str, &str); 6] = [
+    ("panel", "bind", "\"\""),
+    ("backups", "every", "\"0\""),
+    ("engine", "restart_on_crash", "false"),
+    ("engine", "path", "\"\""),
+    ("api", "bind", "\"\""),
+    ("api", "token", "\"\""),
 ];
+
+/// `server.toml` avec les réglages gérés par MCSM, quoi qu'il contienne.
+#[must_use]
+pub fn with_managed_settings(text: &str) -> String {
+    MANAGED_TOML
+        .iter()
+        .fold(text.to_owned(), |t, (section, key, value)| {
+            set_toml_value(&t, section, key, value)
+        })
+}
+
+/// Applique les réglages gérés par MCSM au `server.toml` d'un dossier.
+///
+/// # Errors
+/// Lecture ou écriture impossible.
+pub fn apply_managed_settings(dir: &Path) -> Result<()> {
+    let text = crate::manager::read_config_file(dir, SETTINGS_FILE)?;
+    crate::manager::write_config_file(dir, SETTINGS_FILE, &with_managed_settings(&text))
+}
+
+/// Remplace `key = …` dans `[section]` (la ligne entière), ou l'ajoute.
+fn set_toml_value(text: &str, section: &str, key: &str, value: &str) -> String {
+    let header = format!("[{section}]");
+    let line = format!("{key} = {value}");
+    let is_key = |l: &str| {
+        l.trim_start()
+            .strip_prefix(key)
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    };
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let finish = |lines: Vec<String>| {
+        let mut out = lines.join("\n");
+        out.push('\n');
+        out
+    };
+    let Some(start) = lines.iter().position(|l| l.trim() == header) else {
+        lines.push(String::new());
+        lines.push(header);
+        lines.push(line);
+        return finish(lines);
+    };
+    let body = start.saturating_add(1);
+    let end = lines
+        .iter()
+        .skip(body)
+        .position(|l| l.trim_start().starts_with('['))
+        .map_or(lines.len(), |i| body.saturating_add(i));
+    let Some(found) = lines
+        .get(body..end)
+        .and_then(|rows| rows.iter().position(|l| is_key(l)))
+        .map(|i| body.saturating_add(i))
+    else {
+        lines.insert(body, line);
+        return finish(lines);
+    };
+    if let Some(l) = lines.get_mut(found) {
+        *l = line;
+    }
+    // Une clé répétée rendrait le fichier invalide : les suivantes partent.
+    let mut k = found.saturating_add(1);
+    let mut end = end;
+    while k < end.min(lines.len()) {
+        if lines.get(k).is_some_and(|l| is_key(l)) {
+            lines.remove(k);
+            end = end.saturating_sub(1);
+        } else {
+            k = k.saturating_add(1);
+        }
+    }
+    finish(lines)
+}
 
 /// `server.toml` avec un autre port dans `[server]`, commentaires et alignement gardés
 /// (Horizon n'est pas forcément installé sur le PC qui reçoit une copie).
@@ -767,14 +844,7 @@ pub fn import(toolkit: &Toolkit, dir: &Path, name: &str, port: u16) -> Result<Se
             "Horizon isn't installed on this PC yet: first create a Horizon server from MCSM (it installs Horizon and prepares the game files)",
         )
     })?;
-    toolkit.set_config(
-        &tag,
-        dir,
-        &MANAGED
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect::<Vec<_>>(),
-    )?;
+    apply_managed_settings(dir)?;
     let config = initial_config(name, &tag, port);
     registry::save_config(dir, &config)?;
     Ok(config)
@@ -857,12 +927,8 @@ pub fn create(
         args.push("--offline");
     }
     toolkit.server(&tag, dir, &args)?;
-    let mut managed: Vec<(String, String)> = MANAGED
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-        .collect();
-    managed.push(("server.motd".into(), name.to_owned()));
-    toolkit.set_config(&tag, dir, &managed)?;
+    toolkit.set_config(&tag, dir, &[("server.motd".into(), name.to_owned())])?;
+    apply_managed_settings(dir)?;
     let config = initial_config(name, &tag, port);
     registry::save_config(dir, &config)?;
     step(tr!("Serveur Horizon prêt", "Horizon server ready"));
@@ -890,14 +956,7 @@ pub fn update(
     let current = tag.clone();
     let latest = toolkit.ready_latest(step)?;
     // Les réglages gérés par MCSM survivent à une nouvelle version.
-    toolkit.set_config(
-        &latest,
-        dir,
-        &MANAGED
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect::<Vec<_>>(),
-    )?;
+    apply_managed_settings(dir)?;
     if latest == current {
         return Ok(trf!(
             "Horizon {current} : déjà à jour",

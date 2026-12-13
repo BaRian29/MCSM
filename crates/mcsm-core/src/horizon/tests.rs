@@ -187,3 +187,20 @@ fn installing_never_lets_the_launcher_delete_versions_servers_still_use() {
         .unwrap();
     assert!(off < install, "{calls}");
 }
+
+#[test]
+fn managed_settings_replace_add_and_deduplicate_keys() {
+    let text =
+        "[engine]\npath = \"/x\" # c\npath = \"/y\"\nlow_memory = true\n[server]\nport = 1\n";
+    let out = with_managed_settings(text);
+    let settings = read_settings_file(&out).unwrap();
+    assert_eq!(settings["engine"]["path"], "");
+    assert_eq!(settings["engine"]["low_memory"], true);
+    assert_eq!(settings["engine"]["restart_on_crash"], false);
+    assert_eq!(settings["panel"]["bind"], "");
+    assert_eq!(settings["backups"]["every"], "0");
+    assert_eq!(settings["api"]["token"], "");
+    assert_eq!(settings["server"]["port"], 1);
+    // Idempotent.
+    assert_eq!(with_managed_settings(&out), out);
+}
