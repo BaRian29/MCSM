@@ -137,7 +137,12 @@ pub struct App {
     choose_language: bool,
     /// Modpack ouvert avec MCSM, en attente du choix d'un PC.
     received: Option<crate::pack::PackFile>,
+    /// Lecture en cours du fichier transmis par Android (fournisseur lent : Drive, réseau…).
+    incoming: Option<std::sync::mpsc::Receiver<Received>>,
 }
+
+/// Nom et contenu d'un fichier reçu, ou motif de l'échec.
+pub type Received = Result<(String, Vec<u8>), String>;
 
 impl App {
     /// `data_dir` : stockage privé de l'application (jetons des hôtes appairés).
@@ -171,11 +176,31 @@ impl App {
             toasts,
             choose_language: language.is_none(),
             received: None,
+            incoming: None,
+        }
+    }
+
+    /// Fichier lu en arrière-plan : l'interface s'affiche sans l'attendre.
+    pub fn receive_later(&mut self, incoming: std::sync::mpsc::Receiver<Received>) {
+        self.incoming = Some(incoming);
+    }
+
+    fn poll_incoming(&mut self) {
+        let Some(incoming) = &self.incoming else {
+            return;
+        };
+        match incoming.try_recv() {
+            Ok(file) => {
+                self.incoming = None;
+                self.receive(file);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.incoming = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
     }
 
     /// Fichier transmis par Android au lancement (« Ouvrir avec », « Partager »).
-    pub fn receive(&mut self, file: Result<(String, Vec<u8>), String>) {
+    pub fn receive(&mut self, file: Received) {
         match file.and_then(|(name, bytes)| crate::pack::PackFile::new(&name, bytes)) {
             Ok(pack) => self.received = Some(pack),
             Err(error) => self.toasts.error(trf!(
@@ -272,6 +297,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.poll_incoming();
         // Bouton « retour » d'Android (et Échap sur PC).
         let back = ctx.input_mut(|i| {
             i.consume_key(Modifiers::NONE, Key::BrowserBack)
@@ -356,6 +382,7 @@ impl App {
             toasts: Toasts::default(),
             choose_language: false,
             received: None,
+            incoming: None,
         };
         app.navigate(Nav::Back);
         app.navigate(Nav::Open(profile));
@@ -369,6 +396,34 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_received_file_never_holds_the_interface_back() {
+        let mut app = App {
+            safe_area: SafeArea::None,
+            paths: Paths::rooted(Path::new(".")),
+            profiles: Profiles::default(),
+            installations: std::collections::BTreeMap::new(),
+            screen: Screen::Hosts(Hosts::default()),
+            toasts: Toasts::default(),
+            choose_language: false,
+            received: None,
+            incoming: None,
+        };
+        let (send, receive) = std::sync::mpsc::channel();
+        app.receive_later(receive);
+        // Rien encore : l'interface tourne sans attendre la lecture.
+        app.poll_incoming();
+        assert!(app.received.is_none() && app.incoming.is_some());
+        send.send(Ok(("pack.mrpack".into(), crate::pack::tests::sample())))
+            .unwrap();
+        app.poll_incoming();
+        assert_eq!(
+            app.received.as_ref().map(|p| p.info.name.as_str()),
+            Some("Petit pack")
+        );
+        assert!(app.incoming.is_none());
+    }
 
     const SCREEN: egui::Vec2 = egui::vec2(400.0, 800.0);
 

@@ -46,7 +46,7 @@ extern "Rust" fn android_main(android: winit::platform::android::activity::Andro
             bottom: r.bottom,
         }
     }));
-    let received = intent::received(&android);
+    let reader = android.clone();
     let options = eframe::NativeOptions {
         android_app: Some(android),
         ..eframe::NativeOptions::default()
@@ -57,9 +57,17 @@ extern "Rust" fn android_main(android: winit::platform::android::activity::Andro
         options,
         Box::new(move |cc| {
             let mut app = App::new(cc, &data_dir, safe_area);
-            if let Some(file) = received {
-                app.receive(file);
-            }
+            // Un fichier ouvert depuis Drive ou un partage réseau peut mettre longtemps à
+            // arriver : l'interface ne l'attend pas (sinon écran noir, voire « ne répond pas »).
+            let (send, receive) = std::sync::mpsc::channel();
+            let ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                if let Some(file) = intent::received(&reader) {
+                    let _ = send.send(file);
+                    ctx.request_repaint();
+                }
+            });
+            app.receive_later(receive);
             Ok(Box::new(app))
         }),
     );
