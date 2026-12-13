@@ -421,8 +421,11 @@ impl Toolkit {
         let (tx, rx) = mpsc::channel();
         let stdout = child.stdout.take().map(|out| {
             std::thread::spawn(move || {
+                let mut reader = BufReader::new(out);
                 let mut text = String::new();
-                let _ = BufReader::new(out).take(MAX_LIST).read_to_string(&mut text);
+                let _ = (&mut reader).take(MAX_LIST).read_to_string(&mut text);
+                // Le surplus est lu sans être gardé : un tube plein bloquerait le lanceur.
+                let _ = std::io::copy(&mut reader, &mut std::io::sink());
                 text
             })
         });
@@ -435,6 +438,7 @@ impl Toolkit {
             if line.is_empty() {
                 continue;
             }
+            let line = short_line(&line);
             if let Some((_, code)) = sign_in_prompt(&line) {
                 step(&sign_in_step(code));
             } else {
@@ -449,7 +453,7 @@ impl Toolkit {
         let out = stdout.and_then(|h| h.join().ok()).unwrap_or_default();
         if !status.success() {
             let mut lines: Vec<String> = tail.into();
-            lines.extend(out.lines().map(str::to_owned).take(12));
+            lines.extend(out.lines().take(12).map(short_line));
             return Err(Error::Installer {
                 code: status.code(),
                 tail: lines.join("\n"),
@@ -573,6 +577,7 @@ impl Toolkit {
                     .lines()
                     .rev()
                     .take(12)
+                    .map(short_line)
                     .collect::<Vec<_>>()
                     .into_iter()
                     .rev()
@@ -616,6 +621,16 @@ impl Toolkit {
         args.push("--json".into());
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         self.server(tag, dir, &refs).map(drop)
+    }
+}
+
+/// Ligne d'un outil d'Horizon, raccourcie : elle finit dans une tâche (affichée par les
+/// interfaces, envoyée aux clients distants) ou dans un message d'erreur.
+fn short_line(line: &str) -> String {
+    const MAX: usize = 400;
+    match line.char_indices().nth(MAX) {
+        Some((cut, _)) => format!("{}…", line.get(..cut).unwrap_or_default()),
+        None => line.to_owned(),
     }
 }
 

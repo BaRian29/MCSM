@@ -204,3 +204,33 @@ fn managed_settings_replace_add_and_deduplicate_keys() {
     // Idempotent.
     assert_eq!(with_managed_settings(&out), out);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_talkative_launcher_never_hangs_the_job() {
+    use std::os::unix::fs::PermissionsExt as _;
+    // Plus que la sortie gardée en mémoire : si MCSM cesse de lire, le lanceur reste
+    // bloqué sur un tube plein et la tâche ne se termine jamais.
+    let data = tempfile::tempdir().unwrap();
+    let toolkit = Toolkit::new(data.path());
+    let bin = data.path().join("horizon").join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let program = bin.join("horizon-launcher");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\nhead -c 6000000 /dev/zero | tr '\\0' 'x'\necho\necho done\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(toolkit.run(&["versions"], &|_| {}).map(|out| out.len()));
+    });
+    let result = receive
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("le lanceur est resté bloqué");
+    // Le lanceur se termine normalement ; la sortie gardée reste bornée.
+    let kept = result.unwrap_or_else(|e| panic!("{}", short_line(&e.to_string())));
+    assert!(kept <= usize::try_from(MAX_LIST).unwrap(), "{kept}");
+    assert!(short_line(&"x".repeat(10_000)).chars().count() <= 401);
+}
