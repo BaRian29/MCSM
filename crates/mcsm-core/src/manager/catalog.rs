@@ -209,13 +209,49 @@ pub(super) fn sanitize_imported(
     }
     config.java_path = config.java_path.filter(|p| javas.contains(p));
     config.jvm_args.retain(|a| crate::jvmargs::is_safe(a));
+    config.name = clean_name(&config.name);
     Ok(config)
+}
+
+/// Nom venu d'un `mcsm.toml` étranger : sans caractère de contrôle (séquences
+/// d'échappement du terminal, retours à la ligne), 200 caractères au plus, jamais vide.
+fn clean_name(name: &str) -> String {
+    let kept: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(200)
+        .collect();
+    let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    if kept.is_empty() {
+        tr!("Serveur importé", "Imported server").to_owned()
+    } else {
+        kept
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::{Launch, ServerConfig};
+
+    #[test]
+    fn an_imported_name_never_carries_control_characters() {
+        // Un `mcsm.toml` venu d'ailleurs : son nom finit dans `mcsm list`, les journaux et
+        // les interfaces. Une séquence d'échappement pourrait piloter le terminal (OSC 52
+        // écrit dans le presse-papiers).
+        let mut config = crate::horizon::initial_config("x", "nightly-x", 25565);
+        config.name = format!("Survie\u{1b}]52;c;ZXZpbA==\u{7}\nsuite {}", "z".repeat(300));
+        let clean = sanitize_imported(config, &[]).unwrap();
+        assert!(
+            !clean.name.chars().any(char::is_control),
+            "{:?}",
+            clean.name
+        );
+        assert!(clean.name.starts_with("Survie") && clean.name.chars().count() <= 200);
+        let mut empty = crate::horizon::initial_config("x", "nightly-x", 25565);
+        empty.name = "\u{1b}\n ".into();
+        assert_eq!(sanitize_imported(empty, &[]).unwrap().name, clean_name(""));
+    }
 
     #[test]
     fn sanitizes_imported_config() {
