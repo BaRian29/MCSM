@@ -618,6 +618,10 @@ pub const CONSOLE_TOOLS: [&str; 4] = [
 /// dans un terminal (`mcsm register-claude --safe`), où les outils interdits de l'onglet ne
 /// s'appliquent pas.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "verrous indépendants, chacun lié à une option de `mcsm mcp`"
+)]
 pub struct Locks {
     /// Secrets masqués dans les réponses, écriture du masque refusée.
     pub redact: bool,
@@ -625,7 +629,12 @@ pub struct Locks {
     pub config: bool,
     /// Console et arrêt : outils [`CONSOLE_TOOLS`] refusés.
     pub console: bool,
+    /// Écriture des fichiers : outils [`FILE_TOOLS`] refusés (case « Fichiers » décochée).
+    pub files: bool,
 }
+
+/// Outils qui écrivent dans les fichiers des serveurs.
+pub const FILE_TOOLS: [&str; 4] = ["write_file", "edit_file", "delete_file", "add_content_file"];
 
 impl Locks {
     /// Toutes les protections (`register-claude --safe`).
@@ -633,6 +642,7 @@ impl Locks {
         redact: true,
         config: true,
         console: true,
+        files: false,
     };
 
     /// Arguments de `mcsm mcp` correspondants.
@@ -642,6 +652,7 @@ impl Locks {
             (self.redact, "--redact"),
             (self.config, "--lock-config"),
             (self.console, "--lock-console"),
+            (self.files, "--lock-files"),
         ]
         .into_iter()
         .filter_map(|(on, arg)| on.then_some(arg))
@@ -657,6 +668,11 @@ impl Locks {
                  explique à l'utilisateur quoi changer",
                 "refused: configuration changes are not allowed here (MCSM in protected mode); \
                  explain to the user what to change"
+            ))
+        } else if self.files && FILE_TOOLS.contains(&tool) {
+            Some(tr!(
+                "refusé : l'écriture des fichiers n'est pas autorisée ici ; explique à l'utilisateur quoi changer",
+                "refused: writing files is not allowed here; explain to the user what to change"
             ))
         } else if self.console && CONSOLE_TOOLS.contains(&tool) {
             Some(tr!(
@@ -766,7 +782,7 @@ mod tests {
             .filter_map(|t| t["name"].as_str().map(str::to_owned))
             .collect();
         // Chaque outil verrouillable existe vraiment.
-        for tool in CONFIG_TOOLS.iter().chain(&CONSOLE_TOOLS) {
+        for tool in CONFIG_TOOLS.iter().chain(&CONSOLE_TOOLS).chain(&FILE_TOOLS) {
             assert!(names.iter().any(|n| n == tool), "{tool}");
         }
         let safe = Locks::SAFE;
@@ -775,6 +791,11 @@ mod tests {
         assert!(safe.refusal("send_command").is_some());
         assert!(safe.refusal("get_logs").is_none() && safe.refusal("start_server").is_none());
         assert!(Locks::default().refusal("add_content_file").is_none());
+        let files = Locks {
+            files: true,
+            ..Locks::default()
+        };
+        assert!(files.refusal("write_file").is_some() && files.refusal("read_file").is_none());
         assert_eq!(Locks::default().args(), Vec::<&str>::new());
     }
 }

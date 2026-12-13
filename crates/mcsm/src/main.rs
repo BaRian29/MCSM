@@ -15,6 +15,14 @@ use mcsm_core::{Lang, Manager, Paths, i18n, remote, tr, trf};
 
 // Note : l'API « builder » de clap est utilisée plutôt que les dérivations, car ces dernières
 // génèrent un `#[allow(clippy::restriction)]` incompatible avec `forbid(undocumented_unsafe_blocks)`.
+/// Option booléenne `--nom`.
+fn flag(name: &'static str, help: &'static str) -> Arg {
+    Arg::new(name)
+        .long(name)
+        .action(clap::ArgAction::SetTrue)
+        .help(help)
+}
+
 fn cli() -> Command {
     let server = || {
         Arg::new("server")
@@ -41,24 +49,12 @@ fn cli() -> Command {
                 .about(
                     tr!("Serveur MCP stdio pour Claude Code (`--remote` pour viser un hôte distant)", "Stdio MCP server for Claude Code (`--remote` to target a remote host)"),
                 )
-                .arg(
-                    Arg::new("redact")
-                        .long("redact")
-                        .action(clap::ArgAction::SetTrue)
-                        .help(tr!("Masque les secrets dans les réponses (onglet Claude de l'interface)", "Mask secrets in responses (Claude tab of the interface)")),
-                )
-                .arg(
-                    Arg::new("lock-config")
-                        .long("lock-config")
-                        .action(clap::ArgAction::SetTrue)
-                        .help(tr!("Refuse les changements de configuration et l'écriture des fichiers de configuration et de code (propriétés, op, mods…)", "Refuse configuration changes and writing configuration and code files (properties, op, mods…)")),
-                )
-                .arg(
-                    Arg::new("lock-console")
-                        .long("lock-console")
-                        .action(clap::ArgAction::SetTrue)
-                        .help(tr!("Refuse les commandes console et l'arrêt des serveurs", "Refuse console commands and stopping servers")),
-                ),
+                .args([
+                    flag("redact", tr!("Masque les secrets dans les réponses (onglet Claude de l'interface)", "Mask secrets in responses (Claude tab of the interface)")),
+                    flag("lock-config", tr!("Refuse les changements de configuration et l'écriture des fichiers de configuration et de code (propriétés, op, mods…)", "Refuse configuration changes and writing configuration and code files (properties, op, mods…)")),
+                    flag("lock-console", tr!("Refuse les commandes console et l'arrêt des serveurs", "Refuse console commands and stopping servers")),
+                    flag("lock-files", tr!("Refuse l'écriture, la création et la suppression de fichiers", "Refuse writing, creating and deleting files")),
+                ]),
         )
         .subcommand(
             Command::new("register-claude")
@@ -651,6 +647,7 @@ fn main() -> anyhow::Result<()> {
                 redact: m.get_flag("redact"),
                 config: m.get_flag("lock-config"),
                 console: m.get_flag("lock-console"),
+                files: m.get_flag("lock-files"),
             },
         ),
         Some(("register-claude", m)) => register_claude(remote_name.as_deref(), m.get_flag("safe")),

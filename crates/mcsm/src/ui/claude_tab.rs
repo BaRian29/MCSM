@@ -159,6 +159,7 @@ fn send(app: &mut App, ctx: &egui::Context, prompt: String) {
         mcp_config: paths.data_dir.join("claude-mcp.json"),
         mcp_args: tab_mcp_args(
             remote.as_deref(),
+            global.claude_file_access,
             global.claude_config_access,
             global.claude_console_access,
         ),
@@ -424,13 +425,19 @@ fn claude_workdir(paths: &mcsm_core::paths::Paths) -> PathBuf {
 /// Arguments de `mcsm mcp` pour l'onglet Claude : `--redact` (secrets masqués dans tout ce
 /// que l'onglet lit) et, selon les cases, `--lock-config` (ni outils de configuration ni
 /// écriture des propriétés, listes d'op, datapacks, mods… même avec « Fichiers ») et
-/// `--lock-console`. Le serveur MCP applique ces verrous lui-même, en plus des outils
+/// `--lock-console`, `--lock-files` (aucune écriture de fichier). Le serveur MCP applique ces verrous lui-même, en plus des outils
 /// interdits passés à Claude.
-fn tab_mcp_args(remote: Option<&str>, config_access: bool, console_access: bool) -> Vec<String> {
+fn tab_mcp_args(
+    remote: Option<&str>,
+    file_access: bool,
+    config_access: bool,
+    console_access: bool,
+) -> Vec<String> {
     let locks = crate::mcp::Locks {
         redact: true,
         config: !config_access,
         console: !console_access,
+        files: !file_access,
     };
     std::iter::once("mcp")
         .chain(locks.args())
@@ -448,14 +455,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn files_are_locked_by_mcsm_itself_unless_allowed() {
+        // Sans la case « Fichiers », le serveur MCP refuse lui-même l'écriture : la liste
+        // d'outils interdits passée à Claude Code ne doit pas être la seule barrière.
+        let args = tab_mcp_args(None, false, true, true);
+        assert!(args.iter().any(|a| a == "--lock-files"), "{args:?}");
+        assert!(
+            !tab_mcp_args(None, true, true, true)
+                .iter()
+                .any(|a| a == "--lock-files")
+        );
+    }
+
+    #[test]
     fn lock_config_unless_allowed() {
         assert_eq!(
-            tab_mcp_args(None, false, false),
+            tab_mcp_args(None, true, false, false),
             ["mcp", "--redact", "--lock-config", "--lock-console"]
         );
-        assert_eq!(tab_mcp_args(None, true, true), ["mcp", "--redact"]);
+        assert_eq!(tab_mcp_args(None, true, true, true), ["mcp", "--redact"]);
         assert_eq!(
-            tab_mcp_args(Some("salon"), false, true),
+            tab_mcp_args(Some("salon"), true, false, true),
             ["mcp", "--redact", "--lock-config", "--remote", "salon"]
         );
     }

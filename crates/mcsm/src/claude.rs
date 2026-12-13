@@ -188,7 +188,7 @@ pub fn write_mcp_config(path: &Path, exe: &Path, args: &[String]) -> std::io::Re
 /// passent que par MCSM : confinés au dossier du serveur, versions précédentes historisées).
 /// Les outils des cases « Console » et « Configuration » sont ceux des verrous du serveur
 /// MCP ([`crate::mcp::CONSOLE_TOOLS`], [`crate::mcp::CONFIG_TOOLS`]).
-const FILE_TOOLS: [&str; 4] = ["write_file", "edit_file", "delete_file", "add_content_file"];
+use crate::mcp::FILE_TOOLS;
 
 /// Toujours interdits : l'onglet n'agit que par MCSM. Même si les réglages personnels de
 /// Claude Code autorisent ces outils, une consigne cachée dans un log ne doit pas pouvoir
