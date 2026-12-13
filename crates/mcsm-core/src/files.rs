@@ -87,6 +87,10 @@ const SECRET_FILES: [&str; 2] = ["auth.enc", "auth.key"];
 pub fn is_secret(rel: &Path) -> bool {
     rel.file_name()
         .is_some_and(|n| SECRET_FILES.iter().any(|s| n == *s))
+        // Horizon y range l'adresse et le jeton de son contrôle local pendant qu'il tourne.
+        || crate::fsutil::normal_parts(rel)
+            .first()
+            .is_some_and(|first| first == ".horizon")
 }
 
 /// Résout `rel` dans `root` en refusant toute sortie, y compris par lien symbolique.

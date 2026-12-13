@@ -258,7 +258,8 @@ impl FlavorKind {
         match self {
             Self::Fabric | Self::Forge | Self::NeoForge | Self::Hytale => Some(ContentKind::Mods),
             Self::Paper => Some(ContentKind::Plugins),
-            Self::Vanilla | Self::Horizon | Self::Custom => None,
+            Self::Horizon => Some(ContentKind::HorizonMods),
+            Self::Vanilla | Self::Custom => None,
         }
     }
 
@@ -287,6 +288,8 @@ impl fmt::Display for FlavorKind {
 pub enum ContentKind {
     Mods,
     Plugins,
+    /// Mods Horizon (`.hmod`), activés dans `horizon-mods.txt`.
+    HorizonMods,
 }
 
 impl ContentKind {
@@ -296,6 +299,7 @@ impl ContentKind {
         match self {
             Self::Mods => "mods",
             Self::Plugins => "plugins",
+            Self::HorizonMods => "horizon-mods",
         }
     }
 
@@ -303,7 +307,7 @@ impl ContentKind {
     #[must_use]
     pub const fn modrinth_type(self) -> &'static str {
         match self {
-            Self::Mods => "mod",
+            Self::Mods | Self::HorizonMods => "mod",
             Self::Plugins => "plugin",
         }
     }

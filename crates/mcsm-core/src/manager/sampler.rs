@@ -19,6 +19,27 @@ pub(super) struct StorageSample {
     usage: metrics::Storage,
 }
 
+/// Processus dont MCSM mesure et épingle les ressources. `horizon-server run` n'est qu'un
+/// superviseur : le jeu tourne dans son processus enfant (`horizon-client`).
+fn measured_pid(config: &crate::model::ServerConfig, pid: u32) -> u32 {
+    if !matches!(config.flavor, crate::model::Flavor::Horizon { .. }) {
+        return pid;
+    }
+    let children =
+        std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
+    let children: Vec<u32> = children
+        .split_whitespace()
+        .filter_map(|c| c.parse().ok())
+        .collect();
+    let comm = |p: u32| std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap_or_default();
+    children
+        .iter()
+        .copied()
+        .find(|c| comm(*c).trim() == "horizon-client")
+        .or_else(|| children.first().copied())
+        .unwrap_or(pid)
+}
+
 impl Manager {
     /// Thread d'échantillonnage des ressources (toutes les 2 s ; stockage toutes les 2 min).
     pub(super) fn spawn_sampler(&self) {
@@ -72,7 +93,7 @@ impl Manager {
             lock(&self.registry)
                 .iter()
                 .filter_map(|(id, e)| {
-                    let pid = self.read_runtime(id, Runtime::pid)?;
+                    let pid = measured_pid(&e.config, self.read_runtime(id, Runtime::pid)?);
                     // Le chemin Java ne sert qu'à créer un nouveau suivi (jcmd).
                     let known = lock(&self.trackers).get(id).is_some_and(|t| t.pid() == pid);
                     let java = if known {
@@ -150,7 +171,10 @@ impl Manager {
         if let Some(e) = lock(&self.registry).get_mut(&id) {
             e.config.cpu = entry.config.cpu.clone();
         }
-        if let Some(pid) = self.read_runtime(&id, Runtime::pid) {
+        if let Some(pid) = self
+            .read_runtime(&id, Runtime::pid)
+            .map(|pid| measured_pid(&entry.config, pid))
+        {
             let list = topology::format_cpu_list(entry.config.cpu.cores().unwrap_or(&online));
             let out = Command::new("taskset")
                 .args(["-a", "-p", "-c", &list, &pid.to_string()])

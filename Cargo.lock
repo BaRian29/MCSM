@@ -2051,6 +2051,7 @@ version = "1.4.0"
 dependencies = [
  "argon2",
  "base64",
+ "blake2",
  "dirs",
  "getrandom 0.4.4",
  "jiff",

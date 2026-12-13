@@ -458,6 +458,16 @@ fn config_mtime(paths: &Paths) -> Option<SystemTime> {
         .ok()
 }
 
+/// Lit un petit fichier de configuration d'un serveur (vide s'il est absent).
+pub(crate) fn read_config_file(dir: &Path, name: &str) -> Result<String> {
+    config::read_config(dir, name)
+}
+
+/// Écrit un petit fichier de configuration d'un serveur (atomique, sans suivre de lien).
+pub(crate) fn write_config_file(dir: &Path, name: &str, text: &str) -> Result<()> {
+    config::write_config(dir, name, text)
+}
+
 fn is_hytale(entry: &Entry) -> bool {
     entry.config.flavor.kind().game() == Game::Hytale
 }

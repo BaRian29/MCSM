@@ -452,7 +452,13 @@ impl Toolkit {
             return Ok(());
         }
         // `sign-in` écrit le lien et le code sur sa sortie d'erreur, puis attend la connexion.
-        self.run(&["account", "sign-in"], step)?;
+        self.run(&["account", "sign-in"], step).map_err(|e| match &e {
+            Error::Installer { tail, .. } if tail.contains("expired") => invalid(
+                "le code de connexion Microsoft a expiré (environ 15 minutes) : relance l'opération et entre le nouveau code",
+                "the Microsoft sign-in code expired (about 15 minutes): start the operation again and enter the new code",
+            ),
+            _ => e,
+        })?;
         if self.has_owner()? {
             Ok(())
         } else {

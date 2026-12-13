@@ -107,3 +107,20 @@ fn port_is_moved_in_server_section_only_keeping_comments() {
     );
     assert_eq!(with_port("[world]\nport = 1\n", 2), None);
 }
+
+#[test]
+fn horizon_control_files_are_out_of_reach_of_file_tools() {
+    for path in [
+        ".horizon/api.json",
+        ".horizon/engine.json",
+        "./.horizon/api.json",
+    ] {
+        assert!(
+            crate::files::is_secret(std::path::Path::new(path)),
+            "{path}"
+        );
+    }
+    assert!(!crate::files::is_secret(std::path::Path::new(
+        "config/horizon.toml"
+    )));
+}

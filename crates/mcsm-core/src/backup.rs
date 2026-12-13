@@ -26,7 +26,7 @@ const PINNED_FILE: &str = "pinned.txt";
 pub(crate) const MAX_RESTORE_FILES: usize = 2_000_000;
 
 /// Dossiers et fichiers régénérables ignorés (premier élément du chemin relatif).
-const SKIP: [&str; 13] = [
+const SKIP: [&str; 16] = [
     // Minecraft
     "libraries",
     "versions",
@@ -42,6 +42,11 @@ const SKIP: [&str; 13] = [
     "HytaleServer.aot",
     "hytale-backups",
     ".cache",
+    // Horizon : état du processus en cours (adresse et jeton de son contrôle), cache
+    // régénéré au démarrage, rapports de performance.
+    ".horizon",
+    ".horizon-cache",
+    "reports",
 ];
 
 /// Le chemin relatif est-il ignoré ?
@@ -91,7 +96,10 @@ pub(crate) fn migratable(rel: &Path) -> bool {
                     | ".git"
                     | ".ssh"
                     | ".env"
+                    | ".horizon"
+                    | ".horizon-cache"
             )
+            || name.starts_with(".attach_pid")
             || name.starts_with("auth.enc.")
             || name.starts_with("auth.key.")
     })
