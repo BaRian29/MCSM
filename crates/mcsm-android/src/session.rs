@@ -147,7 +147,13 @@ impl Session {
     }
 }
 
-pub fn show(s: &mut Session, ui: &mut egui::Ui, toasts: &mut Toasts, back: bool) -> Nav {
+pub fn show(
+    s: &mut Session,
+    ui: &mut egui::Ui,
+    toasts: &mut Toasts,
+    back: bool,
+    received: &mut Option<crate::pack::PackFile>,
+) -> Nav {
     let ctx = ui.ctx().clone();
     s.tick(&ctx, toasts);
     // Retour : referme d'abord le menu des sections s'il est ouvert.
@@ -196,11 +202,16 @@ pub fn show(s: &mut Session, ui: &mut egui::Ui, toasts: &mut Toasts, back: bool)
             });
             jobs_bar(ui, s);
         });
-    show_page(s, ui, &ctx);
+    show_page(s, ui, &ctx, received);
     nav
 }
 
-fn show_page(s: &mut Session, ui: &mut egui::Ui, ctx: &egui::Context) {
+fn show_page(
+    s: &mut Session,
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    received: &mut Option<crate::pack::PackFile>,
+) {
     let role = s.role();
     let creating = s.creating();
     let features = s.grant.value().map_or(&[][..], |g| g.features.as_slice());
@@ -254,6 +265,9 @@ fn show_page(s: &mut Session, ui: &mut egui::Ui, ctx: &egui::Context) {
             }
         }
         Page::Servers => {
+            if received_card(s, ui, role, creating, received) {
+                return;
+            }
             let error = s
                 .grant
                 .error()
@@ -268,6 +282,73 @@ fn show_page(s: &mut Session, ui: &mut egui::Ui, ctx: &egui::Context) {
             );
         }
     }
+}
+
+/// Modpack ouvert avec MCSM : proposé sur la liste des serveurs du PC ouvert.
+/// Vrai si l'assistant vient de s'ouvrir avec ce modpack.
+fn received_card(
+    s: &mut Session,
+    ui: &mut egui::Ui,
+    role: Option<Role>,
+    creating: bool,
+    received: &mut Option<crate::pack::PackFile>,
+) -> bool {
+    let Some(pack) = received.as_ref() else {
+        return false;
+    };
+    let can = role.is_some_and(|r| r.allows_op("create_server"));
+    let (mut open, mut dismiss) = (false, false);
+    egui::Panel::top("received_pack")
+        .frame(
+            egui::Frame::new()
+                .fill(theme::BG)
+                .inner_margin(egui::Margin::same(10)),
+        )
+        .show(ui, |ui| {
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(trf!(
+                        "📦 Modpack reçu : {}",
+                        "📦 Modpack received: {}",
+                        pack.info.name
+                    ))
+                    .strong(),
+                );
+                ui.label(theme::muted(format!(
+                    "Minecraft {} · {}",
+                    pack.info.mc_version,
+                    pack.size_label()
+                )));
+                ui.horizontal_wrapped(|ui| {
+                    if can {
+                        open = ui
+                            .add_enabled(
+                                !creating,
+                                theme::primary(tr!(
+                                    "Créer un serveur avec ce modpack",
+                                    "Create a server with this modpack"
+                                )),
+                            )
+                            .clicked();
+                    } else if role.is_some() {
+                        ui.label(theme::muted(tr!(
+                            "Il faut un code Admin sur ce PC pour créer un serveur.",
+                            "Creating a server on this PC needs an Admin code."
+                        )));
+                    }
+                    dismiss = ui.button(tr!("Ignorer", "Dismiss")).clicked();
+                });
+            });
+        });
+    if dismiss {
+        *received = None;
+    } else if open && let Some(pack) = received.take() {
+        s.form = Some(Box::new(Wizard::with_pack(pack)));
+        s.page = Page::Create;
+        return true;
+    }
+    false
 }
 
 /// Le code de ce téléphone a été révoqué : on propose de l'oublier.
@@ -486,7 +567,7 @@ mod tests {
     fn back_while_checking_role_leaves_the_hidden_draft_intact() {
         let (ctx, mut session, mut toasts) = submit_then_fail(true);
         let labels = frame(&ctx, vec![], |ui| {
-            show(&mut session, ui, &mut toasts, true);
+            show(&mut session, ui, &mut toasts, true, &mut None);
         });
         assert!(
             labels.iter().any(|(t, _)| t == tr!("‹ Hôtes", "‹ Hosts")),
@@ -495,7 +576,7 @@ mod tests {
         session.grant = Live::loaded(HostSession::local());
         session.servers = Live::loaded(vec![]);
         tap(&ctx, tr!("Créer un serveur", "Create a server"), |ui| {
-            show(&mut session, ui, &mut toasts, false);
+            show(&mut session, ui, &mut toasts, false, &mut None);
         });
         assert_draft_visible(&ctx, &mut session, &mut toasts);
     }
@@ -509,7 +590,7 @@ mod tests {
         s.jobs = Live::loaded(Vec::new());
         let mut toasts = Toasts::default();
         let mut render = |ui: &mut egui::Ui| {
-            show(&mut s, ui, &mut toasts, false);
+            show(&mut s, ui, &mut toasts, false, &mut None);
         };
         for label in [
             tr!("Créer un serveur", "Create a server"),
@@ -539,7 +620,7 @@ mod tests {
         if reopen {
             // Le résultat de l'installation peut précéder la réponse de WhoAmI.
             let pending = frame(&ctx, vec![], |ui| {
-                show(&mut s, ui, &mut toasts, false);
+                show(&mut s, ui, &mut toasts, false, &mut None);
             });
             assert!(!pending.iter().any(|(t, _)| t == "Essai"));
         }
@@ -548,7 +629,7 @@ mod tests {
 
     fn assert_draft_visible(ctx: &egui::Context, session: &mut Session, toasts: &mut Toasts) {
         let labels = frame(ctx, Vec::new(), |ui| {
-            show(session, ui, toasts, false);
+            show(session, ui, toasts, false, &mut None);
         });
         assert!(
             labels.iter().any(|(t, _)| t == "Essai"),

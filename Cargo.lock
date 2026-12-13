@@ -2033,13 +2033,16 @@ dependencies = [
 name = "mcsm-android"
 version = "1.4.0"
 dependencies = [
+ "base64",
  "eframe",
  "egui",
+ "jni",
  "mcsm-core",
  "mcsm-widgets",
  "serde",
  "thiserror 2.0.21",
  "winit",
+ "zip",
 ]
 
 [[package]]
@@ -2069,6 +2072,7 @@ version = "1.4.0"
 dependencies = [
  "egui",
  "mcsm-core",
+ "serde",
  "serde_json",
 ]
 

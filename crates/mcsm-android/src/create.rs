@@ -14,6 +14,7 @@ use mcsm_core::modrinth::Hit;
 use mcsm_core::tr;
 
 use crate::host::Host;
+use crate::pack::PackFile;
 use crate::task::Live;
 use crate::theme;
 
@@ -32,6 +33,81 @@ enum Source {
     Minecraft(Minecraft),
     Hytale(Patchline),
     Modpack(Modpack),
+    File(FilePack),
+}
+
+/// `.mrpack` reçu par « Ouvrir avec MCSM », ou téléchargé depuis un lien par le téléphone.
+#[derive(Default)]
+struct FilePack {
+    url: String,
+    task: mcsm_widgets::Task<PackFile>,
+    pack: Option<PackFile>,
+    error: Option<String>,
+}
+
+impl FilePack {
+    /// Vrai quand un modpack lisible est prêt.
+    fn show(&mut self, ui: &mut egui::Ui) -> bool {
+        match self.task.take() {
+            Some(Ok(pack)) => {
+                self.pack = Some(pack);
+                self.error = None;
+            }
+            Some(Err(error)) => self.error = Some(error),
+            None => {}
+        }
+        ui.heading(tr!("Fichier .mrpack", ".mrpack file"));
+        if let Some(pack) = &self.pack {
+            ui.label(RichText::new(&pack.info.name).strong());
+            ui.label(format!(
+                "{} · Minecraft {} · {}",
+                pack.info.version,
+                pack.info.mc_version,
+                pack.size_label()
+            ));
+            ui.label(theme::muted(&pack.file_name));
+            if ui
+                .button(tr!("Choisir un autre fichier", "Choose another file"))
+                .clicked()
+            {
+                self.pack = None;
+            }
+            return self.pack.is_some();
+        }
+        ui.label(tr!(
+            "Depuis Fichiers ou les téléchargements du navigateur, ouvre le .mrpack avec MCSM (ou Partager → MCSM). Si MCSM était déjà ouvert, ferme-le d'abord depuis les applications récentes : Android ne lui transmet le fichier qu'au lancement.",
+            "From Files or the browser downloads, open the .mrpack with MCSM (or Share → MCSM). If MCSM was already open, close it first from recent apps: Android only hands it the file at launch."
+        ));
+        ui.add_space(6.0);
+        ui.label(tr!(
+            "Ou colle le lien de téléchargement (https) : le téléphone le télécharge puis l'envoie au PC.",
+            "Or paste the download link (https): the phone downloads it, then sends it to the PC."
+        ));
+        ui.add(
+            egui::TextEdit::singleline(&mut self.url)
+                .hint_text("https://…/pack.mrpack")
+                .desired_width(f32::INFINITY),
+        );
+        let running = self.task.is_running();
+        let url = self.url.trim().to_owned();
+        if ui
+            .add_enabled(
+                !running && url.starts_with("https://"),
+                theme::button(tr!("Télécharger", "Download")),
+            )
+            .clicked()
+        {
+            self.error = None;
+            self.task = mcsm_widgets::Task::spawn(ui.ctx(), move || PackFile::download(&url));
+        }
+        if running {
+            ui.spinner();
+        }
+        if let Some(error) = &self.error {
+            ui.label(RichText::new(error).color(theme::ERR));
+        }
+        false
+    }
 }
 
 #[derive(Default)]
@@ -80,6 +156,16 @@ struct Draft {
 }
 
 impl Wizard {
+    /// Assistant ouvert sur un `.mrpack` reçu au lancement.
+    pub fn with_pack(pack: PackFile) -> Self {
+        Self {
+            draft: Some(Draft::new(Source::File(FilePack {
+                pack: Some(pack),
+                ..FilePack::default()
+            }))),
+        }
+    }
+
     /// Retour à l'étape précédente ; faux pour refermer l'assistant.
     pub fn back(&mut self) -> bool {
         let Some(draft) = &mut self.draft else {
@@ -150,15 +236,26 @@ fn choose(ui: &mut egui::Ui) -> Option<Source> {
         return Some(Source::Hytale(Patchline::Release));
     }
     ui.separator();
-    choice(
+    if choice(
         ui,
         tr!("Modpack Modrinth", "Modrinth modpack"),
         tr!(
             "Rechercher un modpack Minecraft compatible serveur.",
             "Find a server-compatible Minecraft modpack."
         ),
+    ) {
+        return Some(Source::Modpack(Modpack::default()));
+    }
+    ui.separator();
+    choice(
+        ui,
+        tr!("Fichier .mrpack", ".mrpack file"),
+        tr!(
+            "Un modpack reçu sur le téléphone, ou un lien de téléchargement.",
+            "A modpack received on the phone, or a download link."
+        ),
     )
-    .then(|| Source::Modpack(Modpack::default()))
+    .then(|| Source::File(FilePack::default()))
 }
 
 impl Draft {
@@ -183,6 +280,7 @@ impl Draft {
                 return;
             }
             Source::Minecraft(mc) => mc.show(ui, host),
+            Source::File(file) => file.show(ui),
             Source::Hytale(channel) => {
                 ui.heading("Hytale");
                 ui.label(tr!("Canal de mise à jour", "Update channel"));
@@ -213,7 +311,7 @@ impl Draft {
     fn settings(&mut self, ui: &mut egui::Ui) -> Option<Request> {
         ui.heading(tr!("Réglages du serveur", "Server settings"));
         let hytale = matches!(self.source, Source::Hytale(_));
-        let modpack = matches!(self.source, Source::Modpack(_));
+        let modpack = matches!(self.source, Source::Modpack(_) | Source::File(_));
         self.source.summary(ui);
         ui.label(tr!("Nom", "Name"));
         let hint = if modpack {
@@ -307,6 +405,14 @@ impl Draft {
                     install_java: self.install_java,
                 });
             }
+            Source::File(file) => {
+                return Some(file.pack.as_ref()?.request(
+                    (!name.is_empty()).then(|| name.to_owned()),
+                    self.memory_mb,
+                    self.eula,
+                    self.install_java,
+                ));
+            }
             Source::Minecraft(mc) => (
                 mc.version.clone(),
                 FlavorRequest::from_kind(mc.flavor, mc.loader.clone())?,
@@ -344,6 +450,12 @@ impl Source {
             }
             Self::Hytale(p) => {
                 ui.label(format!("Hytale · {}", p.label()));
+            }
+            Self::File(file) => {
+                if let Some(pack) = &file.pack {
+                    ui.label(RichText::new(&pack.info.name).strong());
+                    ui.label(format!("Minecraft {}", pack.info.mc_version));
+                }
             }
         }
     }

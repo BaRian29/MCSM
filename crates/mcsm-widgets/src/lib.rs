@@ -1,5 +1,7 @@
 //! Composants communs aux deux interfaces. Le client gère les requêtes en arrière-plan.
 
+mod files;
+pub use files::Files;
 mod task;
 mod updates;
 pub use updates::Updates;

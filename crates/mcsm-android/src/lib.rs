@@ -12,6 +12,9 @@ mod host;
 mod hosts;
 mod hytale;
 mod insets;
+#[cfg(target_os = "android")]
+mod intent;
+mod pack;
 mod resources;
 mod schedule;
 mod server;
@@ -42,6 +45,7 @@ extern "Rust" fn android_main(android: winit::platform::android::activity::Andro
             bottom: r.bottom,
         }
     }));
+    let received = intent::received(&android);
     let options = eframe::NativeOptions {
         android_app: Some(android),
         ..eframe::NativeOptions::default()
@@ -50,7 +54,13 @@ extern "Rust" fn android_main(android: winit::platform::android::activity::Andro
     let _ = eframe::run_native(
         "MCSM",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, &data_dir, safe_area)))),
+        Box::new(move |cc| {
+            let mut app = App::new(cc, &data_dir, safe_area);
+            if let Some(file) = received {
+                app.receive(file);
+            }
+            Ok(Box::new(app))
+        }),
     );
 }
 
@@ -82,9 +92,25 @@ pub fn run_desktop() -> eframe::Result {
             .with_inner_size([400.0, 820.0]),
         ..eframe::NativeOptions::default()
     };
+    // `MCSM_PREVIEW_MRPACK=chemin` simule un fichier ouvert avec MCSM.
+    let received = std::env::var_os("MCSM_PREVIEW_MRPACK").map(|path| {
+        let path = std::path::PathBuf::from(path);
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        std::fs::read(&path)
+            .map(|bytes| (name, bytes))
+            .map_err(|e| e.to_string())
+    });
     eframe::run_native(
         "mcsm-mobile",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, &data_dir, safe_area)))),
+        Box::new(move |cc| {
+            let mut app = App::new(cc, &data_dir, safe_area);
+            if let Some(file) = received {
+                app.receive(file);
+            }
+            Ok(Box::new(app))
+        }),
     )
 }

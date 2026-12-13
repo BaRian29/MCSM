@@ -82,6 +82,7 @@ enum Tab {
     Content,
     Backups,
     Schedule,
+    Files,
 }
 
 /// Bouton « burger » (trois traits, dessinés : aucune police requise).
@@ -131,7 +132,7 @@ fn section_menu(ui: &mut egui::Ui, current: Tab) -> Option<Tab> {
 }
 
 impl Tab {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Console,
         Self::Players,
         Self::Resources,
@@ -139,6 +140,7 @@ impl Tab {
         Self::Content,
         Self::Backups,
         Self::Schedule,
+        Self::Files,
     ];
 
     fn label(self) -> &'static str {
@@ -150,6 +152,7 @@ impl Tab {
             Self::Content => "Mods",
             Self::Backups => tr!("Sauvegardes", "Backups"),
             Self::Schedule => tr!("Planning", "Schedule"),
+            Self::Files => tr!("Fichiers", "Files"),
         }
     }
 }
@@ -211,6 +214,7 @@ pub struct ServerView {
     confirm: Option<Confirm>,
     /// Suppression du serveur en cours de confirmation.
     delete: Option<DeleteForm>,
+    files: mcsm_widgets::Files,
     backup_state: crate::backups::State,
     schedule_state: crate::schedule::State,
 }
@@ -238,6 +242,7 @@ impl ServerView {
             cpu_selection: None,
             confirm: None,
             delete: None,
+            files: mcsm_widgets::Files::default(),
             backup_state: crate::backups::State::default(),
             schedule_state: crate::schedule::State::default(),
         }
@@ -273,7 +278,8 @@ impl ServerView {
             .tick(ctx, move || h.call(&Request::ServerInfo { server }));
         match self.tab {
             Tab::Console => self.console.tick(ctx, host, &self.id),
-            Tab::Players => {} // Chargé dans la vue, selon les fonctions de l’hôte.
+            // Chargés dans la vue (fonctions de l'hôte, composant partagé avec le PC).
+            Tab::Players | Tab::Files => {}
             Tab::Resources => {
                 let (h, server) = (host.clone(), self.id.clone());
                 self.metrics.tick(ctx, move || {
@@ -454,6 +460,13 @@ pub fn show(
                         error: view.schedule.error().map(String::as_str),
                     };
                     crate::schedule::show(ui, ops, &tab, &mut view.schedule_state);
+                }
+                Tab::Files => {
+                    let link = ops.host.link();
+                    view.files
+                        .show(ui, &view.id, ops.can("write_file"), move |req| {
+                            link.call_dedicated(&req)
+                        });
                 }
             }
         });
