@@ -61,13 +61,7 @@ pub(super) fn install(
 ///
 /// # Errors
 /// Lecture du dossier ou index indisponible.
-pub(super) fn updates(dir: &Path) -> Result<UpdateReport> {
-    let index = horizon_mods::index()?;
-    updates_with(dir, &index)
-}
-
-fn updates_with(dir: &Path, index: &Index) -> Result<UpdateReport> {
-    disable_revoked(dir, index)?;
+pub(super) fn report(dir: &Path, index: &Index) -> Result<UpdateReport> {
     let mut report = UpdateReport {
         checked_at: jiff::Timestamp::now().as_second(),
         ..UpdateReport::default()
@@ -235,13 +229,56 @@ mod tests {
         crate::registry::save_config(&server, &config).unwrap();
         let manager = crate::Manager::load(paths).unwrap();
         horizon_mods::set_cached_index(index(true));
-        manager.start("hz").unwrap();
         let disabled = server
             .join(horizon_mods::DIR)
             .join("flesh_to_leather-1.0.0.hmod.disabled");
+        // Pendant une opération sur les mods, le démarrage n'écrit pas dans leur dossier.
+        let (id, _) = manager.entry("hz").unwrap();
+        let busy =
+            crate::manager::storage::ServerGuard::take(&manager.content_writes, &id).unwrap();
+        manager.start("hz").unwrap();
+        let touched = disabled.is_file();
+        manager.kill("hz").unwrap();
+        assert!(
+            !touched,
+            "dossier des mods modifié pendant une opération en cours"
+        );
+        drop(busy);
+        while manager.state(&id).is_alive() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        manager.start("hz").unwrap();
         let started = disabled.is_file();
         manager.kill("hz").unwrap();
         assert!(started, "le mod retiré était encore actif au démarrage");
+    }
+
+    #[test]
+    fn checking_updates_never_writes_while_a_mod_operation_holds_the_folder() {
+        let (_root, manager, server) = crate::manager::tests::test_server();
+        let (id, mut entry) = manager.entry("test").unwrap();
+        entry.config.flavor = crate::model::Flavor::Horizon {
+            tag: "nightly-x".into(),
+            previous: None,
+        };
+        crate::registry::save_config(&server, &entry.config).unwrap();
+        manager.rescan();
+        let dir = server.join(horizon_mods::DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("flesh_to_leather-1.0.0.hmod"), HMOD).unwrap();
+        horizon_mods::set_cached_index(index(true));
+        // Une installation ou une mise à jour tient le dossier des mods.
+        let busy =
+            crate::manager::storage::ServerGuard::take(&manager.content_writes, &id).unwrap();
+        // N'importe quel code (Lecture compris) peut chercher les mises à jour.
+        manager.content_updates("test", false).unwrap();
+        assert!(
+            dir.join("flesh_to_leather-1.0.0.hmod").is_file(),
+            "fichier renommé pendant une opération en cours"
+        );
+        drop(busy);
+        manager.content_updates("test", false).unwrap();
+        assert!(dir.join("flesh_to_leather-1.0.0.hmod.disabled").is_file());
     }
 
     #[test]
@@ -251,10 +288,14 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("flesh_to_leather-1.0.0.hmod"), HMOD).unwrap();
         // Rien de retiré : rien ne change.
-        updates_with(&dir, &index(false)).unwrap();
+        assert_eq!(
+            disable_revoked(&dir, &index(false)).unwrap(),
+            Vec::<String>::new()
+        );
         assert!(dir.join("flesh_to_leather-1.0.0.hmod").is_file());
         // Retiré par le registre : désactivé, comme le fait le lanceur d'Horizon.
-        let report = updates_with(&dir, &index(true)).unwrap();
+        assert_eq!(disable_revoked(&dir, &index(true)).unwrap().len(), 1);
+        let report = report(&dir, &index(true)).unwrap();
         assert!(!dir.join("flesh_to_leather-1.0.0.hmod").exists());
         assert!(dir.join("flesh_to_leather-1.0.0.hmod.disabled").is_file());
         assert_eq!(report.updates, []);

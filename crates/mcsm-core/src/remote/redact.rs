@@ -774,6 +774,25 @@ mod tests {
     }
 
     #[test]
+    fn horizon_settings_file_secrets_are_masked_for_limited_codes() {
+        let content = "[server]\nmotd = \"Salut\"\n\n[api]\nbind = \"\"\ntoken = \"s3cr3t-api-token-123456\"   # 16 characters or more\n\n[discord]\nenabled = true\nwebhook = \"https://discord.com/api/webhooks/123/abcDEF\"\n\n[properties]\nrcon.password = \"hunter2hunter2\"\nmanagement-server-secret = \"XYZXYZXYZXYZXYZXYZXYZXYZXYZXYZXYZXYZXYZX\"\n";
+        let mut resp =
+            json!({"ok": true, "data": {"path": "server.toml", "size": 1, "content": content}});
+        for_limited_role(
+            &Request::ReadFile {
+                server: "hz".into(),
+                path: "server.toml".into(),
+            },
+            &mut resp,
+        );
+        let text = resp["data"]["content"].as_str().unwrap();
+        for secret in ["s3cr3t-api-token", "abcDEF", "hunter2", "XYZXYZ"] {
+            assert!(!text.contains(secret), "{secret} : {text}");
+        }
+        assert!(text.contains("motd = \"Salut\""), "{text}");
+    }
+
+    #[test]
     fn microsoft_sign_in_codes_are_hidden_from_limited_codes() {
         // Celui qui saisit le premier le code lie son compte Microsoft au lanceur Horizon de
         // l'hôte : comme pour Hytale, seuls les codes Admin le voient.

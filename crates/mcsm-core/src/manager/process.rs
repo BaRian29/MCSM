@@ -164,7 +164,7 @@ impl Manager {
         }
         let (mut cmd, program, banner) = self.command_and_banner(&entry)?;
         // Horizon : un mod retiré du registre ne doit pas être chargé (comme le lanceur).
-        let revoked = Self::disable_revoked_at_start(&entry);
+        let revoked = self.disable_revoked_at_start(&id, &entry);
         // Tenu jusqu'au passage à `Starting` : une sauvegarde ou une restauration ne peut pas
         // commencer entre cette vérification et le lancement (voir `restore_backup`).
         let busy = lock(&self.backups_running);

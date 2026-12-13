@@ -216,11 +216,16 @@ impl Manager {
 
     /// Au démarrage d'un serveur Horizon : désactive les mods que le registre a retirés,
     /// d'après l'index déjà en mémoire (aucune attente réseau). Un message par mod.
-    pub(super) fn disable_revoked_at_start(entry: &Entry) -> Vec<String> {
+    pub(super) fn disable_revoked_at_start(&self, id: &ServerId, entry: &Entry) -> Vec<String> {
         let Some(index) = is_horizon(entry)
             .then(crate::horizon_mods::cached_index)
             .flatten()
         else {
+            return Vec::new();
+        };
+        // Une installation ou une mise à jour tient le dossier : elle n'est pas interrompue
+        // (le mod retiré sera désactivé au prochain démarrage ou à la prochaine recherche).
+        let Ok(_busy) = ServerGuard::take(&self.content_writes, id) else {
             return Vec::new();
         };
         let dir = entry.dir.join(crate::horizon_mods::DIR);
@@ -298,7 +303,13 @@ impl Manager {
         let ContentDir { id, entry, dir, .. } = self.content_dir(key)?;
         if is_horizon(&entry) {
             // L'index du registre est déjà gardé une heure en mémoire.
-            return horizon_content::updates(&dir);
+            let index = crate::horizon_mods::index()?;
+            // Désactiver un mod retiré écrit dans le dossier : seulement s'il est libre (une
+            // installation ou une mise à jour peut le tenir), jamais pendant leur travail.
+            if let Ok(_busy) = ServerGuard::take(&self.content_writes, &id) {
+                horizon_content::disable_revoked(&dir, &index)?;
+            }
+            return horizon_content::report(&dir, &index);
         }
         no_modrinth_for_hytale(&entry)?;
         let listing = format!(
