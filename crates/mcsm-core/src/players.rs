@@ -176,17 +176,17 @@ impl PlayerAction {
         let command = match (self, game) {
             (Self::Kick, _) => "kick",
             (Self::Ban, _) => "ban",
-            (Self::Unban, Game::Minecraft) => "pardon",
+            (Self::Unban, Game::Minecraft | Game::Horizon) => "pardon",
             (Self::Unban, Game::Hytale) => "unban",
-            (Self::Op, Game::Minecraft) => "op",
+            (Self::Op, Game::Minecraft | Game::Horizon) => "op",
             (Self::Op, Game::Hytale) => "op add",
-            (Self::Deop, Game::Minecraft) => "deop",
+            (Self::Deop, Game::Minecraft | Game::Horizon) => "deop",
             (Self::Deop, Game::Hytale) => "op remove",
             (Self::WhitelistAdd, _) => "whitelist add",
             (Self::WhitelistRemove, _) => "whitelist remove",
-            (Self::WhitelistOn, Game::Minecraft) => "whitelist on",
+            (Self::WhitelistOn, Game::Minecraft | Game::Horizon) => "whitelist on",
             (Self::WhitelistOn, Game::Hytale) => "whitelist enable",
-            (Self::WhitelistOff, Game::Minecraft) => "whitelist off",
+            (Self::WhitelistOff, Game::Minecraft | Game::Horizon) => "whitelist off",
             (Self::WhitelistOff, Game::Hytale) => "whitelist disable",
         };
         if !self.requires_name() {

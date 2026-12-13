@@ -34,6 +34,10 @@ enum Source {
     Hytale(Patchline),
     Modpack(Modpack),
     File(FilePack),
+    /// Horizon (Minecraft 26.3 en Rust) : vérifier les comptes Minecraft des joueurs ?
+    Horizon {
+        online_mode: bool,
+    },
 }
 
 /// `.mrpack` reçu par « Ouvrir avec MCSM », ou téléchargé depuis un lien par le téléphone.
@@ -178,7 +182,8 @@ impl Wizard {
         true
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, host: &Host) -> Option<Request> {
+    /// `horizon` : l'hôte sait créer des serveurs Horizon.
+    pub fn show(&mut self, ui: &mut egui::Ui, host: &Host, horizon: bool) -> Option<Request> {
         let step = self.draft.as_ref().map(|draft| draft.step);
         egui::CentralPanel::default()
             .frame(
@@ -192,7 +197,7 @@ impl Wizard {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let Some(draft) = &mut self.draft else {
-                            self.draft = choose(ui).map(Draft::new);
+                            self.draft = choose(ui, horizon).map(Draft::new);
                             return None;
                         };
                         match draft.step {
@@ -215,7 +220,7 @@ fn choice(ui: &mut egui::Ui, label: &str, description: &str) -> bool {
     button.clicked()
 }
 
-fn choose(ui: &mut egui::Ui) -> Option<Source> {
+fn choose(ui: &mut egui::Ui, horizon: bool) -> Option<Source> {
     ui.heading(tr!("Nouveau serveur", "New server"));
     if choice(
         ui,
@@ -236,6 +241,21 @@ fn choose(ui: &mut egui::Ui) -> Option<Source> {
         return Some(Source::Hytale(Patchline::Release));
     }
     ui.separator();
+    if horizon
+        && choice(
+            ui,
+            "Horizon",
+            tr!(
+                "Minecraft 26.3 en Rust, sans Java · compte Microsoft qui possède Minecraft requis une fois",
+                "Minecraft 26.3 in Rust, no Java · a Microsoft account that owns Minecraft is needed once"
+            ),
+        )
+    {
+        return Some(Source::Horizon { online_mode: true });
+    }
+    if horizon {
+        ui.separator();
+    }
     if choice(
         ui,
         tr!("Modpack Modrinth", "Modrinth modpack"),
@@ -281,6 +301,34 @@ impl Draft {
             }
             Source::Minecraft(mc) => mc.show(ui, host),
             Source::File(file) => file.show(ui),
+            Source::Horizon { online_mode } => {
+                ui.heading("Horizon");
+                ui.label(tr!(
+                    "MCSM installe sur le PC le lanceur officiel d'Horizon et sa dernière version, vérifiés par la signature d'Horizon.",
+                    "MCSM installs Horizon's official launcher and its latest release on the PC, checked against Horizon's signature."
+                ));
+                ui.label(tr!(
+                    "Horizon ne fournit aucun fichier de Minecraft : la première fois, un lien Microsoft et un code s'affichent dans la tâche. Connecte-toi avec le compte qui possède Minecraft: Java Edition, puis les fichiers 26.3 sont téléchargés chez Mojang.",
+                    "Horizon ships no Minecraft files: the first time, a Microsoft link and a code appear in the job. Sign in with the account that owns Minecraft: Java Edition, then the 26.3 files are downloaded from Mojang."
+                ));
+                ui.checkbox(
+                    online_mode,
+                    tr!(
+                        "Vérifier les comptes Minecraft des joueurs (recommandé)",
+                        "Check players' Minecraft accounts (recommended)"
+                    ),
+                );
+                if !*online_mode {
+                    ui.label(
+                        RichText::new(tr!(
+                            "Hors ligne, n'importe qui peut rejoindre sous n'importe quel pseudo.",
+                            "Offline, anyone can join under any name."
+                        ))
+                        .color(theme::WARN),
+                    );
+                }
+                true
+            }
             Source::Hytale(channel) => {
                 ui.heading("Hytale");
                 ui.label(tr!("Canal de mise à jour", "Update channel"));
@@ -311,6 +359,7 @@ impl Draft {
     fn settings(&mut self, ui: &mut egui::Ui) -> Option<Request> {
         ui.heading(tr!("Réglages du serveur", "Server settings"));
         let hytale = matches!(self.source, Source::Hytale(_));
+        let horizon = matches!(self.source, Source::Horizon { .. });
         let modpack = matches!(self.source, Source::Modpack(_) | Source::File(_));
         self.source.summary(ui);
         ui.label(tr!("Nom", "Name"));
@@ -325,14 +374,17 @@ impl Draft {
                 .hint_text(hint)
                 .desired_width(f32::INFINITY),
         );
-        ui.label(tr!("Mémoire maximale", "Maximum memory"));
-        let min_mb = if hytale { 4096 } else { 1024 };
-        ui.add(
-            egui::Slider::new(&mut self.memory_mb, min_mb..=65_536)
-                .logarithmic(true)
-                .step_by(256.0)
-                .suffix(tr!(" Mio", " MiB")),
-        );
+        // Horizon n'est pas une JVM : pas de mémoire maximale à régler.
+        if !horizon {
+            ui.label(tr!("Mémoire maximale", "Maximum memory"));
+            let min_mb = if hytale { 4096 } else { 1024 };
+            ui.add(
+                egui::Slider::new(&mut self.memory_mb, min_mb..=65_536)
+                    .logarithmic(true)
+                    .step_by(256.0)
+                    .suffix(tr!(" Mio", " MiB")),
+            );
+        }
         if !modpack {
             ui.label(if hytale {
                 tr!("Port UDP", "UDP port")
@@ -358,13 +410,15 @@ impl Draft {
                 .color(theme::ERR),
             );
         }
-        ui.checkbox(
-            &mut self.install_java,
-            tr!(
-                "Télécharger Java sur l'hôte s'il manque (Adoptium, ~200 Mo)",
-                "Download Java on the host if missing (Adoptium, ~200 MB)"
-            ),
-        );
+        if !horizon {
+            ui.checkbox(
+                &mut self.install_java,
+                tr!(
+                    "Télécharger Java sur l'hôte s'il manque (Adoptium, ~200 Mo)",
+                    "Download Java on the host if missing (Adoptium, ~200 MB)"
+                ),
+            );
+        }
         if !hytale {
             ui.hyperlink_to(
                 tr!("Lire l'EULA de Mojang", "Read Mojang's EULA"),
@@ -418,15 +472,23 @@ impl Draft {
                 FlavorRequest::from_kind(mc.flavor, mc.loader.clone())?,
             ),
             Source::Hytale(p) => ("latest".into(), FlavorRequest::Hytale { patchline: *p }),
+            Source::Horizon { online_mode } => (
+                mcsm_core::horizon::GAME_VERSION.into(),
+                FlavorRequest::Horizon {
+                    online_mode: *online_mode,
+                },
+            ),
         };
+        // Horizon n'est pas une JVM : ni mémoire ni Java à envoyer.
+        let jvm = !matches!(flavor, FlavorRequest::Horizon { .. });
         Some(Request::CreateServer(CreateSpec {
             name: name.to_owned(),
             mc_version,
             flavor,
-            memory_mb: Some(self.memory_mb),
+            memory_mb: jvm.then_some(self.memory_mb),
             port,
             accept_eula: self.eula,
-            install_java: self.install_java,
+            install_java: jvm && self.install_java,
         }))
     }
 }
@@ -450,6 +512,12 @@ impl Source {
             }
             Self::Hytale(p) => {
                 ui.label(format!("Hytale · {}", p.label()));
+            }
+            Self::Horizon { .. } => {
+                ui.label(format!(
+                    "Horizon · Minecraft {}",
+                    mcsm_core::horizon::GAME_VERSION
+                ));
             }
             Self::File(file) => {
                 if let Some(pack) = &file.pack {

@@ -1,0 +1,109 @@
+use super::*;
+
+/// Liste réelle publiée par Horizon le 2026-12-10 (signée par la clé de publication).
+const LIST: &str = include_str!("releases.json");
+
+#[test]
+fn the_published_list_is_accepted_and_offers_the_newest_launcher() {
+    let payload = verify_list(LIST).unwrap();
+    let (tag, file, url) = payload.launcher().unwrap();
+    assert_eq!(tag.tag, "launcher@0.2.109");
+    assert_eq!(file.name, LAUNCHER_ASSET);
+    assert_eq!(file.sha256.len(), 64);
+    assert_eq!(
+        url,
+        "https://dl.playhorizon.dev/launcher@0.2.109/horizon-launcher-linux-x86_64.tar.gz"
+    );
+}
+
+#[test]
+fn a_tampered_list_or_signature_is_refused() {
+    let mut list: serde_json::Value = serde_json::from_str(LIST).unwrap();
+    let payload = list["payload"].as_str().unwrap().to_owned();
+    let mut bytes = base64::engine::general_purpose::STANDARD
+        .decode(&payload)
+        .unwrap();
+    // Une seule lettre changée dans le contenu signé.
+    let at = bytes.iter().position(|b| *b == b'a').unwrap();
+    bytes[at] = b'b';
+    list["payload"] = base64::engine::general_purpose::STANDARD
+        .encode(&bytes)
+        .into();
+    assert!(verify_list(&list.to_string()).is_err());
+    let mut unsigned: serde_json::Value = serde_json::from_str(LIST).unwrap();
+    unsigned["signatures"] = serde_json::json!([]);
+    assert!(verify_list(&unsigned.to_string()).is_err());
+    assert!(verify_list("{}").is_err());
+}
+
+#[test]
+fn only_microsoft_sign_in_prompts_are_recognised() {
+    let line =
+        "To sign in, open https://www.microsoft.com/link in a browser and enter the code ABCD1234";
+    assert_eq!(sign_in_prompt(line), Some((SIGN_IN_URL, "ABCD1234")));
+    assert_eq!(
+        sign_in_prompt(&sign_in_step("XYZ98765")),
+        Some((SIGN_IN_URL, "XYZ98765"))
+    );
+    for other in [
+        "open https://evil.example/link and enter the code ABCD1234",
+        "open https://www.microsoft.com/link and enter the code abc",
+        "open https://www.microsoft.com/link and enter the code AB<script>",
+        "nothing here",
+    ] {
+        assert_eq!(sign_in_prompt(other), None, "{other}");
+    }
+}
+
+#[test]
+fn tags_and_keys_never_carry_paths_or_options() {
+    for ok in ["nightly-2026-12-06-11cd443", "launcher@0.2.109", "v0.2.97"] {
+        assert!(check_tag(ok).is_ok(), "{ok}");
+    }
+    for bad in ["", "../x", "-rf", ".hidden", "a b", "a/b"] {
+        assert!(check_tag(bad).is_err(), "{bad}");
+    }
+    assert!(check_key("server.motd").is_ok());
+    for bad in ["", "--dir", "a=b", "a b", "a/b"] {
+        assert!(check_key(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn config_is_flattened_and_secrets_are_recognised() {
+    let map: Map<String, Value> = serde_json::from_str(
+        r#"{"server":{"port":25565,"motd":"Salut","online_mode":true},"discord":{"webhook":"https://x"},"api":{"token":""}}"#,
+    )
+    .unwrap();
+    let flat = flatten_config(&map);
+    assert!(flat.contains(&("server.port".into(), "25565".into())));
+    assert!(flat.contains(&("server.motd".into(), "Salut".into())));
+    assert!(flat.contains(&("server.online_mode".into(), "true".into())));
+    // Le contrôle à distance d'Horizon reste réservé à MCSM.
+    assert!(!flat.iter().any(|(k, _)| k.starts_with("api.")));
+    assert!(crate::remote::redact::is_secret_key("discord.webhook"));
+    for reserved in [
+        "engine.path",
+        "api.bind",
+        "panel.bind",
+        "backups.every",
+        "updates.keep",
+        "motd",
+    ] {
+        assert!(!is_editable_key(reserved), "{reserved}");
+    }
+    assert!(is_editable_key("world.difficulty"));
+    let read = read_settings_file("[server]\nport = 25570 # x\n[world]\nseed = \"\"\n").unwrap();
+    assert_eq!(read["server"]["port"], 25570);
+}
+
+#[test]
+fn port_is_moved_in_server_section_only_keeping_comments() {
+    let text = "[server]\nmotd = \"x\"\nport = 25565                 # the port players connect to\n\n[api]\nport = 9\n";
+    let moved = with_port(text, 25570).unwrap();
+    assert_eq!(
+        moved,
+        "[server]\nmotd = \"x\"\nport = 25570                 # the port players connect to\n\n[api]\nport = 9\n"
+    );
+    assert_eq!(with_port("[world]\nport = 1\n", 2), None);
+}

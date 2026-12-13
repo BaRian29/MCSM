@@ -428,6 +428,7 @@ fn refused_remotely(
         | Request::HytaleLogin { .. }
         | Request::ConfigureHytale { .. }
         | Request::UpdateHytale { .. }
+        | Request::UpdateHorizon { .. }
         | Request::ClearJobs
         | Request::Rescan
         | Request::InstallJava { .. }

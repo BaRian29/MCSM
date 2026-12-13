@@ -55,6 +55,18 @@ impl Manager {
     /// Serveur inconnu ou configuration illisible.
     pub fn properties(&self, key: &str) -> Result<Vec<(String, String)>> {
         let (_, entry) = self.entry(key)?;
+        if let crate::model::Flavor::Horizon { tag, .. } = &entry.config.flavor {
+            let toolkit = crate::horizon::Toolkit::new(&self.paths.data_dir);
+            // Version pas encore installée ici (copie reçue d'un autre PC) : lecture directe.
+            let map = match toolkit.config(tag, &entry.dir) {
+                Ok(map) => map,
+                Err(_) => crate::horizon::read_settings_file(&read_config(
+                    &entry.dir,
+                    crate::horizon::SETTINGS_FILE,
+                )?)?,
+            };
+            return Ok(crate::horizon::flatten_config(&map));
+        }
         if is_hytale(&entry) {
             let text = read_config(&entry.dir, hytale::CONFIG)?;
             return if text.is_empty() {
@@ -85,6 +97,9 @@ impl Manager {
                 "propriété invalide : {bad:?}",
                 "invalid property: {bad:?}"
             )));
+        }
+        if let crate::model::Flavor::Horizon { tag, .. } = &entry.config.flavor {
+            return self.set_horizon_settings(&id, &entry, tag, changes);
         }
         if is_hytale(&entry) {
             let text = read_config(&entry.dir, hytale::CONFIG)?;
@@ -121,6 +136,53 @@ impl Manager {
             props.set(k, v);
         }
         write_config(&entry.dir, "server.properties", &props.render())?;
+        self.notify();
+        Ok(())
+    }
+
+    /// `server.toml` d'un serveur Horizon : valeurs vérifiées par Horizon, port réservé
+    /// comme pour les autres serveurs et recopié dans `mcsm.toml`.
+    fn set_horizon_settings(
+        &self,
+        id: &crate::model::ServerId,
+        entry: &crate::registry::Entry,
+        tag: &str,
+        changes: &[(String, String)],
+    ) -> Result<()> {
+        if let Some((bad, _)) = changes
+            .iter()
+            .find(|(k, _)| !crate::horizon::is_editable_key(k))
+        {
+            return Err(Error::Invalid(trf!(
+                "réglage Horizon non modifiable ici : {bad}",
+                "Horizon setting not editable here: {bad}"
+            )));
+        }
+        let port = changes
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "server.port")
+            .map(|(_, value)| {
+                value.trim().parse::<u16>().map_err(|_| {
+                    Error::Invalid(trf!(
+                        "server.port : « {value} » n'est pas un port (1 à 65535)",
+                        "server.port: “{value}” is not a port (1 to 65535)"
+                    ))
+                })
+            })
+            .transpose()?;
+        let _reservation = port
+            .map(|port| self.reserve_port(port, Some(id)))
+            .transpose()?;
+        crate::horizon::Toolkit::new(&self.paths.data_dir).set_config(tag, &entry.dir, changes)?;
+        if let Some(port) = port {
+            let mut config = entry.config.clone();
+            config.launch = crate::model::Launch::Horizon { port };
+            registry::save_config(&entry.dir, &config)?;
+            if let Some(e) = lock(&self.registry).get_mut(id) {
+                e.config = config;
+            }
+        }
         self.notify();
         Ok(())
     }

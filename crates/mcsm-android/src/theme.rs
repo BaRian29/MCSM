@@ -199,6 +199,7 @@ pub const fn flavor_color(kind: FlavorKind) -> Color32 {
         FlavorKind::Forge => Color32::from_rgb(0xe0, 0x8a, 0x4a),
         FlavorKind::NeoForge => Color32::from_rgb(0xf0, 0x7a, 0x3c),
         FlavorKind::Hytale => Color32::from_rgb(0x4f, 0xb8, 0xe8),
+        FlavorKind::Horizon => Color32::from_rgb(0xb3, 0x8c, 0xf5),
         FlavorKind::Custom => MUTED,
     }
 }

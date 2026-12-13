@@ -21,6 +21,10 @@ enum Mode {
 }
 
 /// État du formulaire.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Cases indépendantes du formulaire de création."
+)]
 pub struct CreateDialog {
     /// Jeu choisi ; `None` = écran de choix du jeu.
     game: Option<Game>,
@@ -47,6 +51,8 @@ pub struct CreateDialog {
     inspected: Remote<PackInfo>,
     inspected_for: String,
     patchline: Patchline,
+    /// Horizon : vérifier les comptes Minecraft des joueurs.
+    online_mode: bool,
 }
 
 impl CreateDialog {
@@ -75,6 +81,7 @@ impl CreateDialog {
             inspected: Remote::Idle,
             inspected_for: String::new(),
             patchline: Patchline::Release,
+            online_mode: true,
         }
     }
 
@@ -142,6 +149,8 @@ fn opt_name(name: &str) -> Option<String> {
 /// Affiche la fenêtre si elle est ouverte.
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let remote = app.target.is_remote();
+    // Un hôte plus ancien ne connaît pas Horizon.
+    let horizon = app.supports("horizon");
     let Some(dialog) = app.create.as_mut() else {
         return;
     };
@@ -160,7 +169,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
             let Some(game) = dialog.game else {
-                game_picker(dialog, ui);
+                game_picker(dialog, ui, horizon);
                 return;
             };
             ui.horizontal(|ui| {
@@ -188,6 +197,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 (Game::Hytale, Mode::New | Mode::Modpack | Mode::MrpackFile) => {
                     hytale_form(dialog, ui)
                 }
+                (Game::Horizon, _) => horizon_form(dialog, ui),
                 (_, Mode::Existing) => existing_form(dialog, game, ui),
             };
         });
@@ -228,6 +238,7 @@ fn modes(game: Game) -> Vec<(Mode, &'static str)> {
             (Mode::New, tr!("Nouveau", "New")),
             (Mode::Existing, tr!("Serveur existant", "Existing server")),
         ],
+        Game::Horizon => vec![(Mode::New, tr!("Nouveau", "New"))],
     }
 }
 
@@ -235,15 +246,20 @@ const fn game_color(game: Game) -> egui::Color32 {
     match game {
         Game::Minecraft => theme::flavor_color(FlavorKind::Vanilla),
         Game::Hytale => theme::flavor_color(FlavorKind::Hytale),
+        Game::Horizon => theme::flavor_color(FlavorKind::Horizon),
     }
 }
 
-/// Premier écran : choix du jeu, avec deux grandes cartes cliquables.
-fn game_picker(d: &mut CreateDialog, ui: &mut egui::Ui) {
+/// Premier écran : choix du jeu, avec une grande carte cliquable par jeu.
+fn game_picker(d: &mut CreateDialog, ui: &mut egui::Ui, horizon: bool) {
     ui.label(RichText::new(tr!("Pour quel jeu ?", "Which game?")).size(16.0));
     ui.add_space(6.0);
-    ui.columns(2, |cols| {
-        for (ui, game) in cols.iter_mut().zip(Game::ALL) {
+    let games: Vec<Game> = Game::ALL
+        .into_iter()
+        .filter(|g| horizon || *g != Game::Horizon)
+        .collect();
+    ui.columns(games.len(), |cols| {
+        for (ui, game) in cols.iter_mut().zip(games) {
             let (summary, details) = match game {
                 Game::Minecraft => (
                     "Java Edition",
@@ -252,6 +268,10 @@ fn game_picker(d: &mut CreateDialog, ui: &mut egui::Ui) {
                 Game::Hytale => (
                     tr!("Serveur dédié officiel", "Official dedicated server"),
                     tr!("Téléchargé avec l'outil officiel (compte Hytale requis). Java 25, 4 Gio minimum, port UDP 5520, mods .zip ou .jar.", "Downloaded with the official tool (Hytale account required). Java 25, 4 GiB minimum, UDP port 5520, .zip or .jar mods."),
+                ),
+                Game::Horizon => (
+                    tr!("Minecraft 26.3 en Rust", "Minecraft 26.3 in Rust"),
+                    tr!("Serveur Horizon officiel, sans Java. Clients Java 26.3 et Horizon. Compte Microsoft qui possède Minecraft requis une fois. Mods Horizon (.hmod).", "Official Horizon server, no Java. Java 26.3 and Horizon clients. A Microsoft account that owns Minecraft is needed once. Horizon mods (.hmod)."),
                 ),
             };
             let color = game_color(game);
@@ -281,6 +301,7 @@ fn game_picker(d: &mut CreateDialog, ui: &mut egui::Ui) {
                         d.flavor = FlavorKind::Hytale;
                         d.memory_mb = d.memory_mb.max(4096);
                     }
+                    Game::Horizon => d.flavor = FlavorKind::Horizon,
                 }
             }
         }
@@ -547,6 +568,88 @@ an authorization URL appears in the job at the bottom of the window: open it and
     Some(Submit::Job(Request::CreateServer(spec)))
 }
 
+fn horizon_form(d: &mut CreateDialog, ui: &mut egui::Ui) -> Option<Submit> {
+    egui::Grid::new("horizon-new")
+        .num_columns(2)
+        .spacing([16.0, 8.0])
+        .show(ui, |ui| {
+            ui.label(tr!("Nom", "Name"));
+            ui.add(
+                egui::TextEdit::singleline(&mut d.name)
+                    .hint_text(tr!("Mon serveur Horizon", "My Horizon server"))
+                    .desired_width(320.0),
+            );
+            ui.end_row();
+            ui.label(tr!("Port TCP", "TCP port"));
+            ui.add(
+                egui::TextEdit::singleline(&mut d.port)
+                    .hint_text(tr!("auto : premier port libre", "auto: first free port"))
+                    .desired_width(180.0),
+            );
+            ui.end_row();
+        });
+    ui.checkbox(
+        &mut d.online_mode,
+        tr!(
+            "Vérifier les comptes Minecraft des joueurs (recommandé)",
+            "Check players' Minecraft accounts (recommended)"
+        ),
+    );
+    if !d.online_mode {
+        ui.label(
+            RichText::new(tr!(
+                "Hors ligne, n'importe qui peut rejoindre sous n'importe quel pseudo : garde ce serveur sur ton réseau local ou un VPN.",
+                "Offline, anyone can join under any name: keep this server on your LAN or a VPN."
+            ))
+            .small()
+            .color(theme::WARN),
+        );
+    }
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(tr!("Comment ça se passe", "How it works")).strong().color(theme::ACCENT));
+        ui.label(tr!(
+            "1. MCSM installe le lanceur officiel d'Horizon et sa dernière version, vérifiés par la signature d'Horizon.",
+            "1. MCSM installs Horizon's official launcher and its latest release, checked against Horizon's signature."
+        ));
+        ui.label(tr!(
+            "2. Horizon ne fournit aucun fichier de Minecraft. La première fois, un lien Microsoft et un code s'affichent dans la tâche en bas de la fenêtre : connecte-toi avec le compte qui possède Minecraft: Java Edition. Les fichiers de Minecraft 26.3 sont ensuite téléchargés chez Mojang.",
+            "2. Horizon ships no Minecraft files. The first time, a Microsoft link and a code appear in the job at the bottom of the window: sign in with the account that owns Minecraft: Java Edition. The Minecraft 26.3 files are then downloaded from Mojang."
+        ));
+        ui.label(
+            RichText::new(tr!(
+                "Le serveur tourne sans Java. Il accepte les clients Java 26.3 et Horizon. Port TCP à ouvrir sur le pare-feu / la box pour jouer depuis Internet.",
+                "The server runs without Java. It accepts Java 26.3 and Horizon clients. Open the TCP port on the firewall / router to play from the Internet."
+            ))
+            .small()
+            .color(theme::MUTED),
+        );
+    });
+    eula_box(d, ui);
+    let port = d.port.trim().parse::<u16>().ok();
+    let ready = !d.name.trim().is_empty() && (d.port.trim().is_empty() || port.is_some()) && d.eula;
+    if !ui
+        .add_enabled(
+            ready,
+            theme::primary(tr!("Créer le serveur Horizon", "Create the Horizon server")),
+        )
+        .clicked()
+    {
+        return None;
+    }
+    Some(Submit::Job(Request::CreateServer(CreateSpec {
+        name: d.name.trim().to_owned(),
+        mc_version: mcsm_core::horizon::GAME_VERSION.to_owned(),
+        flavor: FlavorRequest::Horizon {
+            online_mode: d.online_mode,
+        },
+        memory_mb: None,
+        port,
+        accept_eula: d.eula,
+        install_java: false,
+    })))
+}
+
 fn modpack_form(d: &mut CreateDialog, ui: &mut egui::Ui) -> Option<Submit> {
     ui.horizontal(|ui| {
         let edit = ui.add(
@@ -721,6 +824,7 @@ fn existing_form(d: &mut CreateDialog, game: Game, ui: &mut egui::Ui) -> Option<
     ui.label(match game {
         Game::Minecraft => tr!("Sélectionne le dossier d'un serveur Minecraft déjà installé (jar, run.sh Forge, etc.). Il reste à sa place.", "Select the folder of an already installed Minecraft server (jar, Forge run.sh, etc.). It stays where it is."),
         Game::Hytale => tr!("Sélectionne le dossier d'un serveur Hytale (contenant HytaleServer.jar et Assets.zip, ou Server/ + Assets.zip). Il reste à sa place.", "Select the folder of a Hytale server (containing HytaleServer.jar and Assets.zip, or Server/ + Assets.zip). It stays where it is."),
+        Game::Horizon => tr!("Les serveurs Horizon se créent depuis l'onglet « Nouveau ».", "Horizon servers are created from the “New” tab."),
     });
     ui.horizontal(|ui| {
         ui.add(

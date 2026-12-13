@@ -85,6 +85,8 @@ impl Manager {
             crate::model::Launch::Hytale { jar, assets, .. } => {
                 vec![jar, assets, Path::new(crate::hytale::AOT_CACHE)]
             }
+            // `engine.path` y désigne le programme lancé : MCSM seul le modifie.
+            crate::model::Launch::Horizon { .. } => vec![Path::new(crate::horizon::SETTINGS_FILE)],
         };
         if launch
             .into_iter()

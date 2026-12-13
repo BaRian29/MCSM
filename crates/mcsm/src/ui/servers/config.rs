@@ -23,6 +23,8 @@ pub(super) struct ConfigForm {
     jvm_args: String,
     auto_restart: bool,
     hytale: Option<HytaleForm>,
+    /// Horizon : version utilisée et version d'avant la dernière mise à jour.
+    horizon: Option<(String, Option<String>)>,
     /// JVM de l'hôte, lues une fois avec le formulaire (pas à chaque image).
     javas: Vec<mcsm_core::java::JavaInstall>,
 }
@@ -38,6 +40,12 @@ fn load_form(target: &Target, id: &str) -> mcsm_core::Result<ConfigForm> {
         jvm_args: detail.config.jvm_args.join(" "),
         auto_restart: detail.config.auto_restart,
         hytale: HytaleForm::from_launch(&detail.config.launch),
+        horizon: match &detail.config.flavor {
+            mcsm_core::model::Flavor::Horizon { tag, previous } => {
+                Some((tag.clone(), previous.clone()))
+            }
+            _ => None,
+        },
         javas: target.javas(),
     })
 }
@@ -81,7 +89,9 @@ pub(super) fn config(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
     let props_title = match s.flavor.game() {
         Game::Minecraft => "server.properties",
         Game::Hytale => mcsm_core::hytale::CONFIG,
+        Game::Horizon => mcsm_core::horizon::SETTINGS_FILE,
     };
+    let running = s.state.is_alive();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         if !eula {
             theme::card().stroke(Stroke::new(1.0, theme::WARN)).show(ui, |ui| {
@@ -104,7 +114,11 @@ pub(super) fn config(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             config_placeholder(ui, app.server_view.config.is_loading());
             return;
         };
-        ui.add_enabled_ui(admin, |ui| launch_card(ui, form, &javas, java_major, &mut actions));
+        if form.horizon.is_some() {
+            ui.add_enabled_ui(admin, |ui| horizon_card(ui, form, running, &mut actions));
+        } else {
+            ui.add_enabled_ui(admin, |ui| launch_card(ui, form, &javas, java_major, &mut actions));
+        }
         ui.add_space(8.0);
         if let Some(h) = form.hytale.as_mut() {
             ui.add_enabled_ui(admin, |ui| {
@@ -262,6 +276,66 @@ fn launch_card(
     });
 }
 
+/// Horizon : pas de Java ni de mémoire à régler, mais une version à mettre à jour.
+fn horizon_card(
+    ui: &mut egui::Ui,
+    form: &mut ConfigForm,
+    running: bool,
+    actions: &mut Vec<ConfigAction>,
+) {
+    let Some((tag, previous)) = form.horizon.clone() else {
+        return;
+    };
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new("Horizon").strong().color(theme::ACCENT));
+        ui.label(trf!("Version : {tag}", "Version: {tag}"));
+        ui.checkbox(
+            &mut form.auto_restart,
+            tr!(
+                "Relancer après un crash (3 tentatives max)",
+                "Restart after a crash (3 attempts max)"
+            ),
+        );
+        if ui.button(tr!("Enregistrer", "Save")).clicked()
+        {
+            actions.push(ConfigAction::SaveSettings);
+        }
+        ui.separator();
+        if running {
+            ui.label(
+                RichText::new(tr!(
+                    "Arrête le serveur pour changer de version.",
+                    "Stop the server to change version."
+                ))
+                .small()
+                .color(theme::MUTED),
+            );
+        }
+        ui.add_enabled_ui(!running, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(theme::primary(tr!("⬆ Mettre à jour Horizon", "⬆ Update Horizon")))
+                    .on_hover_text(tr!(
+                        "Dernière Nightly signée d'Horizon. Si besoin, un lien Microsoft s'affiche dans la tâche.",
+                        "Horizon's latest signed Nightly. If needed, a Microsoft link appears in the job."
+                    ))
+                    .clicked()
+                {
+                    actions.push(ConfigAction::UpdateHorizon { rollback: false });
+                }
+                if let Some(previous) = &previous
+                    && ui
+                        .button(trf!("↩ Revenir à {previous}", "↩ Back to {previous}"))
+                        .clicked()
+                {
+                    actions.push(ConfigAction::UpdateHorizon { rollback: true });
+                }
+            });
+        });
+    });
+}
+
 fn properties_card(
     ui: &mut egui::Ui,
     form: &mut ConfigForm,
@@ -343,11 +417,24 @@ enum ConfigAction {
     Reload,
     AskDelete,
     InstallJava(u32),
+    UpdateHorizon { rollback: bool },
 }
 
 fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
     let id = s.id.0.as_str();
     match action {
+        ConfigAction::UpdateHorizon { rollback } => {
+            app.target
+                .spawn(mcsm_core::control::Request::UpdateHorizon {
+                    server: id.to_owned(),
+                    rollback,
+                });
+            app.server_view.config = Refresh::default();
+            app.toast(tr!(
+                "Horizon : tâche lancée — progression en bas de la fenêtre",
+                "Horizon: job started — progress at the bottom of the window"
+            ));
+        }
         ConfigAction::AcceptEula => {
             let r = app.target.accept_eula(id);
             app.server_view.detail = Refresh::default();

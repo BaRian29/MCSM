@@ -580,6 +580,18 @@ impl App {
                                         .strong(),
                                 );
                                 copied |= device_link(ui, url);
+                            } else if let Some((url, code)) =
+                                mcsm_core::horizon::sign_in_prompt(step)
+                            {
+                                ui.label(
+                                    RichText::new(tr!(
+                                        "🔑 Connecte-toi à Microsoft :",
+                                        "🔑 Sign in to Microsoft:"
+                                    ))
+                                    .color(theme::WARN)
+                                    .strong(),
+                                );
+                                copied |= microsoft_link(ui, url, code);
                             } else {
                                 ui.label(RichText::new(step).color(theme::MUTED));
                             }
@@ -697,6 +709,29 @@ fn device_link(ui: &mut egui::Ui, url: &str) -> bool {
     let copy = ui.small_button(tr!("Copier", "Copy")).clicked();
     if copy {
         ui.ctx().copy_text(url.to_owned());
+    }
+    copy
+}
+
+/// Lien de connexion Microsoft (Horizon) et code à saisir sur la page.
+fn microsoft_link(ui: &mut egui::Ui, url: &str, code: &str) -> bool {
+    if ui
+        .link(url)
+        .on_hover_text(tr!(
+            "Ouvrir dans le navigateur par défaut",
+            "Open in the default browser"
+        ))
+        .clicked()
+    {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+    }
+    ui.label(RichText::new("code").color(theme::MUTED));
+    ui.add(egui::Label::new(RichText::new(code).monospace().strong()).selectable(true));
+    let copy = ui
+        .small_button(tr!("Copier le code", "Copy the code"))
+        .clicked();
+    if copy {
+        ui.ctx().copy_text(code.to_owned());
     }
     copy
 }

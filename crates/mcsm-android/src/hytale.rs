@@ -264,7 +264,7 @@ impl HytaleForm {
                 auth: *auth,
                 backup_minutes: backup_minutes.unwrap_or(0),
             }),
-            Launch::Jar { .. } | Launch::ArgsFile { .. } => None,
+            Launch::Jar { .. } | Launch::ArgsFile { .. } | Launch::Horizon { .. } => None,
         }
     }
 }

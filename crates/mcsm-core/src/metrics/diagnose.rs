@@ -52,7 +52,8 @@ struct Advice {
 
 fn advice(game: Game) -> Advice {
     match game {
-        Game::Minecraft => Advice {
+        // Horizon sert Minecraft 26.3 : mêmes 20 TPS et mêmes causes de lag (sans JVM).
+        Game::Minecraft | Game::Horizon => Advice {
             tps: 20,
             tick_fix: tr!(
                 "Lag côté serveur (entités, fermes, redstone, chunks chargés). Ajouter des cœurs n'aide pas : \

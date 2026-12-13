@@ -332,7 +332,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         ui.horizontal_wrapped(|ui| {
             let muted = |t: String| RichText::new(t).small().color(theme::MUTED);
             let (proto, default_port) = match s.flavor.game() {
-                Game::Minecraft => ("TCP", 25565),
+                Game::Minecraft | Game::Horizon => ("TCP", 25565),
                 Game::Hytale => ("UDP", mcsm_core::model::HYTALE_DEFAULT_PORT),
             };
             ui.label(muted(trf!(

@@ -176,7 +176,7 @@ fn unpack(managed: &Path, archive: &Path, major: u32) -> Result<JavaInstall> {
     let staging = managed.join(format!(".{major}.{pid}.tmp"));
     crate::fsutil::remove_leftover_dir(&staging);
     std::fs::create_dir_all(&staging).at(&staging)?;
-    let checked = extract(archive, &staging).and_then(|()| jdk_home(&staging, major));
+    let checked = extract_tar_gz(archive, &staging).and_then(|()| jdk_home(&staging, major));
     let home = match checked {
         Ok(home) => home,
         Err(e) => {
@@ -203,7 +203,11 @@ fn unpack(managed: &Path, archive: &Path, major: u32) -> Result<JavaInstall> {
 }
 
 /// `tar` du système (GNU tar refuse déjà les chemins absolus et les `..`).
-fn extract(archive: &Path, into: &Path) -> Result<()> {
+/// Extrait une archive `.tar.gz` avec le `tar` du système.
+///
+/// # Errors
+/// `tar` absent ou archive refusée.
+pub fn extract_tar_gz(archive: &Path, into: &Path) -> Result<()> {
     let output = Command::new("tar")
         .arg("-xzf")
         .arg(archive)

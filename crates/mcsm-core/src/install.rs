@@ -43,6 +43,16 @@ pub enum FlavorRequest {
         #[serde(default)]
         patchline: Patchline,
     },
+    /// Serveur Horizon : `mc_version` est ignoré, la dernière Nightly signée est installée.
+    Horizon {
+        /// Vérifier les comptes Minecraft des joueurs (désactivé : n'importe quel pseudo).
+        #[serde(default = "online_by_default")]
+        online_mode: bool,
+    },
+}
+
+const fn online_by_default() -> bool {
+    true
 }
 
 /// Vérifie une version saisie (Minecraft, chargeur) : elle finit dans des URL et des noms
@@ -72,7 +82,7 @@ impl FlavorRequest {
         match self {
             Self::Fabric { loader } => loader.as_deref(),
             Self::Forge { version } | Self::NeoForge { version } => version.as_deref(),
-            Self::Vanilla | Self::Paper | Self::Hytale { .. } => None,
+            Self::Vanilla | Self::Paper | Self::Hytale { .. } | Self::Horizon { .. } => None,
         }
     }
 
@@ -86,6 +96,7 @@ impl FlavorRequest {
             Self::Forge { .. } => FlavorKind::Forge,
             Self::NeoForge { .. } => FlavorKind::NeoForge,
             Self::Hytale { .. } => FlavorKind::Hytale,
+            Self::Horizon { .. } => FlavorKind::Horizon,
         }
     }
 
@@ -105,6 +116,7 @@ impl FlavorRequest {
                     Patchline::Release
                 },
             }),
+            FlavorKind::Horizon => Some(Self::Horizon { online_mode: true }),
             FlavorKind::Custom => None,
         }
     }
@@ -188,6 +200,8 @@ pub fn game_versions(kind: FlavorKind, include_snapshots: bool) -> Result<Vec<St
             .iter()
             .map(|p| p.as_arg().to_owned())
             .collect()),
+        // Horizon : une seule version de Minecraft, la dernière Nightly signée.
+        FlavorKind::Horizon => Ok(vec![crate::horizon::GAME_VERSION.to_owned()]),
     }
 }
 
@@ -201,9 +215,11 @@ pub fn loader_versions(kind: FlavorKind, mc: &str) -> Result<Vec<String>> {
         FlavorKind::Fabric => fabric::loader_versions(mc),
         FlavorKind::Forge => forge::loader_versions(forge::Kind::Forge, mc),
         FlavorKind::NeoForge => forge::loader_versions(forge::Kind::NeoForge, mc),
-        FlavorKind::Vanilla | FlavorKind::Paper | FlavorKind::Hytale | FlavorKind::Custom => {
-            Ok(Vec::new())
-        }
+        FlavorKind::Vanilla
+        | FlavorKind::Paper
+        | FlavorKind::Hytale
+        | FlavorKind::Horizon
+        | FlavorKind::Custom => Ok(Vec::new()),
     }
 }
 
@@ -223,6 +239,49 @@ pub(crate) fn download_progress(step: &dyn Fn(&str)) -> impl Fn(u64, Option<u64>
         );
         step(&text);
     }
+}
+
+/// Hytale et Horizon s'installent avec leurs outils officiels (`None` pour Minecraft Java).
+fn create_with_official_tool(
+    servers_dir: &Path,
+    cache_dir: &Path,
+    name: &str,
+    spec: &CreateSpec,
+    step: &dyn Fn(&str),
+) -> Option<Result<(PathBuf, ServerConfig)>> {
+    let dir = unique_dir(servers_dir, &slugify(name));
+    let created = match spec.flavor {
+        FlavorRequest::Hytale { patchline } => {
+            let hspec = HytaleSpec {
+                name: name.to_owned(),
+                patchline,
+                memory_mb: spec.memory_mb,
+                port: spec.port,
+            };
+            hytale::create(cache_dir, &dir, &hspec, step)
+        }
+        FlavorRequest::Horizon { online_mode } => {
+            // Outils Horizon dans le dossier de données de MCSM (parent de `servers/`).
+            let toolkit = crate::horizon::Toolkit::new(servers_dir.parent().unwrap_or(servers_dir));
+            let hspec = crate::horizon::HorizonSpec {
+                name: name.to_owned(),
+                port: spec.port,
+                online_mode,
+                accept_eula: spec.accept_eula,
+            };
+            crate::horizon::create(&toolkit, &dir, &hspec, step)
+        }
+        FlavorRequest::Vanilla
+        | FlavorRequest::Paper
+        | FlavorRequest::Fabric { .. }
+        | FlavorRequest::Forge { .. }
+        | FlavorRequest::NeoForge { .. } => return None,
+    };
+    Some(
+        created
+            .map(|config| (dir.clone(), config))
+            .inspect_err(|_| crate::fsutil::remove_leftover_dir(&dir)),
+    )
 }
 
 /// Crée un serveur complet dans `servers_dir`. Renvoie son dossier et sa configuration.
@@ -254,19 +313,8 @@ pub fn create(
     if let Some(loader) = spec.flavor.loader() {
         check_version(loader)?;
     }
-    if let FlavorRequest::Hytale { patchline } = spec.flavor {
-        let dir = unique_dir(servers_dir, &slugify(name));
-        let hspec = HytaleSpec {
-            name: name.to_owned(),
-            patchline,
-            memory_mb: spec.memory_mb,
-            port: spec.port,
-        };
-        return hytale::create(cache_dir, &dir, &hspec, step)
-            .map(|config| (dir.clone(), config))
-            .inspect_err(|_| {
-                crate::fsutil::remove_leftover_dir(&dir);
-            });
+    if let Some(created) = create_with_official_tool(servers_dir, cache_dir, name, spec, step) {
+        return created;
     }
     check_version(&spec.mc_version)?;
     let memory = spec
@@ -334,6 +382,10 @@ fn populate(
 ) -> Result<(Flavor, Launch)> {
     let progress = download_progress(step);
     match &spec.flavor {
+        // Créés plus haut, par leurs outils officiels.
+        FlavorRequest::Hytale { .. } | FlavorRequest::Horizon { .. } => Err(Error::Invalid(
+            tr!("type de serveur inattendu", "unexpected server type").into(),
+        )),
         FlavorRequest::Vanilla => {
             step(tr!(
                 "Téléchargement du serveur vanilla",
@@ -389,13 +441,6 @@ fn populate(
             };
             Ok((flavor, launch))
         }
-        FlavorRequest::Hytale { .. } => Err(Error::Invalid(
-            tr!(
-                "Hytale s'installe via hytale::create",
-                "Hytale is installed via hytale::create"
-            )
-            .into(),
-        )),
     }
 }
 

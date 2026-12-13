@@ -295,7 +295,17 @@ impl Manager {
             (crate::players::PlayerLists::default(), None)
         } else {
             match player_lists::read(&entry.dir) {
-                Ok(lists) => (lists, None),
+                Ok(mut lists) => {
+                    // Horizon réécrit `server.properties` à partir de `server.toml`.
+                    if matches!(entry.config.flavor, crate::model::Flavor::Horizon { .. }) {
+                        lists.whitelist_enabled =
+                            super::config::read_config(&entry.dir, crate::horizon::SETTINGS_FILE)
+                                .ok()
+                                .and_then(|t| crate::horizon::read_settings_file(&t).ok())
+                                .and_then(|m| m.get("server")?.get("whitelist")?.as_bool());
+                    }
+                    (lists, None)
+                }
                 Err(e) => (crate::players::PlayerLists::default(), Some(e.to_string())),
             }
         };
@@ -329,6 +339,32 @@ impl Manager {
             return Err(Error::Invalid(
                 tr!("Pseudo de joueur invalide.", "Invalid player name.").into(),
             ));
+        }
+        if let crate::model::Flavor::Horizon { tag, .. } = &entry.config.flavor {
+            // Horizon modifie lui-même ses fichiers (et `server.toml` pour la liste blanche),
+            // avec sa propre recherche de compte chez Mojang.
+            let args: Vec<&str> = match action {
+                PlayerAction::Kick => {
+                    return Err(Error::Invalid(
+                        tr!(
+                            "le serveur est arrêté : personne à expulser",
+                            "the server is stopped: nobody to kick"
+                        )
+                        .into(),
+                    ));
+                }
+                PlayerAction::Op => vec!["op", name],
+                PlayerAction::Deop => vec!["deop", name],
+                PlayerAction::WhitelistAdd => vec!["whitelist", "add", name],
+                PlayerAction::WhitelistRemove => vec!["whitelist", "remove", name],
+                PlayerAction::WhitelistOn => vec!["whitelist", "on"],
+                PlayerAction::WhitelistOff => vec!["whitelist", "off"],
+                PlayerAction::Ban => vec!["ban", name],
+                PlayerAction::Unban => vec!["pardon", name],
+            };
+            crate::horizon::Toolkit::new(&self.paths.data_dir).server(tag, &entry.dir, &args)?;
+            self.notify();
+            return Ok(());
         }
         let (name, uuid) = if player_lists::needs_uuid(action) {
             self.player_uuid(id, entry, name)?

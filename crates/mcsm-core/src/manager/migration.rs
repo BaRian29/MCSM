@@ -126,6 +126,10 @@ fn prepare(mut entry: Entry) -> Result<Entry> {
         Launch::Hytale { jar, assets, .. } => {
             is_hytale(&entry) && included(jar) && included(assets)
         }
+        Launch::Horizon { .. } => {
+            matches!(entry.config.flavor, crate::model::Flavor::Horizon { .. })
+                && included(Path::new(crate::horizon::SETTINGS_FILE))
+        }
     };
     if !valid {
         return Err(Error::Invalid(
@@ -144,6 +148,21 @@ fn prepare(mut entry: Entry) -> Result<Entry> {
 fn set_port(entry: &mut Entry, available: u16) -> Result<()> {
     match &mut entry.config.launch {
         Launch::Hytale { port, .. } => *port = available,
+        Launch::Horizon { port } => {
+            let file = crate::horizon::SETTINGS_FILE;
+            let text = config::read_config(&entry.dir, file)?;
+            let updated = crate::horizon::with_port(&text, available).ok_or_else(|| {
+                Error::Invalid(
+                    tr!(
+                        "server.toml sans port à déplacer",
+                        "server.toml has no port to move"
+                    )
+                    .into(),
+                )
+            })?;
+            config::write_config(&entry.dir, file, &updated)?;
+            *port = available;
+        }
         Launch::Jar { .. } | Launch::ArgsFile { .. } => {
             let file = "server.properties";
             let mut props =

@@ -161,7 +161,7 @@ fn stat_card(ui: &mut egui::Ui, s: &Stat) {
 /// Cadence cible du jeu.
 const fn tps(game: Game) -> u32 {
     match game {
-        Game::Minecraft => 20,
+        Game::Minecraft | Game::Horizon => 20,
         Game::Hytale => 30,
     }
 }
@@ -181,7 +181,7 @@ fn tick_labels(live: &Live, game: Game) -> (String, String) {
                 tps(game)
             ),
         ),
-        Game::Minecraft => (
+        Game::Minecraft | Game::Horizon => (
             tr!("TICK PRINCIPAL", "MAIN TICK").to_owned(),
             trf!(
                 "d'un cœur · 100 % = < {} TPS",
@@ -642,7 +642,7 @@ fn allocation(
                 return;
             }
             let tick = match game {
-                Game::Minecraft => tr!(
+                Game::Minecraft | Game::Horizon => tr!(
                     "Le tick n'utilise qu'un cœur",
                     "The tick only uses one core"
                 ),

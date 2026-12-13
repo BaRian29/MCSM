@@ -26,7 +26,10 @@ impl Manager {
     pub fn create(&self, spec: &CreateSpec, step: &dyn Fn(&str)) -> Result<ServerSummary> {
         if spec.install_java {
             let major = match spec.flavor {
-                FlavorRequest::Hytale { .. } => HYTALE_JAVA,
+                // Horizon n'utilise pas Java pour jouer ; son lanceur trouve ou télécharge
+                // celui qu'il lui faut pour préparer les fichiers du jeu.
+                FlavorRequest::Horizon { .. } => None,
+                FlavorRequest::Hytale { .. } => Some(HYTALE_JAVA),
                 FlavorRequest::Vanilla
                 | FlavorRequest::Paper
                 | FlavorRequest::Fabric { .. }
@@ -37,12 +40,15 @@ impl Manager {
                         "Lecture du manifeste Mojang",
                         "Reading the Mojang manifest"
                     ));
-                    install::mojang::version(&spec.mc_version)?.java_major
+                    Some(install::mojang::version(&spec.mc_version)?.java_major)
                 }
             };
-            self.ensure_java(major, step)?;
+            if let Some(major) = major {
+                self.ensure_java(major, step)?;
+            }
         }
         // Port choisi : refusé s'il est pris ; sinon le premier port libre du jeu.
+        // Ports UDP de Hytale ; Horizon sert le port TCP de Minecraft.
         let hytale = matches!(spec.flavor, FlavorRequest::Hytale { .. });
         let reservation = match spec.port {
             Some(port) => self.reserve_port(port, None)?,
@@ -186,6 +192,7 @@ pub(super) fn sanitize_imported(
         Launch::Jar { jar } => vec![jar],
         Launch::ArgsFile { args_file } => vec![args_file],
         Launch::Hytale { jar, assets, .. } => vec![jar, assets],
+        Launch::Horizon { .. } => Vec::new(),
     };
     if let Some(bad) = files.into_iter().find(|p| !crate::fsutil::is_contained(p)) {
         return Err(Error::Invalid(trf!(

@@ -8,6 +8,7 @@
 mod app;
 mod backups;
 mod create;
+mod horizon;
 mod host;
 mod hosts;
 mod hytale;

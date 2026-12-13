@@ -202,7 +202,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
 /// Cadence cible du jeu.
 const fn tps(game: Game) -> u32 {
     match game {
-        Game::Minecraft => 20,
+        Game::Minecraft | Game::Horizon => 20,
         Game::Hytale => 30,
     }
 }
@@ -227,7 +227,7 @@ fn tick_labels(live: &Live, game: Game) -> (String, String) {
                 tps(game)
             ),
         ),
-        Game::Minecraft => (
+        Game::Minecraft | Game::Horizon => (
             tr!("THREAD PRINCIPAL (TICK)", "MAIN THREAD (TICK)").to_owned(),
             trf!(
                 "d'un cœur — 100 % = le serveur ne tient plus {} TPS",
@@ -666,6 +666,7 @@ fn allocation(
         ui.label(RichText::new(tr!("Cœurs alloués", "Allocated cores")).strong().color(theme::ACCENT));
         let tick = match game {
             Game::Minecraft => tr!("Le thread de tick n'utilise qu'un cœur", "The tick thread only uses one core"),
+            Game::Horizon => tr!("Le tick tourne sur un cœur, sauf avec parallel_tick (réglage Horizon)", "The tick runs on one core, unless parallel_tick is on (Horizon setting)"),
             Game::Hytale => tr!("Chaque monde a sa boucle de tick sur un seul cœur (plusieurs mondes actifs = plusieurs cœurs chargés)", "Each world has its tick loop on a single core (several active worlds = several busy cores)"),
         };
         ui.label(

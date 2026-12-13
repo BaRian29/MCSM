@@ -52,6 +52,13 @@ pub enum Flavor {
         #[serde(default)]
         patchline: Patchline,
     },
+    /// Serveur Horizon (Minecraft 26.3 en Rust) : version installée par le lanceur officiel,
+    /// et celle d'avant la dernière mise à jour, pour revenir en arrière.
+    Horizon {
+        tag: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<String>,
+    },
     /// Serveur importé dont on ne connaît que le moyen de lancement.
     Custom,
 }
@@ -94,11 +101,13 @@ impl Patchline {
 pub enum Game {
     Minecraft,
     Hytale,
+    /// Minecraft Java 26.3 réécrit en Rust (<https://playhorizon.dev>).
+    Horizon,
 }
 
 impl Game {
     /// Jeux pris en charge.
-    pub const ALL: [Self; 2] = [Self::Minecraft, Self::Hytale];
+    pub const ALL: [Self; 3] = [Self::Minecraft, Self::Hytale, Self::Horizon];
 
     /// Nom lisible.
     #[must_use]
@@ -106,7 +115,15 @@ impl Game {
         match self {
             Self::Minecraft => "Minecraft",
             Self::Hytale => "Hytale",
+            Self::Horizon => "Horizon",
         }
+    }
+
+    /// Les joueurs, les commandes et les listes sont-ils ceux de Minecraft Java ?
+    /// (Horizon sert le protocole et les fichiers de Minecraft 26.3.)
+    #[must_use]
+    pub const fn speaks_minecraft(self) -> bool {
+        matches!(self, Self::Minecraft | Self::Horizon)
     }
 }
 
@@ -149,6 +166,7 @@ impl Flavor {
             Self::Forge { .. } => FlavorKind::Forge,
             Self::NeoForge { .. } => FlavorKind::NeoForge,
             Self::Hytale { .. } => FlavorKind::Hytale,
+            Self::Horizon { .. } => FlavorKind::Horizon,
             Self::Custom => FlavorKind::Custom,
         }
     }
@@ -162,6 +180,7 @@ impl Flavor {
             Self::Forge { forge } => Some(forge.clone()),
             Self::NeoForge { neoforge } => Some(neoforge.clone()),
             Self::Hytale { patchline } => Some(patchline.label().to_owned()),
+            Self::Horizon { tag, .. } => Some(tag.clone()),
             Self::Vanilla | Self::Custom => None,
         }
     }
@@ -178,18 +197,20 @@ pub enum FlavorKind {
     #[serde(rename = "neoforge")]
     NeoForge,
     Hytale,
+    Horizon,
     Custom,
 }
 
 impl FlavorKind {
     /// Familles proposées à la création.
-    pub const INSTALLABLE: [Self; 6] = [
+    pub const INSTALLABLE: [Self; 7] = [
         Self::Vanilla,
         Self::Paper,
         Self::Fabric,
         Self::Forge,
         Self::NeoForge,
         Self::Hytale,
+        Self::Horizon,
     ];
 
     /// Familles Minecraft proposées à la création.
@@ -206,6 +227,7 @@ impl FlavorKind {
     pub const fn game(self) -> Game {
         match self {
             Self::Hytale => Game::Hytale,
+            Self::Horizon => Game::Horizon,
             Self::Vanilla
             | Self::Paper
             | Self::Fabric
@@ -225,6 +247,7 @@ impl FlavorKind {
             Self::Forge => "Forge",
             Self::NeoForge => "NeoForge",
             Self::Hytale => "Hytale",
+            Self::Horizon => "Horizon",
             Self::Custom => tr!("Personnalisé", "Custom"),
         }
     }
@@ -235,7 +258,7 @@ impl FlavorKind {
         match self {
             Self::Fabric | Self::Forge | Self::NeoForge | Self::Hytale => Some(ContentKind::Mods),
             Self::Paper => Some(ContentKind::Plugins),
-            Self::Vanilla | Self::Custom => None,
+            Self::Vanilla | Self::Horizon | Self::Custom => None,
         }
     }
 
@@ -247,7 +270,7 @@ impl FlavorKind {
             Self::Forge => &["forge"],
             Self::NeoForge => &["neoforge"],
             Self::Paper => &["paper", "spigot", "bukkit"],
-            Self::Vanilla | Self::Hytale | Self::Custom => &[],
+            Self::Vanilla | Self::Hytale | Self::Horizon | Self::Custom => &[],
         }
     }
 }
@@ -305,14 +328,17 @@ pub enum Launch {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         backup_minutes: Option<u32>,
     },
+    /// `horizon-server run` : le programme vient de la version du type de serveur, le port
+    /// est celui de `server.toml` (gardé ici pour réserver les ports sans relancer Horizon).
+    Horizon { port: u16 },
 }
 
 impl Launch {
-    /// Port réseau porté par la commande de lancement (Hytale uniquement).
+    /// Port réseau porté par la commande de lancement (Hytale, Horizon).
     #[must_use]
     pub const fn port(&self) -> Option<u16> {
         match self {
-            Self::Hytale { port, .. } => Some(*port),
+            Self::Hytale { port, .. } | Self::Horizon { port } => Some(*port),
             Self::Jar { .. } | Self::ArgsFile { .. } => None,
         }
     }

@@ -28,14 +28,14 @@ impl Phone {
 
     fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Pos2)> {
         frame(&self.ctx, events, |ui| {
-            assert!(self.wizard.show(ui, &self.host).is_none());
+            assert!(self.wizard.show(ui, &self.host, true).is_none());
         })
     }
 
     fn tap(&mut self, label: &str) -> Option<Request> {
         let mut request = None;
         tap(&self.ctx, label, |ui| {
-            if let Some(sent) = self.wizard.show(ui, &self.host) {
+            if let Some(sent) = self.wizard.show(ui, &self.host, true) {
                 assert!(request.replace(sent).is_none());
             }
         });
@@ -198,4 +198,53 @@ fn hytale_wizard_sends_the_selected_channel_and_udp_port_without_minecraft_conse
             install_java: true,
         }))
     );
+}
+
+#[test]
+fn horizon_wizard_needs_the_eula_and_never_sends_memory_or_java() {
+    let mut phone = Phone::new();
+    phone.tap("Horizon");
+    phone.tap(tr!(
+        "Vérifier les comptes Minecraft des joueurs (recommandé)",
+        "Check players' Minecraft accounts (recommended)"
+    ));
+    phone.tap(tr!("Suivant", "Next"));
+    phone.tap(tr!("Mon serveur", "My server"));
+    phone.frame(vec![Event::Text("Rust SMP".into())]);
+    // Sans l'EULA, rien n'est envoyé.
+    assert_eq!(phone.tap(tr!("Créer le serveur", "Create server")), None);
+    phone.tap(tr!(
+        "J'accepte l'EULA Minecraft",
+        "I accept the Minecraft EULA"
+    ));
+    assert_eq!(
+        phone.tap(tr!("Créer le serveur", "Create server")),
+        Some(Request::CreateServer(CreateSpec {
+            name: "Rust SMP".into(),
+            mc_version: mcsm_core::horizon::GAME_VERSION.into(),
+            flavor: FlavorRequest::Horizon { online_mode: false },
+            memory_mb: None,
+            port: None,
+            accept_eula: true,
+            install_java: false,
+        }))
+    );
+}
+
+#[test]
+fn horizon_is_offered_only_by_hosts_that_know_it() {
+    let ctx = egui::Context::default();
+    let host = crate::host::Host::new(mcsm_core::remote::Profile {
+        name: "pc".into(),
+        address: "127.0.0.1:1".into(),
+        fingerprint: "a".repeat(64),
+        token: "01".repeat(32),
+        role: None,
+    });
+    let mut wizard = Wizard::default();
+    let labels = frame(&ctx, vec![], |ui| {
+        assert!(wizard.show(ui, &host, false).is_none());
+    });
+    assert!(!labels.iter().any(|(t, _)| t == "Horizon"));
+    assert!(labels.iter().any(|(t, _)| t == "Hytale"));
 }
