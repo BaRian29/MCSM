@@ -180,6 +180,14 @@ impl Manager {
         if guard.state.is_alive() {
             return Err(Error::AlreadyRunning(entry.config.name));
         }
+        // Horizon : `server.toml` a pu être modifié depuis (à la main, par les outils de
+        // fichiers) ; ce que MCSM gère (programme lancé, panneau, API, sauvegardes et
+        // redémarrage d'Horizon) est rétabli avant chaque lancement.
+        if matches!(entry.config.flavor, crate::model::Flavor::Horizon { .. })
+            && entry.dir.join(crate::horizon::SETTINGS_FILE).is_file()
+        {
+            crate::horizon::apply_managed_settings(&entry.dir)?;
+        }
         if manual {
             guard.restarts = 0;
         }

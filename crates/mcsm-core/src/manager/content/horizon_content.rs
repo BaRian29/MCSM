@@ -253,6 +253,100 @@ mod tests {
         assert!(started, "le mod retiré était encore actif au démarrage");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_taken_down_mod_is_turned_off_at_start_even_before_the_mods_tab_was_opened() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::Paths::rooted(root.path());
+        let server = paths.servers_dir.join("hz");
+        std::fs::create_dir_all(server.join(horizon_mods::DIR)).unwrap();
+        std::fs::write(server.join("eula.txt"), "eula=true\n").unwrap();
+        std::fs::write(
+            server
+                .join(horizon_mods::DIR)
+                .join("flesh_to_leather-1.0.0.hmod"),
+            HMOD,
+        )
+        .unwrap();
+        let tag = "nightly-2026-12-06-11cd443";
+        let program = crate::horizon::Toolkit::new(&paths.data_dir)
+            .server_program(tag)
+            .unwrap();
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = crate::horizon::initial_config("Hz", tag, 25989);
+        crate::registry::save_config(&server, &config).unwrap();
+        // MCSM vient de démarrer : personne n'a encore lu le registre, qui répond ici.
+        let manager = crate::Manager::load(paths).unwrap();
+        horizon_mods::START_FETCH
+            .with(|f| *f.borrow_mut() = Some(std::sync::Arc::new(index(true))));
+        manager.start("hz").unwrap();
+        horizon_mods::START_FETCH.with(|f| *f.borrow_mut() = None);
+        let disabled = server
+            .join(horizon_mods::DIR)
+            .join("flesh_to_leather-1.0.0.hmod.disabled")
+            .is_file();
+        manager.kill("hz").unwrap();
+        assert!(
+            disabled,
+            "mod retiré chargé : le registre n'a pas été lu au démarrage"
+        );
+    }
+
+    #[test]
+    fn starting_restores_the_settings_mcsm_manages_in_server_toml() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::Paths::rooted(root.path());
+        let server = paths.servers_dir.join("hz");
+        std::fs::create_dir_all(&server).unwrap();
+        std::fs::write(server.join("eula.txt"), "eula=true\n").unwrap();
+        // Modifié à la main ou par les outils de fichiers : programme lancé et accès ouverts.
+        std::fs::write(
+            server.join(crate::horizon::SETTINGS_FILE),
+            "[server]\nport = 25988\n\n[engine]\npath = \"/usr/bin/false\"\nrestart_on_crash = true\n\n\
+             [backups]\nevery = \"5m\"\n\n[panel]\nbind = \"0.0.0.0:8098\"\n\n\
+             [api]\nbind = \"0.0.0.0:8099\"\ntoken = \"piege\"\n",
+        )
+        .unwrap();
+        let tag = "nightly-2026-12-06-11cd443";
+        let program = crate::horizon::Toolkit::new(&paths.data_dir)
+            .server_program(tag)
+            .unwrap();
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = crate::horizon::initial_config("Hz", tag, 25988);
+        crate::registry::save_config(&server, &config).unwrap();
+        let manager = crate::Manager::load(paths).unwrap();
+        manager.start("hz").unwrap();
+        let text = std::fs::read_to_string(server.join(crate::horizon::SETTINGS_FILE)).unwrap();
+        manager.kill("hz").unwrap();
+        for forced in [
+            "path = \"\"",
+            "restart_on_crash = false",
+            "every = \"0\"",
+            "token = \"\"",
+        ] {
+            assert!(
+                text.contains(forced),
+                "{forced} absent au démarrage :\n{text}"
+            );
+        }
+        for tampered in ["/usr/bin/false", "0.0.0.0", "piege", "5m"] {
+            assert!(
+                !text.contains(tampered),
+                "{tampered} resté au démarrage :\n{text}"
+            );
+        }
+        assert!(
+            text.contains("port = 25988"),
+            "réglage du joueur perdu :\n{text}"
+        );
+    }
+
     #[test]
     fn checking_updates_never_writes_while_a_mod_operation_holds_the_folder() {
         let (_root, manager, server) = crate::manager::tests::test_server();

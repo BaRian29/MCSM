@@ -38,6 +38,9 @@ enum ContentWrite {
     Job,
 }
 
+/// Attente maximale du registre des mods Horizon au démarrage d'un serveur.
+const START_INDEX_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl Manager {
     // ---------------------------------------------------------------- mods / plugins
 
@@ -217,21 +220,25 @@ impl Manager {
     /// Au démarrage d'un serveur Horizon : désactive les mods que le registre a retirés,
     /// d'après l'index déjà en mémoire (aucune attente réseau). Un message par mod.
     pub(super) fn disable_revoked_at_start(&self, id: &ServerId, entry: &Entry) -> Vec<String> {
-        let Some(index) = is_horizon(entry)
-            .then(crate::horizon_mods::cached_index)
-            .flatten()
-        else {
+        let dir = entry.dir.join(crate::horizon_mods::DIR);
+        let has_mods = std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some());
+        if !is_horizon(entry) || !has_mods {
             return Vec::new();
+        }
+        // Registre pas encore lu depuis le lancement de MCSM (onglet Mods jamais ouvert) : il
+        // est lu maintenant, sans retarder le démarrage de plus de quelques secondes.
+        let Some(index) = crate::horizon_mods::index_for_start(START_INDEX_WAIT) else {
+            return vec![tr!(
+                "⚠ registre des mods Horizon injoignable : les mods retirés du registre n'ont pas été vérifiés",
+                "⚠ Horizon mod registry unreachable: mods taken down from the registry were not checked"
+            )
+            .to_owned()];
         };
         // Une installation ou une mise à jour tient le dossier : elle n'est pas interrompue
         // (le mod retiré sera désactivé au prochain démarrage ou à la prochaine recherche).
         let Ok(_busy) = ServerGuard::take(&self.content_writes, id) else {
             return Vec::new();
         };
-        let dir = entry.dir.join(crate::horizon_mods::DIR);
-        if !dir.is_dir() {
-            return Vec::new();
-        }
         horizon_content::disable_revoked(&dir, &index).unwrap_or_else(|e| {
             vec![trf!(
                 "⚠ mods retirés du registre non vérifiés : {e}",
