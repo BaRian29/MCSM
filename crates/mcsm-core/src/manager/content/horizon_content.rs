@@ -288,10 +288,21 @@ mod tests {
             .join(horizon_mods::DIR)
             .join("flesh_to_leather-1.0.0.hmod.disabled")
             .is_file();
+        let console: String = manager
+            .logs("hz", 0, 50)
+            .unwrap()
+            .into_iter()
+            .map(|l| l.text + "\n")
+            .collect();
         manager.kill("hz").unwrap();
         assert!(
             disabled,
             "mod retiré chargé : le registre n'a pas été lu au démarrage"
+        );
+        // Horizon refuse alors un monde qui contient ses blocs : la console dit quoi faire.
+        assert!(
+            console.contains("[missing_mods]") && console.contains("allow = true"),
+            "aucune explication dans la console :\n{console}"
         );
     }
 

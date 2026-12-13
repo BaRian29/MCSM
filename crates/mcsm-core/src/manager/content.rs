@@ -239,12 +239,22 @@ impl Manager {
         let Ok(_busy) = ServerGuard::take(&self.content_writes, id) else {
             return Vec::new();
         };
-        horizon_content::disable_revoked(&dir, &index).unwrap_or_else(|e| {
-            vec![trf!(
+        match horizon_content::disable_revoked(&dir, &index) {
+            Ok(mut messages) => {
+                if !messages.is_empty() {
+                    // Horizon refuse d'ouvrir un monde qui contient des blocs d'un mod absent.
+                    messages.push(tr!(
+                        "ℹ Un mod retiré du registre ne peut pas être réactivé. Si Horizon refuse d'ouvrir le monde parce qu'il contient ses blocs : fais une sauvegarde, puis ajoute dans server.toml (onglet Fichiers) une section [missing_mods] avec allow = true ; le monde s'ouvrira sans ce mod et ses blocs seront perdus. Retire ensuite cette section.",
+                        "ℹ A mod taken down from the registry can't be turned back on. If Horizon refuses to open the world because it holds that mod's blocks: make a backup, then add to server.toml (Files tab) a [missing_mods] section with allow = true; the world will open without the mod and its blocks will be lost. Remove that section afterwards."
+                    ).to_owned());
+                }
+                messages
+            }
+            Err(e) => vec![trf!(
                 "⚠ mods retirés du registre non vérifiés : {e}",
                 "⚠ mods taken down from the registry not checked: {e}"
-            )]
-        })
+            )],
+        }
     }
 
     /// Recherche sur Modrinth des mods/plugins compatibles avec ce serveur.
