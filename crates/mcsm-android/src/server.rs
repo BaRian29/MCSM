@@ -182,6 +182,8 @@ struct ConfigForm {
     auto_restart: bool,
     /// Options de lancement Hytale (`None` pour Minecraft).
     hytale: Option<HytaleForm>,
+    /// Horizon : version utilisée et version d'avant la dernière mise à jour.
+    horizon: Option<(String, Option<String>)>,
 }
 
 #[derive(Default)]
@@ -335,6 +337,12 @@ impl ServerView {
             max_mb: detail.config.memory.max_mb(),
             auto_restart: detail.config.auto_restart,
             hytale: HytaleForm::from_launch(&detail.config.launch),
+            horizon: match &detail.config.flavor {
+                mcsm_core::model::Flavor::Horizon { tag, previous } => {
+                    Some((tag.clone(), previous.clone()))
+                }
+                _ => None,
+            },
         });
     }
 }
@@ -573,6 +581,13 @@ fn facts(s: &ServerSummary, d: &ServerDetail) -> String {
         .map(|up| format!(" · {}h{:02}", up / 3600, (up % 3600) / 60))
         .unwrap_or_default();
     let players = player_count(&s.players);
+    // Horizon n'est pas une JVM : pas de mémoire maximale.
+    if s.flavor == FlavorKind::Horizon {
+        return trf!(
+            "Port {port} · RAM {ram} Mio{uptime}{players}",
+            "Port {port} · RAM {ram} MiB{uptime}{players}"
+        );
+    }
     trf!(
         "Port {port} · RAM {ram} / {} Mio{uptime}{players}",
         "Port {port} · RAM {ram} / {} MiB{uptime}{players}",
@@ -778,7 +793,11 @@ fn config(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>) {
                 if let Some(h) = form.hytale.as_mut() {
                     hytale::config_card(ui, h, ops, &server, alive);
                 }
-                launch_card(ui, form, ops, &server);
+                if form.horizon.is_some() {
+                    horizon_card(ui, form, ops, &server, alive);
+                } else {
+                    launch_card(ui, form, ops, &server);
+                }
                 properties_card(ui, form, ops, &server);
             });
             if ops.can("delete_server")
@@ -962,11 +981,91 @@ fn launch_card(ui: &mut egui::Ui, form: &mut ConfigForm, ops: &mut Ops<'_>, serv
     ui.add_space(6.0);
 }
 
+/// Horizon : pas de mémoire ni de Java, mais une version à mettre à jour (serveur arrêté).
+fn horizon_card(
+    ui: &mut egui::Ui,
+    form: &mut ConfigForm,
+    ops: &mut Ops<'_>,
+    server: &str,
+    alive: bool,
+) {
+    let Some((tag, previous)) = form.horizon.clone() else {
+        return;
+    };
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new("Horizon").strong().color(theme::ACCENT));
+        ui.label(trf!("Version : {tag}", "Version: {tag}"));
+        ui.checkbox(
+            &mut form.auto_restart,
+            tr!("Relancer après un crash", "Restart after a crash"),
+        );
+        if ui.add(theme::button(tr!("Enregistrer", "Save"))).clicked() {
+            ops.send(
+                Request::UpdateSettings {
+                    server: server.to_owned(),
+                    min_memory_mb: None,
+                    max_memory_mb: None,
+                    java_path: None,
+                    jvm_args: None,
+                    auto_restart: Some(form.auto_restart),
+                },
+                tr!("Enregistré", "Saved"),
+                Refresh::Config,
+            );
+        }
+        if alive {
+            ui.label(theme::muted(tr!(
+                "Arrête le serveur pour changer de version.",
+                "Stop the server to change version."
+            )));
+        }
+        ui.add_enabled_ui(!alive && ops.can("update_horizon"), |ui| {
+            if ui
+                .add(
+                    theme::primary(tr!("Mettre à jour Horizon", "Update Horizon"))
+                        .min_size(egui::vec2(ui.available_width(), theme::TOUCH)),
+                )
+                .clicked()
+            {
+                ops.send(
+                    Request::UpdateHorizon {
+                        server: server.to_owned(),
+                        rollback: false,
+                    },
+                    tr!("Horizon mis à jour", "Horizon updated"),
+                    Refresh::Config,
+                );
+            }
+            if let Some(previous) = &previous
+                && ui
+                    .add(theme::button(&trf!(
+                        "Revenir à {previous}",
+                        "Back to {previous}"
+                    )))
+                    .clicked()
+            {
+                ops.send(
+                    Request::UpdateHorizon {
+                        server: server.to_owned(),
+                        rollback: true,
+                    },
+                    tr!("Version précédente rétablie", "Previous version restored"),
+                    Refresh::Config,
+                );
+            }
+        });
+    });
+    ui.add_space(6.0);
+}
+
 fn properties_card(ui: &mut egui::Ui, form: &mut ConfigForm, ops: &mut Ops<'_>, server: &str) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         let file = if form.hytale.is_some() {
             mcsm_core::hytale::CONFIG
+        } else if form.horizon.is_some() {
+            mcsm_core::horizon::SETTINGS_FILE
         } else {
             "server.properties"
         };

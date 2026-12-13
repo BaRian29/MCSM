@@ -29,7 +29,7 @@ fn content_kind(ui: &mut egui::Ui, detail: &Refresh<ServerDetail>) -> Option<Con
     };
     if value.content.is_none() {
         ui.label(
-            RichText::new(tr!("Pour ajouter du contenu, choisis Fabric, Forge, NeoForge (mods), Paper (plugins) ou Hytale.", "To add content, choose Fabric, Forge, NeoForge (mods), Paper (plugins) or Hytale."))
+            RichText::new(tr!("Pour ajouter du contenu, choisis Fabric, Forge, NeoForge (mods), Paper (plugins), Hytale ou Horizon.", "To add content, choose Fabric, Forge, NeoForge (mods), Paper (plugins), Hytale or Horizon."))
                 .color(theme::MUTED),
         );
     }

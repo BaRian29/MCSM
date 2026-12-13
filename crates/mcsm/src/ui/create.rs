@@ -197,7 +197,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 (Game::Hytale, Mode::New | Mode::Modpack | Mode::MrpackFile) => {
                     hytale_form(dialog, ui)
                 }
-                (Game::Horizon, _) => horizon_form(dialog, ui),
+                (Game::Horizon, Mode::New | Mode::Modpack | Mode::MrpackFile) => {
+                    horizon_form(dialog, ui)
+                }
                 (_, Mode::Existing) => existing_form(dialog, game, ui),
             };
         });
@@ -234,11 +236,10 @@ fn modes(game: Game) -> Vec<(Mode, &'static str)> {
             (Mode::MrpackFile, tr!("Fichier .mrpack", ".mrpack file")),
             (Mode::Existing, tr!("Serveur existant", "Existing server")),
         ],
-        Game::Hytale => vec![
+        Game::Hytale | Game::Horizon => vec![
             (Mode::New, tr!("Nouveau", "New")),
             (Mode::Existing, tr!("Serveur existant", "Existing server")),
         ],
-        Game::Horizon => vec![(Mode::New, tr!("Nouveau", "New"))],
     }
 }
 
@@ -824,7 +825,7 @@ fn existing_form(d: &mut CreateDialog, game: Game, ui: &mut egui::Ui) -> Option<
     ui.label(match game {
         Game::Minecraft => tr!("Sélectionne le dossier d'un serveur Minecraft déjà installé (jar, run.sh Forge, etc.). Il reste à sa place.", "Select the folder of an already installed Minecraft server (jar, Forge run.sh, etc.). It stays where it is."),
         Game::Hytale => tr!("Sélectionne le dossier d'un serveur Hytale (contenant HytaleServer.jar et Assets.zip, ou Server/ + Assets.zip). Il reste à sa place.", "Select the folder of a Hytale server (containing HytaleServer.jar and Assets.zip, or Server/ + Assets.zip). It stays where it is."),
-        Game::Horizon => tr!("Les serveurs Horizon se créent depuis l'onglet « Nouveau ».", "Horizon servers are created from the “New” tab."),
+        Game::Horizon => tr!("Sélectionne le dossier d'un serveur Horizon (contenant server.toml, créé par horizon-server init). Il reste à sa place ; MCSM coupe le panneau web, les sauvegardes et le redémarrage d'Horizon, qu'il gère lui-même. Horizon doit déjà être installé ici (crée d'abord un serveur Horizon).", "Select the folder of a Horizon server (containing server.toml, made by horizon-server init). It stays where it is; MCSM turns off Horizon's web panel, backups and restart, which it handles itself. Horizon must already be installed here (create a Horizon server first)."),
     });
     ui.horizontal(|ui| {
         ui.add(

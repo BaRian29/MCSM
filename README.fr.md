@@ -143,7 +143,7 @@ Les ressources (CPU par cœur, heap, GC…) fonctionnent comme pour Minecraft, a
 6. **Mods** : l'onglet Mods cherche dans le **registre officiel d'Horizon** (mods de contenu et WebAssembly pour le serveur, relus par l'équipe d'Horizon). Chaque fichier est vérifié comme par le lanceur : empreinte SHA-256, signature minisign de l'auteur s'il en publie une, mods retirés par le registre, et `horizon-mod.toml` du bon projet. Les mods vont dans `horizon-mods/` et sont activés dans `horizon-mods.txt` ; mises à jour, version précédente et sauvegarde préalable comme pour Modrinth. Les mods « client » ne s'installent pas sur un serveur.
 7. **Mise à jour** : serveur arrêté, « ⬆ Mettre à jour Horizon » installe la dernière Nightly signée (et prépare ses fichiers), « ↩ Revenir à … » rend la version d'avant.
 
-Les ressources mesurent le processus du jeu (`horizon-client`), pas le superviseur. Les **mods natifs** (code Rust compilé sur l'hôte, sans bac à sable) ne sont pas encore pris en charge.
+Un serveur Horizon déjà créé ailleurs (`horizon-server init`) s'importe par « Serveur existant » : il tourne avec la version d'Horizon installée par MCSM (crée d'abord un serveur Horizon pour l'installer). Les ressources mesurent le processus du jeu (`horizon-client`), pas le superviseur, et « Tuer » arrête aussi le jeu. Les **mods natifs** (code Rust compilé sur l'hôte, sans bac à sable) ne sont pas encore pris en charge.
 
 ## Ressources et diagnostic du lag (onglet « Ressources »)
 

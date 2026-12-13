@@ -319,7 +319,7 @@ impl Manager {
         if guard.write_line("stop").is_err()
             && let Some(child) = guard.child.as_mut()
         {
-            let _ = child.kill();
+            super::runtime::kill_tree(child);
         }
         drop(guard);
         self.notify();
@@ -339,7 +339,7 @@ impl Manager {
             .child
             .as_mut()
             .ok_or(Error::NotRunning(entry.config.name))?;
-        let _ = child.kill();
+        super::runtime::kill_tree(child);
         drop(guard);
         Ok(())
     }

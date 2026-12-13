@@ -21,7 +21,7 @@ pub(super) struct StorageSample {
 
 /// Processus dont MCSM mesure et épingle les ressources. `horizon-server run` n'est qu'un
 /// superviseur : le jeu tourne dans son processus enfant (`horizon-client`).
-fn measured_pid(config: &crate::model::ServerConfig, pid: u32) -> u32 {
+pub(super) fn measured_pid(config: &crate::model::ServerConfig, pid: u32) -> u32 {
     if !matches!(config.flavor, crate::model::Flavor::Horizon { .. }) {
         return pid;
     }

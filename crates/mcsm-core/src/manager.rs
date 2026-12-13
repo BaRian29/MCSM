@@ -421,7 +421,9 @@ impl Manager {
             eula_accepted: is_hytale(&entry) || eula_accepted(&entry.dir),
             auth_url,
             auth_status,
-            rss_mb: pid.and_then(logparse::rss_mb),
+            rss_mb: pid
+                .map(|pid| sampler::measured_pid(&entry.config, pid))
+                .and_then(logparse::rss_mb),
             uptime_secs: started_at.map(|s| s.elapsed().as_secs()),
             java: self.java_for(&entry.config).ok(),
             content: content_kind(&entry),

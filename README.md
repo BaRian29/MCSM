@@ -143,7 +143,7 @@ Resources (CPU per core, heap, GC…) work as for Minecraft, plus a **per-world 
 6. **Mods**: the Mods tab searches **Horizon's official registry** (content and WebAssembly mods for servers, reviewed by the Horizon team). Every file is checked as the launcher does: SHA-256, the author's minisign signature when they publish a key, mods the registry took down, and the right project's `horizon-mod.toml`. Mods go to `horizon-mods/` and are enabled in `horizon-mods.txt`; updates, roll back and backup first work as for Modrinth. Client-only mods don't install on a server.
 7. **Update**: with the server stopped, “⬆ Update Horizon” installs the latest signed Nightly (and prepares its files), “↩ Back to …” returns to the previous one.
 
-Resources measure the game process (`horizon-client`), not the supervisor. **Native mods** (Rust code compiled on the host, unsandboxed) are not supported yet.
+A Horizon server made elsewhere (`horizon-server init`) imports through “Existing server”: it runs with the Horizon release MCSM installed (create a Horizon server first to install it). Resources measure the game process (`horizon-client`), not the supervisor, and “Kill” stops the game too. **Native mods** (Rust code compiled on the host, unsandboxed) are not supported yet.
 
 ## Resources and lag diagnosis (“Resources” tab)
 

@@ -271,6 +271,28 @@ impl Toolkit {
             .join(tag)
     }
 
+    /// Versions installées ici (avec leur `horizon-server`), la plus récente d'abord.
+    #[must_use]
+    pub fn installed_tags(&self) -> Vec<String> {
+        let dir = self
+            .root
+            .join("data")
+            .join("horizon-launcher")
+            .join("versions");
+        let mut tags: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|t| {
+                check_tag(t).is_ok() && self.version_dir(t).join("horizon-server").is_file()
+            })
+            .collect();
+        // `nightly-AAAA-MM-JJ-…` : l'ordre des noms suit les dates.
+        tags.sort_unstable_by(|a, b| b.cmp(a));
+        tags
+    }
+
     /// `horizon-server` d'une version installée.
     ///
     /// # Errors
@@ -716,6 +738,42 @@ fn scalar(v: &Value) -> String {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     }
+}
+
+/// Dossier d'un serveur Horizon déjà créé (`server.toml` avec ses sections `server` et
+/// `engine`) ? Renvoie son port.
+#[must_use]
+pub fn looks_like_horizon(dir: &Path) -> Option<u16> {
+    let text = std::fs::read_to_string(dir.join(SETTINGS_FILE)).ok()?;
+    let settings = read_settings_file(&text).ok()?;
+    settings.get("engine")?;
+    let port = settings.get("server")?.get("port")?.as_u64()?;
+    u16::try_from(port).ok()
+}
+
+/// Importe un serveur Horizon existant : il tournera avec la version d'Horizon la plus
+/// récente installée ici, et MCSM règle ce qu'il gère lui-même.
+///
+/// # Errors
+/// Aucune version d'Horizon installée, ou réglages refusés.
+pub fn import(toolkit: &Toolkit, dir: &Path, name: &str, port: u16) -> Result<ServerConfig> {
+    let tag = toolkit.installed_tags().into_iter().next().ok_or_else(|| {
+        invalid(
+            "Horizon n'est pas encore installé sur ce PC : crée d'abord un serveur Horizon depuis MCSM (il installe Horizon et prépare les fichiers du jeu)",
+            "Horizon isn't installed on this PC yet: first create a Horizon server from MCSM (it installs Horizon and prepares the game files)",
+        )
+    })?;
+    toolkit.set_config(
+        &tag,
+        dir,
+        &MANAGED
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect::<Vec<_>>(),
+    )?;
+    let config = initial_config(name, &tag, port);
+    registry::save_config(dir, &config)?;
+    Ok(config)
 }
 
 /// Paramètres de création d'un serveur Horizon.

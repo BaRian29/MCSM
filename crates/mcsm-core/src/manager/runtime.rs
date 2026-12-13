@@ -233,7 +233,7 @@ pub(super) fn poll_exit(rt: &Mutex<Runtime>) -> Option<bool> {
         );
         if let Some(child) = guard.child.as_mut() {
             // Ignoré volontairement : le processus a pu se terminer entre-temps.
-            let _ = child.kill();
+            kill_tree(child);
         }
         guard.stop_deadline = None;
     }
@@ -330,5 +330,83 @@ mod tests {
         rt.auth_file = Some("auth.enc".into());
         rt.apply("Authentication successful!");
         assert_eq!(rt.auth_status, hytale::AuthStatus::MemoryOnly);
+    }
+}
+
+/// Descendants d'un processus (`/proc/<pid>/task/*/children`), les plus profonds d'abord.
+fn descendants(pid: u32, out: &mut Vec<u32>, depth: u8) {
+    if depth > 8 {
+        return;
+    }
+    let tasks = std::path::PathBuf::from(format!("/proc/{pid}/task"));
+    let Ok(entries) = std::fs::read_dir(tasks) else {
+        return;
+    };
+    for task in entries.flatten() {
+        let children = std::fs::read_to_string(task.path().join("children")).unwrap_or_default();
+        for child in children
+            .split_whitespace()
+            .filter_map(|c| c.parse::<u32>().ok())
+        {
+            descendants(child, out, depth.saturating_add(1));
+            out.push(child);
+        }
+    }
+}
+
+/// Tue le serveur et ses processus enfants : `horizon-server` lance le jeu dans un processus
+/// à part, qui garderait sinon le monde et le port après « Tuer ».
+pub(super) fn kill_tree(child: &mut Child) {
+    let mut pids = Vec::new();
+    descendants(child.id(), &mut pids, 0);
+    if !pids.is_empty() {
+        // Ignoré volontairement : un enfant a pu se terminer entre-temps.
+        let _ = std::process::Command::new("kill")
+            .arg("-KILL")
+            .args(pids.iter().map(u32::to_string))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+}
+
+#[cfg(test)]
+mod kill_tests {
+    use super::*;
+
+    fn alive(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|s| s.split_whitespace().nth(2).is_none_or(|state| state != "Z"))
+    }
+
+    #[test]
+    fn killing_a_server_also_kills_the_game_it_started() {
+        // Comme `horizon-server run` : un superviseur qui lance le jeu dans un enfant.
+        let mut supervisor = std::process::Command::new("sh")
+            .args(["-c", "sleep 300 & wait"])
+            .spawn()
+            .unwrap();
+        let pid = supervisor.id();
+        let mut game = None;
+        for _ in 0..200 {
+            let mut found = Vec::new();
+            descendants(pid, &mut found, 0);
+            if let Some(child) = found.first() {
+                game = Some(*child);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let game = game.expect("le jeu doit démarrer");
+        kill_tree(&mut supervisor);
+        supervisor.wait().unwrap();
+        for _ in 0..200 {
+            if !alive(game) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("le jeu ({game}) tourne encore après « Tuer »");
     }
 }

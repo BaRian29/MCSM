@@ -124,3 +124,23 @@ fn horizon_control_files_are_out_of_reach_of_file_tools() {
         "config/horizon.toml"
     )));
 }
+
+#[test]
+fn an_existing_horizon_folder_is_recognised_and_needs_horizon_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(SETTINGS_FILE),
+        "[server]\nport = 25600 # x\n[engine]\npath = \"\"\n",
+    )
+    .unwrap();
+    assert_eq!(looks_like_horizon(dir.path()), Some(25600));
+    let vanilla = tempfile::tempdir().unwrap();
+    std::fs::write(vanilla.path().join(SETTINGS_FILE), "[server]\nport = 1\n").unwrap();
+    assert_eq!(looks_like_horizon(vanilla.path()), None);
+    // Rien d'installé : refus clair, aucun mcsm.toml écrit.
+    let data = tempfile::tempdir().unwrap();
+    let toolkit = Toolkit::new(data.path());
+    assert_eq!(toolkit.installed_tags(), Vec::<String>::new());
+    assert!(import(&toolkit, dir.path(), "x", 25600).is_err());
+    assert!(!dir.path().join(crate::registry::CONFIG_FILE).exists());
+}

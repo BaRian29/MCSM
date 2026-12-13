@@ -136,7 +136,13 @@ impl Manager {
             || tr!("Serveur importé", "Imported server").to_owned(),
             |n| n.to_string_lossy().into_owned(),
         );
-        let found = registry::guess_existing(&dir, name.unwrap_or(&fallback))?;
+        let name = name.unwrap_or(&fallback);
+        let found = match crate::horizon::looks_like_horizon(&dir) {
+            Some(port) if !dir.join(registry::CONFIG_FILE).is_file() => {
+                crate::horizon::import(&self.horizon(), &dir, name, port)?
+            }
+            _ => registry::guess_existing(&dir, name)?,
+        };
         // Un `mcsm.toml` venu d'ailleurs est filtré comme une modification distante : il ne
         // doit pas imposer un programme à lancer ni des arguments JVM dangereux.
         let javas: Vec<PathBuf> = self.javas().into_iter().map(|j| j.path).collect();

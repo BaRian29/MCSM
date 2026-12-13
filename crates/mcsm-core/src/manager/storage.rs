@@ -491,8 +491,22 @@ pub(super) fn world_dirs(entry: &crate::registry::Entry) -> Result<Vec<PathBuf>>
     }
     let text = super::config::read_config(&entry.dir, "server.properties").unwrap_or_default();
     let props = crate::properties::Properties::parse(&text);
-    let level = props
-        .get("level-name")
+    // Horizon : `server.toml` fait foi (`server.properties` n'est réécrit qu'au démarrage).
+    let horizon_level = matches!(entry.config.flavor, crate::model::Flavor::Horizon { .. })
+        .then(|| {
+            let text =
+                super::config::read_config(&entry.dir, crate::horizon::SETTINGS_FILE).ok()?;
+            let settings = crate::horizon::read_settings_file(&text).ok()?;
+            settings
+                .get("world")?
+                .get("name")?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .flatten();
+    let level = horizon_level
+        .as_deref()
+        .or_else(|| props.get("level-name"))
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .unwrap_or("world");
