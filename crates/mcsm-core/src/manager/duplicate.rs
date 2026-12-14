@@ -101,6 +101,7 @@ impl Manager {
         // Une seule copie ou sauvegarde à la fois : elles suspendent l'écriture du monde.
         let _busy = ServerGuard::take(&self.backups_running, &id)?;
         self.ensure_not_restoring(&id)?;
+        self.ensure_steady(&id, &source)?;
         let filter = Filter {
             worlds: if fresh_world {
                 storage::world_dirs(&source)?
@@ -317,6 +318,40 @@ mod tests {
         assert!(check_room(None, 1).is_err());
         assert!(check_room(Some(MIN_FREE_FOR_BACKUP), 1).is_err());
         assert!(check_room(Some(MIN_FREE_FOR_BACKUP + 10), 10).is_ok());
+    }
+
+    #[test]
+    fn a_server_still_starting_is_not_copied_half_written() {
+        let (_root, m, dir) = test_server();
+        let java = dir.join("fake-java.sh");
+        // Ne termine jamais son démarrage (pas de « Done »).
+        fs::write(
+            &java,
+            "#!/bin/sh\nwhile read l; do [ \"$l\" = stop ] && exit 0; done\n",
+        )
+        .unwrap();
+        fs::set_permissions(&java, fs::Permissions::from_mode(0o755)).unwrap();
+        write(&dir, "eula.txt", "eula=true\n");
+        write(&dir, "server.properties", "server-port=25993\n");
+        let config = m.detail("test").unwrap().config;
+        m.update_settings(
+            "test",
+            Settings {
+                memory: config.memory,
+                java_path: Some(java),
+                jvm_args: Vec::new(),
+                auto_restart: false,
+            },
+        )
+        .unwrap();
+        m.start("test").unwrap();
+        assert_eq!(
+            m.detail("test").unwrap().summary.state,
+            crate::model::RunState::Starting
+        );
+        assert!(m.duplicate("test", "Copie", false, &|_| {}).is_err());
+        assert_eq!(m.list().len(), 1);
+        m.kill("test").unwrap();
     }
 
     #[test]

@@ -537,6 +537,7 @@ impl Manager {
         let tmp = tempfile::TempPath::try_from_path(dir.join("world.mcsm-tmp")).at(&dir)?;
         // Serveur en marche : le monde est d'abord écrit sur le disque, comme pour une
         // sauvegarde, sinon l'archive contiendrait des régions à moitié enregistrées.
+        self.ensure_steady(&id, &entry)?;
         let live = self.pause_saving(key, &id, &entry, step);
         step(tr!("Compression du monde", "Compressing the world"));
         let zipped = zip_world(&entry.dir, &name, &tmp);

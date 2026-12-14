@@ -247,6 +247,23 @@ impl Manager {
         live
     }
 
+    /// Refuse une copie à chaud pendant un démarrage ou un arrêt : le serveur charge ou
+    /// enregistre alors son monde, sans qu'on puisse suspendre ses écritures.
+    pub(super) fn ensure_steady(
+        &self,
+        id: &ServerId,
+        entry: &crate::registry::Entry,
+    ) -> Result<()> {
+        if matches!(self.state(id), RunState::Starting | RunState::Stopping) {
+            return Err(Error::Invalid(trf!(
+                "« {} » démarre ou s'arrête : attends qu'il soit démarré ou arrêté",
+                "“{}” is starting or stopping: wait until it is running or stopped",
+                entry.config.name
+            )));
+        }
+        Ok(())
+    }
+
     /// Rend au serveur l'écriture automatique du monde après [`Self::pause_saving`].
     pub(super) fn resume_saving(&self, key: &str, step: &dyn Fn(&str)) {
         if let Err(e) = self.send_command(key, "save-on") {
