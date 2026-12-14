@@ -1210,17 +1210,20 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
                 .chars()
                 .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
                 .collect();
-            // Nom unique : deux envois simultanés ne doivent pas s'écraser.
-            let path = m.paths().cache_dir.join(format!(
-                "upload-{}-{safe}",
-                crate::TimestampFormat::Upload.now()
-            ));
-            std::fs::write(&path, bytes).at(&path)?;
+            // Nom unique, effacé dans tous les cas (y compris une écriture interrompue par un
+            // disque plein) ; un arrêt brutal est rattrapé au démarrage suivant.
+            let cache = &m.paths().cache_dir;
+            let mut file = tempfile::Builder::new()
+                .prefix(&format!("upload-{}-", crate::TimestampFormat::Upload.now()))
+                .suffix(&format!("-{safe}"))
+                .tempfile_in(cache)
+                .at(cache)?;
+            file.write_all(&bytes).at(file.path())?;
             let result = m.tracked(
                 trf!("Import de {file_name}", "Importing {file_name}"),
-                |step| m.import_mrpack(&path, name.as_deref(), memory_mb, opts, step),
+                |step| m.import_mrpack(file.path(), name.as_deref(), memory_mb, opts, step),
             );
-            crate::fsutil::remove_leftover(&path);
+            drop(file);
             to_value(&result?)
         }
         Request::AddContentFile {

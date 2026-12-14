@@ -173,6 +173,7 @@ impl Manager {
 
     fn load(paths: Paths) -> Result<Arc<Self>> {
         paths.ensure()?;
+        forget_stale_uploads(&paths.cache_dir);
         let (global, recovered) = GlobalConfig::load_or_recover(&paths);
         let stamp = config_mtime(&paths);
         let (registry, mut warnings) = Registry::scan(&paths, &global);
@@ -519,6 +520,25 @@ fn eula_accepted(dir: &Path) -> bool {
     })
 }
 
+/// Modpacks envoyés (`upload-…`) restés dans le cache après un arrêt brutal pendant l'import.
+/// Au-delà d'un jour, aucun import ne peut plus être en cours.
+fn forget_stale_uploads(cache: &Path) {
+    const STALE: Duration = Duration::from_hours(24);
+    for item in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+        let stale = item.file_name().to_string_lossy().starts_with("upload-")
+            && item.file_type().is_ok_and(|t| t.is_file())
+            && item
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > STALE);
+        if stale {
+            crate::fsutil::remove_leftover(&item.path());
+        }
+    }
+}
+
 fn content_kind(entry: &Entry) -> Option<ContentKind> {
     match entry.config.flavor.kind() {
         FlavorKind::Custom if entry.dir.join("mods").is_dir() => Some(ContentKind::Mods),
@@ -540,6 +560,32 @@ pub(crate) mod tests {
         let manager = Manager::load(paths).unwrap();
         manager.import_existing(&dir, None).unwrap();
         (root, manager, dir)
+    }
+
+    #[test]
+    fn modpack_uploads_left_by_a_crash_are_cleared_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(dir.path());
+        paths.ensure().unwrap();
+        let old = paths.cache_dir.join("upload-120000000000000-pack.mrpack");
+        let fresh = paths.cache_dir.join("upload-120000000000001-autre.mrpack");
+        let unrelated = paths.cache_dir.join("index.json");
+        for f in [&old, &fresh, &unrelated] {
+            std::fs::write(f, b"x").unwrap();
+        }
+        let two_days = std::time::SystemTime::now() - Duration::from_hours(48);
+        for f in [&old, &unrelated] {
+            std::fs::File::options()
+                .write(true)
+                .open(f)
+                .unwrap()
+                .set_modified(two_days)
+                .unwrap();
+        }
+        let _m = Manager::load(paths).unwrap();
+        assert!(!old.exists(), "reste d'un envoi interrompu");
+        assert!(fresh.exists(), "envoi peut-être encore en cours");
+        assert!(unrelated.exists());
     }
 
     #[test]
