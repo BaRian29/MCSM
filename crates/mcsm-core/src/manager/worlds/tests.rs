@@ -403,3 +403,19 @@ fn space_promised_to_open_uploads_counts_against_the_next_one() {
         "place déjà promise au premier envoi"
     );
 }
+
+#[test]
+fn a_seed_ending_with_a_backslash_does_not_swallow_the_next_setting() {
+    let (_root, m, dir) = server();
+    let spec = NewWorld {
+        name: "Aventure".into(),
+        seed: Some("graine\\".into()),
+        level_type: Some(LevelType::Flat),
+        structures: Some(false),
+    };
+    m.create_world("test", &spec).unwrap();
+    let props = crate::properties::Properties::parse(&props(&dir));
+    assert_eq!(props.get("level-seed"), Some("graine\\"));
+    assert_eq!(props.get("level-type"), Some("minecraft:flat"));
+    assert_eq!(props.get("generate-structures"), Some("false"));
+}
