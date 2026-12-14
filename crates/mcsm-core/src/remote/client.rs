@@ -40,8 +40,20 @@ pub struct Profile {
 /// Liste des hôtes (`~/.config/mcsm/remotes.toml`, droits 600).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profiles {
+    /// Lecture seule pour l'affichage : passer par [`Profiles::upsert`] et
+    /// [`Profiles::remove`], seuls retenus à l'enregistrement.
     #[serde(default)]
     pub hosts: Vec<Profile>,
+    /// Changements faits sur cette copie, rejoués sur le fichier à l'enregistrement.
+    #[serde(skip)]
+    pending: Vec<Change>,
+}
+
+/// Changement d'une copie de la liste des hôtes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Change {
+    Upsert(Profile),
+    Remove(String),
 }
 
 impl Profiles {
@@ -66,21 +78,65 @@ impl Profiles {
     ///
     /// # Errors
     /// Erreur d'écriture.
-    pub fn save(&self, paths: &Paths) -> Result<()> {
-        // Un fichier illisible (chargé comme vide par l'interface) est gardé avant d'être remplacé.
-        let file = Self::file(paths);
-        if std::fs::read_to_string(&file).is_ok_and(|text| toml::from_str::<Self>(&text).is_err()) {
-            // Au mieux : si le renommage échoue, l'écriture qui suit le signale.
-            let _kept = crate::fsutil::quarantine(&file);
-        }
+    ///
+    /// L'interface garde sa copie ouverte longtemps, pendant que `mcsm remote pair` peut
+    /// enregistrer de son côté : sous verrou, le fichier est relu et seuls les changements de
+    /// cette copie y sont rejoués. La copie reprend ensuite le contenu enregistré.
+    pub fn save(&mut self, paths: &Paths) -> Result<()> {
         std::fs::create_dir_all(&paths.config_dir).at(&paths.config_dir)?;
-        write_private(&Self::file(paths), toml::to_string_pretty(self)?.as_bytes())
+        let lock_path = paths.config_dir.join("remotes.toml.lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .at(&lock_path)?;
+        lock.lock().at(&lock_path)?;
+        let file = Self::file(paths);
+        let mut merged = std::fs::read_to_string(&file).map_or_else(
+            |_| Self::default(),
+            |text| {
+                toml::from_str::<Self>(&text).unwrap_or_else(|_| {
+                    // Fichier illisible (chargé comme vide par l'interface) : gardé avant
+                    // d'être remplacé par cette copie. Au mieux : l'écriture qui suit
+                    // signale un échec.
+                    let _kept = crate::fsutil::quarantine(&file);
+                    Self {
+                        hosts: self.hosts.clone(),
+                        pending: Vec::new(),
+                    }
+                })
+            },
+        );
+        for change in std::mem::take(&mut self.pending) {
+            match change {
+                Change::Upsert(profile) => merged.put(profile),
+                Change::Remove(name) => merged.hosts.retain(|p| p.name != name),
+            }
+        }
+        write_private(&file, toml::to_string_pretty(&merged)?.as_bytes())?;
+        self.hosts = merged.hosts;
+        drop(lock);
+        Ok(())
+    }
+
+    fn put(&mut self, profile: Profile) {
+        self.hosts.retain(|p| p.name != profile.name);
+        self.hosts.push(profile);
     }
 
     /// Ajoute ou remplace un profil (par nom).
     pub fn upsert(&mut self, profile: Profile) {
-        self.hosts.retain(|p| p.name != profile.name);
-        self.hosts.push(profile);
+        self.put(profile.clone());
+        self.pending.push(Change::Upsert(profile));
+    }
+
+    /// Oublie un profil ; vrai s'il existait dans cette copie.
+    pub fn remove(&mut self, name: &str) -> bool {
+        let before = self.hosts.len();
+        self.hosts.retain(|p| p.name != name);
+        self.pending.push(Change::Remove(name.to_owned()));
+        self.hosts.len() < before
     }
 
     /// Recherche par nom.
@@ -533,6 +589,62 @@ fn host_label(hello: &Hello, address: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn profile(name: &str) -> Profile {
+        Profile {
+            name: name.into(),
+            address: format!("{name}.lan:47820"),
+            fingerprint: "ab".repeat(32),
+            token: "01".repeat(32),
+            role: None,
+        }
+    }
+
+    #[test]
+    fn a_host_paired_from_the_command_line_survives_a_save_from_the_open_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(dir.path());
+        // L'interface a chargé la liste au démarrage…
+        let mut window = Profiles::load(&paths).unwrap();
+        // … puis `mcsm remote pair` ajoute un hôte pendant qu'elle est ouverte.
+        let mut cli = Profiles::load(&paths).unwrap();
+        cli.upsert(profile("salon"));
+        cli.save(&paths).unwrap();
+        window.upsert(profile("bureau"));
+        window.save(&paths).unwrap();
+        let saved = Profiles::load(&paths).unwrap();
+        assert!(
+            saved.get("salon").is_some(),
+            "hôte appairé en ligne de commande perdu"
+        );
+        assert!(saved.get("bureau").is_some());
+    }
+
+    #[test]
+    fn forgetting_a_host_is_kept_and_does_not_undo_other_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(dir.path());
+        let mut first = Profiles::default();
+        first.upsert(profile("salon"));
+        first.upsert(profile("bureau"));
+        first.save(&paths).unwrap();
+        let mut window = Profiles::load(&paths).unwrap();
+        let mut cli = Profiles::load(&paths).unwrap();
+        assert!(cli.remove("salon"));
+        cli.save(&paths).unwrap();
+        // La fenêtre, qui voit encore « salon », ajoute un hôte : l'oubli reste fait.
+        window.upsert(profile("cuisine"));
+        window.save(&paths).unwrap();
+        let saved = Profiles::load(&paths).unwrap();
+        let mut names: Vec<&str> = saved.hosts.iter().map(|p| p.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["bureau", "cuisine"]);
+        assert_eq!(
+            window.hosts.len(),
+            2,
+            "la fenêtre reprend le contenu enregistré"
+        );
+    }
     use crate::remote::Identity;
     use serde_json::json;
     use std::io::Write as _;

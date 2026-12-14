@@ -255,7 +255,7 @@ impl App {
             }
             Nav::Forget(name) => {
                 self.installations.remove(&name);
-                self.profiles.hosts.retain(|p| p.name != name);
+                self.profiles.remove(&name);
                 self.save();
                 self.toasts
                     .info(trf!("« {name} » oublié", "“{name}” forgotten"));

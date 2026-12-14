@@ -525,12 +525,11 @@ pub fn remote_transfer(paths: &Paths, t: &Transfer) -> anyhow::Result<()> {
 /// Fichier de profils illisible.
 pub fn remote_forget(paths: &Paths, name: &str) -> anyhow::Result<()> {
     let mut profiles = Profiles::load(paths)?;
-    let before = profiles.hosts.len();
-    profiles.hosts.retain(|p| p.name != name);
+    let known = profiles.remove(name);
     profiles.save(paths)?;
     println!(
         "{}",
-        if profiles.hosts.len() < before {
+        if known {
             tr!("Hôte oublié.", "Host forgotten.")
         } else {
             tr!("Hôte inconnu.", "Unknown host.")

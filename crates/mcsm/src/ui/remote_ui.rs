@@ -473,7 +473,7 @@ pub fn hosts_card(app: &mut App, ui: &mut egui::Ui) {
         connect = Some(name);
     }
     if let Some(name) = forget {
-        app.profiles.hosts.retain(|p| p.name != name);
+        app.profiles.remove(&name);
         save_profiles(app);
         if app.target.is_remote() && app.target.label() == name {
             app.set_target(crate::target::Target::Local(Arc::clone(&app.manager)));
