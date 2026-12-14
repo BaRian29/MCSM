@@ -499,6 +499,7 @@ pub fn op_label(op: &str) -> String {
         "delete_file" => tr!("Fichier supprimé", "File deleted"),
         "set_schedule" => tr!("Planning modifié", "Schedule changed"),
         "import_existing" => tr!("Serveur importé", "Server imported"),
+        "duplicate_server" => tr!("Serveur dupliqué", "Server duplicated"),
         "import_modpack" | "import_mrpack_data" => {
             tr!("Modpack importé", "Modpack imported")
         }

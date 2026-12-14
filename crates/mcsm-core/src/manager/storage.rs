@@ -15,6 +15,11 @@ use crate::model::{BackupPolicy, RestoreScope, RunState, ServerId};
 
 /// Espace libre minimal pour lancer une sauvegarde.
 pub const MIN_FREE_FOR_BACKUP: u64 = 2 * 1024 * 1024 * 1024;
+/// Attente après `save-all flush`, le temps que le monde soit écrit.
+#[cfg(not(test))]
+const SAVE_FLUSH_WAIT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const SAVE_FLUSH_WAIT: Duration = Duration::from_millis(200);
 /// Pas de sauvegarde à l'arrêt si la précédente est plus récente que ça.
 pub const ON_STOP_MIN_INTERVAL: Duration = Duration::from_mins(10);
 
@@ -190,8 +195,38 @@ impl Manager {
                 tr!("moins de 2 Gio libres : sauvegarde refusée (libère de la place ou supprime d'anciennes sauvegardes)", "less than 2 GiB free: backup refused (free some space or delete old backups)").into(),
             ));
         }
+        let live = self.pause_saving(key, &id, &entry, step);
+        step(tr!("Compression", "Compressing"));
+        let result = backup::create(&entry.dir, &dest, &id.0);
+        if result.is_ok() {
+            let pins = lock(&self.pins);
+            let removed = backup::prune(&dest, &id.0, entry.config.backup.keep);
+            drop(pins);
+            if !removed.is_empty() {
+                step(&trf!(
+                    "Rotation : {} ancienne(s) sauvegarde(s) supprimée(s)",
+                    "Rotation: {} old backup(s) deleted",
+                    removed.len()
+                ));
+            }
+        }
+        if live {
+            self.resume_saving(key, step);
+        }
+        result
+    }
+
+    /// Serveur Minecraft en marche : écrit le monde sur le disque et suspend l'écriture
+    /// automatique le temps d'une copie. Vrai s'il faudra appeler [`Self::resume_saving`].
+    pub(super) fn pause_saving(
+        &self,
+        key: &str,
+        id: &ServerId,
+        entry: &crate::registry::Entry,
+        step: &dyn Fn(&str),
+    ) -> bool {
         // Les commandes save-off / save-all n'existent que sur Minecraft.
-        let live = self.state(&id) == RunState::Running && !is_hytale(&entry);
+        let live = self.state(id) == RunState::Running && !is_hytale(entry);
         if live {
             step(tr!(
                 "Sauvegarde du monde en cours (save-all)",
@@ -207,30 +242,20 @@ impl Manager {
                     "⚠ save-all not sent ({e}): copying without flushing first"
                 ));
             }
-            std::thread::sleep(Duration::from_secs(5));
+            std::thread::sleep(SAVE_FLUSH_WAIT);
         }
-        step(tr!("Compression", "Compressing"));
-        let result = backup::create(&entry.dir, &dest, &id.0);
-        if result.is_ok() {
-            let pins = lock(&self.pins);
-            let removed = backup::prune(&dest, &id.0, entry.config.backup.keep);
-            drop(pins);
-            if !removed.is_empty() {
-                step(&trf!(
-                    "Rotation : {} ancienne(s) sauvegarde(s) supprimée(s)",
-                    "Rotation: {} old backup(s) deleted",
-                    removed.len()
-                ));
-            }
-        }
-        if live && let Err(e) = self.send_command(key, "save-on") {
+        live
+    }
+
+    /// Rend au serveur l'écriture automatique du monde après [`Self::pause_saving`].
+    pub(super) fn resume_saving(&self, key: &str, step: &dyn Fn(&str)) {
+        if let Err(e) = self.send_command(key, "save-on") {
             // Sans `save-on`, le serveur cesserait d'enregistrer le monde : à signaler.
             step(&trf!(
                 "⚠ save-on non renvoyé ({e}) : tape « save-on » dans la console si le serveur tourne encore",
                 "⚠ save-on not sent back ({e}): type “save-on” in the console if the server is still running"
             ));
         }
-        result
     }
 
     /// Sauvegardes existantes.

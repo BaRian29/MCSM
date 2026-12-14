@@ -531,6 +531,7 @@ impl Redaction {
             | Request::SetCpuCores { .. }
             | Request::CpuTopology
             | Request::DeleteServer { .. }
+            | Request::DuplicateServer { .. }
             | Request::ImportMrpackData { .. }
             | Request::AddContentFile { .. }
             | Request::PrepareMigration { .. }

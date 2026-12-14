@@ -24,6 +24,7 @@ MCSM is a Linux desktop app (Rust, egui) that installs and runs game servers on 
 - [Resources and lag diagnosis](#resources-and-lag-diagnosis)
 - [Remote access](#remote-access)
 - [Action log](#action-log)
+- [Duplicate a server](#duplicate-a-server)
 - [Copy a server to another PC](#copy-a-server-to-another-pc)
 - [Android app](#android-app)
 - [Claude integration](#claude-integration)
@@ -36,7 +37,7 @@ MCSM is a Linux desktop app (Rust, egui) that installs and runs game servers on 
 
 ## Features
 
-- Create, import, start, stop, restart and kill servers.
+- Create, import, duplicate, start, stop, restart and kill servers.
 - Live console: colored log levels, command input, players online, RAM, uptime.
 - Configuration: `server.properties` (booleans as checkboxes), memory, Java, JVM arguments, restart after a crash.
 - One port per server: a new server gets the first free port; a port used by another server is refused.
@@ -323,6 +324,18 @@ mcsm log --server survival --since 7d      # 30m, 12h, 7d
 mcsm log --origin remote --limit 200       # local, cli, claude, schedule, remote
 ```
 
+## Duplicate a server
+
+**Configuration** tab → **Duplicate…** (PC and Android, Admin codes), or `mcsm duplicate <server> "<name>" [--fresh-world]`.
+
+- Copy on the same PC, to test an update or a mod without touching the original.
+- Works even while the server runs: `save-off` and `save-all flush` before the copy, `save-on` after (like a backup).
+- **Copy the world** (default) or fresh world: the copy then generates a world on its first start, with the same seed if `server.properties` sets one.
+- The copy arrives stopped, on the first free port, under the chosen name ("(2)" added if taken). Schedule and automatic restart are off. Java, memory and JVM arguments are kept.
+- Copied: mods, configuration, libraries and binaries (nothing to download again). Not copied: Hytale credentials (sign in again), logs, crash reports, backups.
+- Refused if a symbolic link is in the folder, or if less than 2 GiB would stay free.
+- On Btrfs or XFS, files share their blocks: copying a big world is almost instant.
+
 ## Copy a server to another PC
 
 1. On the source: enable remote access, **Allow remote file editing** and **Allow server transfers**. Stop the server.
@@ -396,6 +409,7 @@ mcsm start|stop|restart <server>
 mcsm cmd <server> say Hello
 mcsm logs <server> -f
 mcsm log [--server <server>] [--since 7d]
+mcsm duplicate <server> "<name>" [--fresh-world]
 mcsm backup …  /  mcsm schedule …  /  mcsm host …  /  mcsm remote …
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless                   # host without window (systemctl --user enable --now mcsm-headless)

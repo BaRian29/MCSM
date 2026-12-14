@@ -84,6 +84,10 @@ pub(super) fn config(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         .map(|f| f.javas.clone())
         .unwrap_or_default();
     let admin = app.can("update_settings");
+    // Carte affichée si l'hôte sait copier ; bouton actif pour un code Admin.
+    let duplicate = app
+        .supports(super::duplicate::FEATURE)
+        .then(|| app.can("duplicate_server"));
     let mut actions: Vec<ConfigAction> = Vec::new();
     let mut hytale_actions: Vec<HytaleAction> = Vec::new();
     let props_title = match s.flavor.game() {
@@ -128,19 +132,7 @@ pub(super) fn config(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         }
         ui.add_enabled_ui(admin, |ui| properties_card(ui, form, props_title, &mut actions));
         ui.add_space(8.0);
-        theme::card().stroke(Stroke::new(1.0, theme::ERR.gamma_multiply(0.5))).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(tr!("Zone dangereuse", "Danger zone")).strong().color(theme::ERR));
-            if ui
-                .add_enabled(
-                    !s.state.is_alive() && admin,
-                    theme::danger(tr!("Retirer / supprimer ce serveur…", "Remove / delete this server…")),
-                )
-                .clicked()
-            {
-                actions.push(ConfigAction::AskDelete);
-            }
-        });
+        last_cards(ui, duplicate, !s.state.is_alive() && admin, &mut actions);
     });
     for a in actions {
         apply_config(app, s, a);
@@ -155,6 +147,43 @@ pub(super) fn config(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         hytale::apply(app, s, form.as_ref(), a);
     }
     delete_dialog(app, ui.ctx(), s);
+    super::duplicate::dialog(app, ui.ctx(), s);
+}
+
+/// Copie (si l'hôte la propose) et zone dangereuse, en bas de l'onglet.
+fn last_cards(
+    ui: &mut egui::Ui,
+    duplicate: Option<bool>,
+    can_delete: bool,
+    actions: &mut Vec<ConfigAction>,
+) {
+    if let Some(enabled) = duplicate
+        && super::duplicate::card(ui, enabled)
+    {
+        actions.push(ConfigAction::AskDuplicate);
+    }
+    theme::card()
+        .stroke(Stroke::new(1.0, theme::ERR.gamma_multiply(0.5)))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(tr!("Zone dangereuse", "Danger zone"))
+                    .strong()
+                    .color(theme::ERR),
+            );
+            if ui
+                .add_enabled(
+                    can_delete,
+                    theme::danger(tr!(
+                        "Retirer / supprimer ce serveur…",
+                        "Remove / delete this server…"
+                    )),
+                )
+                .clicked()
+            {
+                actions.push(ConfigAction::AskDelete);
+            }
+        });
 }
 
 /// Version requise absente : proposer de la télécharger (Adoptium).
@@ -416,6 +445,7 @@ enum ConfigAction {
     SaveProperties,
     Reload,
     AskDelete,
+    AskDuplicate,
     InstallJava(u32),
     UpdateHorizon { rollback: bool },
 }
@@ -477,6 +507,7 @@ fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
         }
         ConfigAction::Reload => app.server_view.config = Refresh::default(),
         ConfigAction::AskDelete => app.server_view.confirm_delete = Some(false),
+        ConfigAction::AskDuplicate => super::duplicate::ask(app, s),
         ConfigAction::InstallJava(major) => {
             app.target
                 .spawn(mcsm_core::control::Request::InstallJava { major });

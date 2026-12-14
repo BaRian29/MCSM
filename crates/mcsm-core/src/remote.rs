@@ -259,7 +259,7 @@ pub fn op_name(req: &Request) -> Option<String> {
 
 /// Fonctions annoncées par l'hôte dans la réponse à `who_am_i` : un client récent masque
 /// celles qu'un hôte plus ancien ne connaît pas, au lieu d'échouer sans explication.
-pub const FEATURES: [&str; 7] = [
+pub const FEATURES: [&str; 8] = [
     "players",
     "mod_updates",
     // Restaurer et supprimer une sauvegarde, rotation et sauvegarde à l'arrêt (1.1).
@@ -272,6 +272,8 @@ pub const FEATURES: [&str; 7] = [
     "horizon",
     // Journal des actions : qui a fait quoi, d'où et quand (1.6).
     "action_log",
+    // Copie d'un serveur sur le même PC (1.6).
+    "duplicate",
 ];
 
 /// Réponse de `who_am_i` : droits accordés et fonctions de l'hôte.
@@ -700,6 +702,8 @@ mod tests {
         assert!(Role::Viewer.allows(&Request::WhoAmI));
         // Journal des actions : adresses IP et noms des codes, Admin seulement.
         assert!(!Role::Operator.allows_op("action_log") && Role::Admin.allows_op("action_log"));
+        // Copier un serveur crée un serveur et prend de la place : Admin seulement.
+        assert!(!Role::Operator.allows_op("duplicate_server"));
         // Ressources et diagnostic du lag pour tous ; choisir les cœurs : Admin seulement.
         assert!(Role::Viewer.allows_op("get_metrics") && Role::Viewer.allows_op("cpu_topology"));
         assert!(!Role::Operator.allows_op("set_cpu_cores"));

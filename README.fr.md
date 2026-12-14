@@ -24,6 +24,7 @@ MCSM est une application Linux (Rust, egui) qui installe et fait tourner des ser
 - [Ressources et diagnostic du lag](#ressources-et-diagnostic-du-lag)
 - [Accès à distance](#accès-à-distance)
 - [Journal des actions](#journal-des-actions)
+- [Dupliquer un serveur](#dupliquer-un-serveur)
 - [Copier un serveur sur un autre PC](#copier-un-serveur-sur-un-autre-pc)
 - [Application Android](#application-android)
 - [Intégration Claude](#intégration-claude)
@@ -36,7 +37,7 @@ MCSM est une application Linux (Rust, egui) qui installe et fait tourner des ser
 
 ## Fonctions
 
-- Créer, importer, démarrer, arrêter, redémarrer et tuer des serveurs.
+- Créer, importer, dupliquer, démarrer, arrêter, redémarrer et tuer des serveurs.
 - Console en direct : niveaux de log en couleur, saisie de commandes, joueurs en ligne, RAM, durée.
 - Configuration : `server.properties` (booléens en cases à cocher), mémoire, Java, arguments JVM, redémarrage après un crash.
 - Un port par serveur : un nouveau serveur reçoit le premier port libre ; un port pris par un autre serveur est refusé.
@@ -323,6 +324,18 @@ mcsm log --server survie --since 7d        # 30m, 12h, 7d
 mcsm log --origin remote --limit 200       # local, cli, claude, schedule, remote
 ```
 
+## Dupliquer un serveur
+
+Onglet **Configuration** → **Dupliquer…** (PC et Android, codes Admin), ou `mcsm duplicate <serveur> "<nom>" [--fresh-world]`.
+
+- Copie sur le même PC, pour tester une mise à jour ou un mod sans toucher à l'original.
+- Possible même si le serveur tourne : `save-off` et `save-all flush` avant la copie, `save-on` après (comme une sauvegarde).
+- **Copier le monde** (par défaut) ou monde neuf : la copie génère alors un monde à son premier démarrage, avec la même graine si `server.properties` en fixe une.
+- La copie arrive arrêtée, sur le premier port libre, sous le nom choisi (« (2) » ajouté s'il est pris). Planning et redémarrage automatique sont coupés. Java, mémoire et arguments JVM sont gardés.
+- Copiés : mods, configuration, bibliothèques et binaires (rien à retélécharger). Non copiés : identifiants Hytale (nouvelle connexion à faire), journaux, rapports de plantage, sauvegardes.
+- Refusée si un lien symbolique est dans le dossier, ou s'il resterait moins de 2 Gio libres.
+- Sur Btrfs ou XFS, les fichiers partagent leurs blocs : la copie d'un gros monde est presque instantanée.
+
 ## Copier un serveur sur un autre PC
 
 1. Sur la source : active l'accès à distance, **Autoriser la modification des fichiers à distance** et **Autoriser les transferts de serveurs**. Arrête le serveur.
@@ -396,6 +409,7 @@ mcsm start|stop|restart <serveur>
 mcsm cmd <serveur> say Bonjour
 mcsm logs <serveur> -f
 mcsm log [--server <serveur>] [--since 7d]
+mcsm duplicate <serveur> "<nom>" [--fresh-world]
 mcsm backup …  /  mcsm schedule …  /  mcsm host …  /  mcsm remote …
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless                   # hôte sans fenêtre (systemctl --user enable --now mcsm-headless)

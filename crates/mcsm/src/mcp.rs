@@ -287,6 +287,20 @@ indique « Java N introuvable », avec l'accord de l'utilisateur.",
             schema(&json!({}), &[]),
         ),
         (
+            "duplicate_server",
+            "Copie un serveur sur ce PC, même s'il tourne (le monde est écrit avant la copie) : nouveau nom, port libre, \
+             planning et redémarrage automatique coupés. `fresh_world` : sans le monde, qui sera régénéré. Identifiants \
+             Hytale non copiés.",
+            schema(
+                &json!({
+                    "server": server_prop(),
+                    "name": {"type": "string", "description": "Nom de la copie"},
+                    "fresh_world": {"type": "boolean"}
+                }),
+                &["server", "name"],
+            ),
+        ),
+        (
             "action_log",
             "Journal des actions, du plus récent au plus ancien : qui a démarré, arrêté, modifié ou supprimé quoi, \
              et d'où (ce PC, ligne de commande, Claude, planning, accès distant avec le nom du code et l'IP). \
@@ -606,7 +620,7 @@ fn writes_mask(req: &Request) -> bool {
 
 /// Outils qui changent la configuration ou ajoutent du code (verrou `--lock-config`, case
 /// « Configuration » de l'onglet).
-pub const CONFIG_TOOLS: [&str; 15] = [
+pub const CONFIG_TOOLS: [&str; 16] = [
     "add_content_file",
     "install_java",
     "set_properties",
@@ -617,6 +631,7 @@ pub const CONFIG_TOOLS: [&str; 15] = [
     "accept_eula",
     "set_cpu_cores",
     "create_server",
+    "duplicate_server",
     "import_modpack",
     "configure_hytale",
     "update_hytale",

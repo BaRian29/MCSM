@@ -271,6 +271,14 @@ pub enum Request {
         #[serde(default)]
         delete_files: bool,
     },
+    /// Copie un serveur sur ce PC (nouveau nom, port libre), même s'il tourne.
+    DuplicateServer {
+        server: String,
+        name: String,
+        /// Sans le monde : la copie en génère un nouveau à son premier démarrage.
+        #[serde(default)]
+        fresh_world: bool,
+    },
     ImportMrpackData {
         file_name: String,
         data_b64: String,
@@ -424,6 +432,7 @@ impl Request {
             | Self::SetCpuCores { .. }
             | Self::CpuTopology
             | Self::DeleteServer { .. }
+            | Self::DuplicateServer { .. }
             | Self::ImportMrpackData { .. }
             | Self::HytaleLogin { .. }
             | Self::ConfigureHytale { .. }
@@ -500,6 +509,7 @@ impl Request {
             | Self::SetCpuCores { .. }
             | Self::CpuTopology
             | Self::DeleteServer { .. }
+            | Self::DuplicateServer { .. }
             | Self::ImportMrpackData { .. }
             | Self::AddContentFile { .. }
             | Self::ConfigureHytale { .. }
@@ -571,6 +581,7 @@ impl Request {
             | Self::SetCpuCores { .. }
             | Self::CpuTopology
             | Self::DeleteServer { .. }
+            | Self::DuplicateServer { .. }
             | Self::ImportMrpackData { .. }
             | Self::AddContentFile { .. }
             | Self::HytaleLogin { .. }
@@ -644,6 +655,7 @@ impl Request {
             | Self::SetCpuCores { .. }
             | Self::CpuTopology
             | Self::DeleteServer { .. }
+            | Self::DuplicateServer { .. }
             | Self::ImportMrpackData { .. }
             | Self::AddContentFile { .. }
             | Self::HytaleLogin { .. }
@@ -1043,6 +1055,16 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
         } => m
             .delete(&server, delete_files)
             .map(|()| json!({"deleted": server})),
+        Request::DuplicateServer {
+            server,
+            name,
+            fresh_world,
+        } => {
+            let copy = m.tracked(trf!("Copie de {server}", "Copying {server}"), |step| {
+                m.duplicate(&server, &name, fresh_world, step)
+            })?;
+            to_value(&copy)
+        }
         Request::ImportMrpackData {
             file_name,
             data_b64,

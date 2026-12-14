@@ -216,6 +216,7 @@ pub struct ServerView {
     confirm: Option<Confirm>,
     /// Suppression du serveur en cours de confirmation.
     delete: Option<DeleteForm>,
+    duplicate: Option<DuplicateForm>,
     files: mcsm_widgets::Files,
     backup_state: crate::backups::State,
     schedule_state: crate::schedule::State,
@@ -244,6 +245,7 @@ impl ServerView {
             cpu_selection: None,
             confirm: None,
             delete: None,
+            duplicate: None,
             files: mcsm_widgets::Files::default(),
             backup_state: crate::backups::State::default(),
             schedule_state: crate::schedule::State::default(),
@@ -800,13 +802,89 @@ fn config(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>) {
                 }
                 properties_card(ui, form, ops, &server);
             });
-            if ops.can("delete_server")
-                && let Some(name) = view.detail.value().map(|d| d.summary.name.clone())
+            let name = view.detail.value().map(|d| d.summary.name.clone());
+            if let Some(name) = &name
+                && ops.can("duplicate_server")
+                && ops.supports("duplicate")
             {
                 ui.add_space(12.0);
-                delete_card(ui, &mut view.delete, ops, &server, &name, alive);
+                duplicate_card(ui, &mut view.duplicate, ops, &server, name);
+            }
+            if ops.can("delete_server")
+                && let Some(name) = &name
+            {
+                ui.add_space(12.0);
+                delete_card(ui, &mut view.delete, ops, &server, name, alive);
             }
         });
+}
+
+/// Copie du serveur sur l'hôte : nom et monde.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DuplicateForm {
+    name: String,
+    with_world: bool,
+}
+
+impl DuplicateForm {
+    fn new(name: &str) -> Self {
+        Self {
+            name: trf!("{name} (copie)", "{name} (copy)"),
+            with_world: true,
+        }
+    }
+
+    fn request(&self, server: &str) -> Option<Request> {
+        let name = self.name.trim();
+        (!name.is_empty()).then(|| Request::DuplicateServer {
+            server: server.to_owned(),
+            name: name.to_owned(),
+            fresh_world: !self.with_world,
+        })
+    }
+}
+
+fn duplicate_card(
+    ui: &mut egui::Ui,
+    form: &mut Option<DuplicateForm>,
+    ops: &mut Ops<'_>,
+    server: &str,
+    name: &str,
+) {
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(tr!("Dupliquer ce serveur", "Duplicate this server")).strong());
+        let Some(state) = form.as_mut() else {
+            ui.label(theme::muted(tr!(
+                "Copie sur le même PC, pour tester sans toucher à l'original. Possible même s'il tourne.",
+                "Copy on the same PC, to test without touching the original. Works even while it runs."
+            )));
+            if ui.add(theme::button(tr!("Dupliquer…", "Duplicate…"))).clicked() {
+                *form = Some(DuplicateForm::new(name));
+            }
+            return;
+        };
+        ui.label(tr!("Nom de la copie :", "Name of the copy:"));
+        ui.add(egui::TextEdit::singleline(&mut state.name).desired_width(f32::INFINITY));
+        ui.checkbox(&mut state.with_world, tr!("Copier le monde", "Copy the world"));
+        ui.label(theme::muted(tr!(
+            "La copie arrive arrêtée, sur un port libre, planning coupé. Identifiants Hytale non copiés.",
+            "The copy arrives stopped, on a free port, schedule off. Hytale credentials are not copied."
+        )));
+        let request = state.request(server);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(request.is_some(), theme::primary(tr!("Dupliquer", "Duplicate")))
+                .clicked()
+                && let Some(request) = request
+            {
+                ops.send(request, tr!("Serveur dupliqué", "Server duplicated"), Refresh::State);
+                *form = None;
+            } else if ui.add(theme::button(tr!("Annuler", "Cancel"))).clicked() {
+                *form = None;
+            }
+        });
+    });
 }
 
 /// Saisie de la suppression : le nom tapé doit être exactement celui du serveur.
@@ -1469,6 +1547,27 @@ pub fn size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplication_needs_a_name_and_keeps_the_world_by_default() {
+        let mut form = DuplicateForm::new("Survie");
+        assert_eq!(
+            form.request("survie"),
+            Some(Request::DuplicateServer {
+                server: "survie".into(),
+                name: tr!("Survie (copie)", "Survie (copy)").into(),
+                fresh_world: false,
+            })
+        );
+        form.with_world = false;
+        form.name = "  Essai  ".into();
+        assert!(matches!(
+            form.request("survie"),
+            Some(Request::DuplicateServer { name, fresh_world: true, .. }) if name == "Essai"
+        ));
+        form.name = "   ".into();
+        assert_eq!(form.request("survie"), None);
+    }
 
     #[test]
     fn deletion_needs_the_exact_name_and_a_stopped_server() {

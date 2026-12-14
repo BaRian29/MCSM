@@ -110,7 +110,30 @@ fn cli() -> Command {
                 .about(tr!("Requête JSON brute du protocole de contrôle", "Raw JSON request of the control protocol"))
                 .arg(Arg::new("json").required(true)),
         )
-        .subcommands([backup_cmd(&server), schedule_cmd(&server), remote_cmd(), host_cmd(), log_cmd()])
+        .subcommands([backup_cmd(&server), schedule_cmd(&server), remote_cmd(), host_cmd(), log_cmd(), duplicate_cmd(&server)])
+}
+
+fn duplicate_cmd(server: &impl Fn() -> Arg) -> Command {
+    Command::new("duplicate")
+        .about(tr!(
+            "Copie un serveur sur ce PC (nouveau nom, port libre), même s'il tourne",
+            "Copy a server on this PC (new name, free port), even while it runs"
+        ))
+        .arg(server())
+        .arg(
+            Arg::new("name")
+                .required(true)
+                .help(tr!("Nom de la copie", "Name of the copy")),
+        )
+        .arg(
+            Arg::new("fresh-world")
+                .long("fresh-world")
+                .action(ArgAction::SetTrue)
+                .help(tr!(
+                    "Sans le monde : la copie en génère un nouveau",
+                    "Without the world: the copy generates a new one"
+                )),
+        )
 }
 
 fn log_cmd() -> Command {
@@ -719,6 +742,12 @@ fn main() -> anyhow::Result<()> {
         Some(("backup", m)) => backup(&target()?, m),
         Some(("schedule", m)) => schedule(&target()?, m),
         Some(("call", m)) => cli::raw(&target()?, &arg(m, "json")),
+        Some(("duplicate", m)) => cli::duplicate(
+            &target()?,
+            &arg(m, "server"),
+            &arg(m, "name"),
+            m.get_flag("fresh-world"),
+        ),
         Some(("log", m)) => cli::action_log(
             &target()?,
             m.get_one::<String>("server").cloned(),

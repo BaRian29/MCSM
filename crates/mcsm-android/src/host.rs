@@ -177,6 +177,7 @@ impl Ops<'_> {
                 | Request::RestartServer { .. }
                 | Request::UpdateHytale { .. }
                 | Request::InstallJava { .. }
+                | Request::DuplicateServer { .. }
         );
         let (host, ok) = (self.host.clone(), ok.to_owned());
         self.actions.push(Action {

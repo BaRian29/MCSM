@@ -223,6 +223,35 @@ pub fn logs(target: &Target, server: &str, follow: bool) -> anyhow::Result<()> {
     }
 }
 
+/// `mcsm duplicate <serveur> <nom> [--fresh-world]`
+///
+/// # Errors
+/// Serveur inconnu, place insuffisante, code sans le rôle Admin…
+pub fn duplicate(
+    target: &Target,
+    server: &str,
+    name: &str,
+    fresh_world: bool,
+) -> anyhow::Result<()> {
+    let value = target.call(&Request::DuplicateServer {
+        server: server.to_owned(),
+        name: name.to_owned(),
+        fresh_world,
+    })?;
+    let copy: ServerSummary = serde_json::from_value(value)?;
+    let port = copy.port.map_or_else(|| "—".to_owned(), |p| p.to_string());
+    println!(
+        "{}",
+        terminal_safe(&trf!(
+            "Copie créée : « {} » ({}) — port {port}, arrêtée, planning coupé",
+            "Copy created: “{}” ({}) — port {port}, stopped, schedule off",
+            copy.name,
+            copy.id.0
+        ))
+    );
+    Ok(())
+}
+
 /// `mcsm log [--server] [--since 7d] [--origin] [--limit]` : les plus récentes en dernier.
 ///
 /// # Errors

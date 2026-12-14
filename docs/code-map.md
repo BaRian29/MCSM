@@ -40,6 +40,7 @@ for f in $(git ls-files 'crates/*.rs' | grep -v '/tests'); do printf '%5s %s —
   290 mcsm-core/src/manager/catalog.rs — Création, import et suppression de serveurs.
   298 mcsm-core/src/manager/config.rs — EULA, propriétés et réglages des serveurs.
   962 mcsm-core/src/manager/content.rs — Mods et plugins.
+  372 mcsm-core/src/manager/duplicate.rs — Copie d'un serveur sur ce même PC : nouveau nom, premier port libre, avec ou sans le monde.
   408 mcsm-core/src/manager/content/horizon_content.rs — Onglet Mods d'un serveur Horizon : registre officiel au lieu de Modrinth.
   276 mcsm-core/src/manager/content/rollback.rs — Une copie par mod mis à jour, hors du dossier parcouru par le chargeur.
    49 mcsm-core/src/manager/horizon_ops.rs — Opérations propres aux serveurs Horizon.
@@ -104,6 +105,7 @@ for f in $(git ls-files 'crates/*.rs' | grep -v '/tests'); do printf '%5s %s —
   515 mcsm/src/ui/servers/config.rs — Onglet Configuration.
   201 mcsm/src/ui/servers/console.rs — Onglet Console.
   349 mcsm/src/ui/servers/content.rs — Onglet Mods / Plugins.
+  114 mcsm/src/ui/servers/duplicate.rs — Copier un serveur sur l'hôte affiché : carte de l'onglet Configuration et fenêtre de choix.
    68 mcsm/src/ui/servers/players.rs — Onglet Joueurs. Les commandes et les lectures réseau ne bloquent pas le dessin.
   316 mcsm/src/ui/servers/schedule.rs — Onglet Planning : tâches planifiées, prochaines exécutions et historique.
   400 mcsm/src/ui/settings.rs — Page « Paramètres » : accès distant, Claude Code, Java, emplacements.

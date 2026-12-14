@@ -20,6 +20,7 @@ mod backups;
 mod config;
 mod console;
 mod content;
+mod duplicate;
 mod players;
 mod schedule;
 
@@ -67,6 +68,8 @@ pub struct ServerView {
     schedule: Refresh<mcsm_core::manager::ScheduleView>,
     task_form: schedule::TaskForm,
     files: mcsm_widgets::Files,
+    /// Fenêtre « Dupliquer » ouverte.
+    duplicate: Option<duplicate::Form>,
 }
 
 impl ServerView {

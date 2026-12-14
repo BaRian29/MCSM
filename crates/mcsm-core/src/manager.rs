@@ -25,6 +25,7 @@ use crate::registry::{Entry, GlobalConfig, Registry};
 mod catalog;
 mod config;
 mod content;
+mod duplicate;
 mod horizon_ops;
 mod hytale_ops;
 mod jobs;
