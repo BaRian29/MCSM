@@ -215,7 +215,7 @@ fn card(
                 );
             }
             if ui
-                .add(theme::danger(tr!("Supprimer…", "Delete…")))
+                .add_enabled(!tab.running, theme::danger(tr!("Supprimer…", "Delete…")))
                 .clicked()
             {
                 state.delete = Some(world.name.clone());

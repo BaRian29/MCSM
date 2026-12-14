@@ -371,6 +371,8 @@ impl Manager {
                 "“{name}” is not a world of this server"
             )));
         }
+        // Serveur en marche : refuser avant de lancer une sauvegarde complète pour rien.
+        drop(self.freeze_stopped(&id, &entry)?);
         let backup = self.backup(key, step)?;
         let (_busy, _frozen) = self.freeze_stopped(&id, &entry)?;
         step(&trf!("Suppression de « {name} »", "Deleting “{name}”"));

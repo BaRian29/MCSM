@@ -233,7 +233,10 @@ fn card(
             }
             if !world.active
                 && ui
-                    .add_enabled(admin, theme::danger(tr!("Supprimer…", "Delete…")))
+                    .add_enabled(
+                        admin && stopped,
+                        theme::danger(tr!("Supprimer…", "Delete…")),
+                    )
                     .clicked()
             {
                 app.server_view.worlds.delete = Some(world.name.clone());

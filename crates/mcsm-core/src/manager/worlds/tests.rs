@@ -367,3 +367,21 @@ fn exporting_the_active_world_of_a_running_server_writes_it_to_disk_first() {
     assert_eq!(received(&m), ["save-off", "save-all flush", "save-on"]);
     m.kill("test").unwrap();
 }
+
+#[test]
+fn deleting_a_world_while_the_server_runs_is_refused_before_any_backup() {
+    let (_root, m, dir) = server();
+    world(&dir, "vieux", "1.21.1");
+    echoing_java(&m, &dir);
+    m.start("test").unwrap();
+    m.wait_ready("test", std::time::Duration::from_secs(10))
+        .unwrap();
+    assert!(m.delete_world("test", "vieux", &|_| {}).is_err());
+    assert_eq!(
+        m.backups("test").unwrap().len(),
+        0,
+        "sauvegarde faite pour rien"
+    );
+    assert!(dir.join("vieux/level.dat").exists());
+    m.kill("test").unwrap();
+}
