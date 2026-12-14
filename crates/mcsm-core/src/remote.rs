@@ -593,15 +593,26 @@ impl Identity {
     pub fn load_or_create(paths: &Paths) -> Result<Self> {
         let dir = paths.config_dir.join("remote");
         let (cert_path, key_path) = (dir.join("cert.der"), dir.join("key.der"));
-        if let (Ok(cert), Ok(key)) = (std::fs::read(&cert_path), std::fs::read(&key_path)) {
-            // Installations antérieures : resserrer les droits si besoin.
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).at(&dir)?;
-            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
-                .at(&key_path)?;
-            return Ok(Self { cert, key });
-        }
         std::fs::create_dir_all(&dir).at(&dir)?;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).at(&dir)?;
+        // L'écoute, l'interface (empreinte affichée) et `mcsm headless` peuvent arriver ici en
+        // même temps au premier lancement : une seule identité est créée, et la clé n'est
+        // jamais lue sans son certificat.
+        let lock_path = dir.join(".identity.lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .at(&lock_path)?;
+        lock.lock().at(&lock_path)?;
+        if let (Ok(cert), Ok(key)) = (std::fs::read(&cert_path), std::fs::read(&key_path)) {
+            // Installations antérieures : resserrer les droits si besoin.
+            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
+                .at(&key_path)?;
+            drop(lock);
+            return Ok(Self { cert, key });
+        }
         let generated = rcgen::generate_simple_self_signed(vec![TLS_NAME.to_owned()])
             .map_err(|e| Error::Remote(trf!("certificat : {e}", "certificate: {e}")))?;
         let identity = Self {
@@ -610,6 +621,7 @@ impl Identity {
         };
         write_private(&key_path, &identity.key)?;
         write_private(&cert_path, &identity.cert)?;
+        drop(lock);
         Ok(identity)
     }
 
@@ -642,6 +654,31 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_identity_created_from_several_places_at_once_is_the_same_everywhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(dir.path());
+        let start = std::sync::Barrier::new(6);
+        let prints: Vec<String> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..6)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        Identity::load_or_create(&paths).unwrap().fingerprint()
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let stored = Identity::load_or_create(&paths).unwrap();
+        assert!(
+            prints.iter().all(|p| *p == stored.fingerprint()),
+            "empreintes différentes : {prints:?}"
+        );
+        // La clé enregistrée va bien avec le certificat enregistré.
+        stored.server_config().unwrap();
+    }
 
     #[test]
     fn codes_have_expected_shape() {
