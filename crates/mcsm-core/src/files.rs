@@ -445,7 +445,9 @@ const PERMISSION_DIRS: [&str; 2] = ["luckperms", "ftbranks"];
 /// la case « Configuration »).
 #[must_use]
 pub fn is_config_path(rel: &Path) -> bool {
-    let parts: Vec<String> = crate::fsutil::normal_parts(rel)
+    // Même forme que le chemin réellement écrit : `check_relative` retire les espaces autour.
+    let text = rel.to_string_lossy();
+    let parts: Vec<String> = crate::fsutil::normal_parts(Path::new(text.trim()))
         .into_iter()
         .map(|p| p.to_ascii_lowercase())
         .collect();
@@ -483,6 +485,26 @@ pub fn is_config_path(rel: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_protected_file_named_with_spaces_around_is_still_protected() {
+        let root = tempfile::tempdir().unwrap();
+        let hist = tempfile::tempdir().unwrap();
+        for rel in [
+            " ops.json",
+            "server.properties\n",
+            "\teula.txt ",
+            " ./mods/x.jar",
+        ] {
+            let written = super::write(root.path(), hist.path(), rel, "x").unwrap();
+            // L'éditeur écrit le fichier sans les espaces : le verrou doit le voir pareil.
+            assert!(
+                super::is_config_path(std::path::Path::new(rel)),
+                "{rel:?} écrit dans {} sans être protégé",
+                written.path
+            );
+        }
+    }
+
     #[test]
     fn read_refuses_large_special_and_secret_files() {
         let root = std::env::temp_dir().join(format!("mcsm-files-read-{}", std::process::id()));
