@@ -132,6 +132,18 @@ impl Manager {
     /// Dossier invalide ou rien de lançable.
     pub fn import_existing(&self, dir: &Path, name: Option<&str>) -> Result<ServerSummary> {
         let dir = dir.canonicalize().at(dir)?;
+        // Le dossier `servers/` (ou un parent) importé comme serveur : « supprimer avec les
+        // fichiers » effacerait tous les serveurs.
+        let servers = &self.paths.servers_dir;
+        if servers.starts_with(&dir) || servers.canonicalize().is_ok_and(|s| s.starts_with(&dir)) {
+            return Err(Error::Invalid(
+                tr!(
+                    "ce dossier contient les serveurs de MCSM : choisis le dossier d'un seul serveur",
+                    "this folder holds MCSM's servers: pick the folder of a single server"
+                )
+                .into(),
+            ));
+        }
         let fallback = dir.file_name().map_or_else(
             || tr!("Serveur importé", "Imported server").to_owned(),
             |n| n.to_string_lossy().into_owned(),
@@ -150,7 +162,7 @@ impl Manager {
         if config != found {
             registry::save_config(&dir, &config)?;
         }
-        if !dir.starts_with(&self.paths.servers_dir) {
+        if !self.is_managed_dir(&dir) {
             self.update_global(|g| {
                 if !g.imported.contains(&dir) {
                     g.imported.push(dir.clone());
@@ -158,6 +170,15 @@ impl Manager {
             })?;
         }
         Ok(self.register(dir, config))
+    }
+
+    /// Dossier géré par MCSM : un enfant direct de `servers/`, le seul niveau que relit le
+    /// scan au démarrage (un sous-dossier d'un serveur est un import comme un autre).
+    fn is_managed_dir(&self, dir: &Path) -> bool {
+        let servers = &self.paths.servers_dir;
+        dir.parent().is_some_and(|parent| {
+            parent == servers || servers.canonicalize().is_ok_and(|s| parent == s)
+        })
     }
 
     /// Retire un serveur ; supprime ses fichiers seulement s'il est géré par MCSM.
@@ -173,7 +194,7 @@ impl Manager {
         }
         self.forget(&id);
         self.update_global(|g| g.imported.retain(|d| d != &entry.dir))?;
-        if delete_files && entry.dir.starts_with(&self.paths.servers_dir) {
+        if delete_files && self.is_managed_dir(&entry.dir) {
             std::fs::remove_dir_all(&entry.dir).at(&entry.dir)?;
             self.remove_mod_history(&entry.dir);
         }
@@ -233,6 +254,34 @@ fn clean_name(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::model::{Launch, ServerConfig};
+
+    #[test]
+    fn the_servers_folder_itself_cannot_be_imported_then_deleted_with_all_servers() {
+        let (root, m, dir) = crate::manager::tests::test_server();
+        let servers = m.paths().servers_dir.clone();
+        std::fs::write(servers.join("server.jar"), []).unwrap();
+        if let Ok(summary) = m.import_existing(&servers, Some("tout")) {
+            let _ = m.delete(&summary.id.0, true);
+        }
+        assert!(
+            dir.join("server.jar").is_file(),
+            "les autres serveurs ont été effacés"
+        );
+        drop(root);
+    }
+
+    #[test]
+    fn a_server_imported_from_inside_another_one_is_still_there_after_a_restart() {
+        let (_root, m, dir) = crate::manager::tests::test_server();
+        let nested = dir.join("ancienne-version");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("server.jar"), []).unwrap();
+        m.import_existing(&nested, Some("ancienne")).unwrap();
+        let paths = m.paths().clone();
+        drop(m);
+        let again = crate::Manager::load(paths).unwrap();
+        assert!(again.list().iter().any(|s| s.name == "ancienne"));
+    }
 
     #[test]
     fn an_imported_name_never_carries_control_characters() {
