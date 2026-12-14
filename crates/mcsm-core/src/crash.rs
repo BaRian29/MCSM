@@ -627,18 +627,7 @@ pub fn mask_paths(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut word = String::new();
     let flush = |word: &mut String, out: &mut String| {
-        let looks_absolute = word.starts_with('/') && word.matches('/').count() > 1;
-        let looks_windows = word.get(1..3) == Some(":\\");
-        if looks_absolute || looks_windows {
-            let last = word
-                .rsplit(['/', '\\'])
-                .find(|part| !part.is_empty())
-                .unwrap_or_default();
-            out.push_str("…/");
-            out.push_str(last);
-        } else {
-            out.push_str(word);
-        }
+        out.push_str(&mask_word(word));
         word.clear();
     };
     for c in text.chars() {
@@ -651,6 +640,38 @@ pub fn mask_paths(text: &str) -> String {
     }
     flush(&mut word, &mut out);
     out
+}
+
+/// Un mot : chemin absolu (`/home/…`, `C:\\…`), ou chemin derrière un préfixe d'URL Java
+/// (`union:/…`, `jar:file:/…`, `file:///…`). Une adresse web (`https://hôte/…`) reste lisible.
+fn mask_word(word: &str) -> String {
+    if let Some((scheme, after)) = word.split_once(":/") {
+        let web = after.starts_with('/') && !after.starts_with("//");
+        let path = format!("/{after}");
+        if !web && !scheme.is_empty() && is_absolute(&path) {
+            return format!("{scheme}:{}", mask_absolute(&path));
+        }
+    }
+    if is_absolute(word) || word.get(1..3) == Some(":\\") {
+        return mask_absolute(word);
+    }
+    word.to_owned()
+}
+
+fn is_absolute(word: &str) -> bool {
+    word.starts_with('/') && word.trim_start_matches('/').contains('/')
+}
+
+/// `…/nom` ; ce qui suit un `!` (chemin à l'intérieur d'une archive) est gardé.
+fn mask_absolute(path: &str) -> String {
+    let (host, inner) = path
+        .split_once('!')
+        .map_or((path, None), |(h, i)| (h, Some(i)));
+    let last = host
+        .rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or_default();
+    inner.map_or_else(|| format!("…/{last}"), |inner| format!("…/{last}!{inner}"))
 }
 
 fn clip(text: &str) -> String {

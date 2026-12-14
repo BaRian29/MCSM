@@ -297,3 +297,15 @@ fn broken_or_oversized_jars_are_ignored_without_failing() {
     let absent = read_mod(&dir.path().join("absent.jar"), "absent.jar", true, false);
     assert_eq!(absent.ids, Vec::<String>::new());
 }
+
+#[test]
+fn paths_written_as_java_urls_are_masked_but_web_links_kept() {
+    let line = "Caused by: java.lang.RuntimeException: failed to load union:/home/someone/srv/mods/a.jar%23180!/ \
+                from jar:file:/home/someone/srv/libs/b.jar!/x and file:///home/someone/srv/c.toml, see https://aka.ms/MinecraftEULA";
+    let masked = mask_paths(line);
+    assert!(!masked.contains("someone"), "{masked}");
+    assert!(masked.contains("a.jar"), "{masked}");
+    assert!(masked.contains("https://aka.ms/MinecraftEULA"), "{masked}");
+    let d = run(FlavorKind::Forge, None, line, &[]);
+    assert!(!d.summary.unwrap().contains("someone"));
+}
