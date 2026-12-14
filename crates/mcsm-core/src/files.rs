@@ -304,7 +304,12 @@ pub fn write(root: &Path, history: &Path, rel: &str, content: &str) -> Result<Wr
     if let Some(parent) = full.parent() {
         std::fs::create_dir_all(parent).at(parent)?;
     }
-    crate::fsutil::write_atomic(&full, content.as_bytes(), 0o644)?;
+    // Un fichier privé (0600) ou un script (0755) garde ses droits ; jamais setuid/setgid.
+    let mode = full.symlink_metadata().map_or(0o644, |m| {
+        use std::os::unix::fs::PermissionsExt as _;
+        m.permissions().mode() & 0o777
+    });
+    crate::fsutil::write_atomic(&full, content.as_bytes(), mode)?;
     Ok(Written {
         path: display(&rel_path),
         bytes: content.len(),
@@ -577,6 +582,30 @@ mod tests {
         std::os::unix::fs::symlink(&dir, root.join("evil")).expect("lien");
         assert!(write(&root, &dir.join("h"), "evil/pwned.txt", "x").is_err());
         assert!(read(&root, "evil/srv/config/../../x").is_err());
+    }
+
+    #[test]
+    fn editing_a_file_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let history = tempfile::tempdir().unwrap();
+        let mode = |name: &str| {
+            std::fs::metadata(root.path().join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        for (name, perms) in [("config/bot.toml", 0o600), ("start.sh", 0o755)] {
+            let path = root.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "avant").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(perms)).unwrap();
+            write(root.path(), history.path(), name, "après").unwrap();
+            assert_eq!(mode(name), perms, "{name}");
+        }
+        write(root.path(), history.path(), "nouveau.txt", "x").unwrap();
+        assert_eq!(mode("nouveau.txt"), 0o644);
     }
 
     #[test]
