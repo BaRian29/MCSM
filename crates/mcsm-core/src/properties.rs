@@ -47,21 +47,51 @@ fn unescape(text: &str) -> String {
             Some('n') => out.push('\n'),
             Some('r') => out.push('\r'),
             Some('f') => out.push('\u{c}'),
-            Some('u') => {
-                let hex: String = chars.clone().take(4).collect();
-                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-                    Some(decoded) if hex.len() == 4 => {
-                        out.push(decoded);
-                        chars.nth(3);
-                    }
-                    _ => out.push('u'),
+            Some('u') => match hex4(&chars) {
+                Some(unit) => {
+                    chars.nth(3);
+                    out.push(utf16_char(unit, &mut chars));
                 }
-            }
+                None => out.push('u'),
+            },
             Some(other) => out.push(other),
             None => {}
         }
     }
     out
+}
+
+/// Quatre chiffres hexadécimaux à venir (sans les consommer).
+fn hex4(chars: &std::str::Chars<'_>) -> Option<u32> {
+    let hex: String = chars.clone().take(4).collect();
+    (hex.len() == 4 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| u32::from_str_radix(&hex, 16).ok())
+        .flatten()
+}
+
+/// Caractère d'une unité UTF-16 lue après `\u`. Java écrit un caractère hors du plan de base
+/// (emoji) en deux moitiés `\uD83D\uDE00` : la seconde est lue ici. Une moitié isolée
+/// devient U+FFFD plutôt que de disparaître.
+fn utf16_char(unit: u32, chars: &mut std::str::Chars<'_>) -> char {
+    let Ok(high) = u16::try_from(unit) else {
+        return '\u{fffd}';
+    };
+    let mut ahead = chars.clone();
+    let low = (ahead.next() == Some('\\') && ahead.next() == Some('u'))
+        .then(|| hex4(&ahead))
+        .flatten()
+        .and_then(|l| u16::try_from(l).ok());
+    if let Some(low) = low
+        && let Some(Ok(c)) = char::decode_utf16([high, low]).next()
+        && u32::from(c) > 0xFFFF
+    {
+        chars.nth(5);
+        return c;
+    }
+    char::decode_utf16([high])
+        .next()
+        .and_then(Result::ok)
+        .unwrap_or('\u{fffd}')
 }
 
 /// Échappe une valeur comme `java.util.Properties.store` (sauf les caractères non ASCII,
@@ -259,6 +289,17 @@ impl Properties {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_surrogate_pairs_decode_to_one_character() {
+        // `Properties.store` écrit un emoji en deux moitiés UTF-16 : `\uD83D\uDE00`.
+        let props = Properties::parse("motd=\\uD83D\\uDE00 Salut \\u00e9\nlevel-name=world\n");
+        assert_eq!(props.get("motd"), Some("😀 Salut é"));
+        assert_eq!(props.get("level-name"), Some("world"));
+        // Moitié isolée : gardée lisible plutôt que perdue.
+        let lone = Properties::parse("motd=a\\uD83Db\n");
+        assert_eq!(lone.get("motd"), Some("a\u{fffd}b"));
+    }
 
     #[test]
     fn round_trip_keeps_comments_and_order() {
