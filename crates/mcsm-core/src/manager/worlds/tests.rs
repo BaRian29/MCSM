@@ -430,3 +430,40 @@ fn a_paper_dimension_folder_is_never_used_deleted_or_exported_as_a_world() {
     assert!(props(&dir).contains("motd=salut") && !props(&dir).contains("level-name"));
     assert_eq!(m.backups("test").unwrap().len(), 0);
 }
+
+#[test]
+fn the_same_chunk_sent_twice_at_once_is_written_only_once() {
+    let (_root, m, _dir) = server();
+    let chunk = vec![7u8; 1024 * 1024];
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&chunk);
+    for _ in 0..20 {
+        let size = u64::try_from(chunk.len()).unwrap() * 2;
+        let id = m.upload_begin(size).unwrap();
+        let start = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let senders: Vec<_> = (0..4)
+            .map(|_| {
+                let (m, id, b64, start) = (
+                    std::sync::Arc::clone(&m),
+                    id.clone(),
+                    b64.clone(),
+                    std::sync::Arc::clone(&start),
+                );
+                std::thread::spawn(move || {
+                    start.wait();
+                    let _ = m.upload_chunk(&id, 0, &b64);
+                })
+            })
+            .collect();
+        for s in senders {
+            s.join().unwrap();
+        }
+        let part = m.paths.data_dir.join("uploads").join(format!("{id}.part"));
+        let len = fs::metadata(&part).unwrap().len();
+        assert_eq!(
+            len,
+            u64::try_from(chunk.len()).unwrap(),
+            "morceau écrit plusieurs fois"
+        );
+        m.forget_upload(&id);
+    }
+}

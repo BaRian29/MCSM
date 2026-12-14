@@ -125,7 +125,11 @@ impl Manager {
         if !part.symlink_metadata().at(&part)?.is_file() {
             return Err(Error::UnsafePath(part.display().to_string()));
         }
-        let received = fs::metadata(&part).at(&part)?.len();
+        // Un morceau renvoyé (délai dépassé côté client) peut arriver pendant que le premier
+        // s'écrit encore : la position est relue sous verrou, juste avant l'écriture.
+        let mut file = fs::OpenOptions::new().append(true).open(&part).at(&part)?;
+        file.lock().at(&part)?;
+        let received = file.metadata().at(&part)?.len();
         let length = u64::try_from(data.len()).unwrap_or(u64::MAX);
         let end = offset.saturating_add(length);
         if end <= received {
@@ -146,7 +150,6 @@ impl Manager {
                 .into(),
             ));
         }
-        let mut file = fs::OpenOptions::new().append(true).open(&part).at(&part)?;
         file.write_all(&data).at(&part)?;
         Ok(Received {
             received: end,
