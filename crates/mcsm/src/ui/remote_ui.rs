@@ -1,7 +1,7 @@
 //! Cartes « Accès à distance » : ce PC comme hôte, et connexion à d'autres PC.
 
 use mcsm_core::{audit, tr, trf};
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 
 use eframe::egui::{self, RichText, Stroke};
@@ -31,6 +31,31 @@ fn lan_ip() -> Option<String> {
     let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
     sock.connect("1.1.1.1:80").ok()?;
     Some(sock.local_addr().ok()?.ip().to_string())
+}
+
+/// Ligne « en écoute » : l'adresse que l'autre PC doit saisir. Une écoute sur la boucle locale
+/// n'est joignable que depuis ce PC : on ne propose alors pas l'IP du réseau local.
+fn listening_status(listen: SocketAddr, lan: impl FnOnce() -> Option<String>) -> String {
+    // `::ffff:127.0.0.1` est la boucle locale : Rust ne le voit qu'une fois ramené à l'IPv4.
+    let ip = listen.ip().to_canonical();
+    if ip.is_loopback() {
+        return trf!(
+            "● en écoute sur {listen} — ce PC seulement : mets 0.0.0.0:{} dans « Écoute » pour les autres PC",
+            "● listening on {listen} — this PC only: set Listen to 0.0.0.0:{} for other PCs",
+            listen.port()
+        );
+    }
+    let addr = if ip.is_unspecified() {
+        let lan = lan().unwrap_or_else(|| tr!("<IP de ce PC>", "<this PC's IP>").to_owned());
+        format!("{lan}:{}", listen.port())
+    } else {
+        // `SocketAddr` met les crochets autour d'une IPv6.
+        listen.to_string()
+    };
+    trf!(
+        "● en écoute — adresse à saisir sur l'autre PC : {addr}",
+        "● listening — address to enter on the other PC: {addr}"
+    )
 }
 
 /// Code fraîchement créé, affiché une seule fois.
@@ -141,15 +166,7 @@ fn status_grid(
             ui.label(tr!("État", "Status"));
             match (&app.listener, &app.listener_error) {
                 (Some(l), _) => {
-                    let ip = lan_ip().unwrap_or_else(|| "<IP de ce PC>".to_owned());
-                    ui.label(
-                        RichText::new(trf!(
-                            "● en écoute — adresse à saisir sur l'autre PC : {ip}:{}",
-                            "● listening — address to enter on the other PC: {ip}:{}",
-                            l.addr.port()
-                        ))
-                        .color(theme::OK),
-                    );
+                    ui.label(RichText::new(listening_status(l.addr, lan_ip)).color(theme::OK));
                 }
                 (None, Some(e)) => {
                     ui.label(RichText::new(e).color(theme::ERR));
@@ -645,4 +662,49 @@ fn journal(app: &App, ui: &mut egui::Ui) {
                 .color(theme::MUTED),
             );
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::listening_status;
+
+    /// Adresse du réseau local que trouverait `lan_ip`.
+    const LAN: fn() -> Option<String> = || Some("192.168.1.5".to_owned());
+
+    #[test]
+    fn without_a_lan_address_a_placeholder_is_shown() {
+        let status = listening_status("0.0.0.0:47830".parse().unwrap(), || None);
+        assert!(status.contains(":47830"), "{status}");
+    }
+
+    #[test]
+    fn a_host_listening_only_on_loopback_does_not_offer_its_lan_address() {
+        let status = listening_status("127.0.0.1:47830".parse().unwrap(), LAN);
+        assert!(!status.contains("192.168.1.5"), "{status}");
+        assert!(status.contains("127.0.0.1:47830"), "{status}");
+    }
+
+    #[test]
+    fn ipv4_mapped_addresses_are_treated_like_their_ipv4_form() {
+        let status = listening_status("[::ffff:127.0.0.1]:47830".parse().unwrap(), LAN);
+        assert!(!status.contains("192.168.1.5"), "{status}");
+        assert!(status.contains("0.0.0.0:47830"), "boucle locale : {status}");
+        let status = listening_status("[::ffff:0.0.0.0]:47830".parse().unwrap(), LAN);
+        assert!(
+            status.contains("192.168.1.5:47830"),
+            "toutes les adresses : {status}"
+        );
+    }
+
+    #[test]
+    fn a_host_listening_everywhere_offers_its_lan_address() {
+        let status = listening_status("0.0.0.0:47830".parse().unwrap(), LAN);
+        assert!(status.contains("192.168.1.5:47830"), "{status}");
+    }
+
+    #[test]
+    fn a_host_bound_to_one_address_offers_that_address() {
+        let status = listening_status("10.0.0.7:47830".parse().unwrap(), LAN);
+        assert!(status.contains("10.0.0.7:47830"), "{status}");
+    }
 }
