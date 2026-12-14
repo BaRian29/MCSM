@@ -129,12 +129,14 @@ impl Manager {
         let mut guard = lock(&rt);
         guard.push(Stream::Mcsm, diagnosis.headline());
         let stable = guard.last_uptime.is_some_and(|up| up >= STABLE_RUN);
-        let signature = diagnosis.signature();
-        let count = match (&guard.crash_streak, &signature) {
-            (Some((last, n)), Some(now)) if last == now && !stable => n.saturating_add(1),
+        // Sans cause ni ligne d'erreur, les plantages muets se ressemblent aussi : sans
+        // empreinte, ils redémarreraient sans fin.
+        let signature = diagnosis.signature().unwrap_or_else(|| "silent".to_owned());
+        let count = match &guard.crash_streak {
+            Some((last, n)) if *last == signature && !stable => n.saturating_add(1),
             _ => 1,
         };
-        guard.crash_streak = signature.map(|s| (s, count));
+        guard.crash_streak = Some((signature, count));
         let hold = restart && count >= SAME_CRASHES_MAX;
         if hold {
             guard.push(
@@ -217,10 +219,19 @@ mod tests {
     /// Faux serveur qui démarre puis plante toujours de la même façon, en notant chaque
     /// lancement.
     fn crashing_server(m: &Manager, dir: &Path) {
+        fake_server(
+            m,
+            dir,
+            "echo 'Caused by: org.spongepowered.asm.mixin.throwables.MixinApplyError: Mixin [sodium.mixins.json:A] from mod sodium failed'",
+        );
+    }
+
+    /// Faux serveur : note son lancement, se dit prêt, écrit `last` puis s'arrête en erreur.
+    fn fake_server(m: &Manager, dir: &Path, last: &str) {
         let java = dir.join("fake-java.sh");
         std::fs::write(
             &java,
-            "#!/bin/sh\necho x >> launches\necho 'Done (0.1s)! For help, type \"help\"'\necho 'Caused by: org.spongepowered.asm.mixin.throwables.MixinApplyError: Mixin [sodium.mixins.json:A] from mod sodium failed'\nexit 1\n",
+            format!("#!/bin/sh\necho x >> launches\necho 'Done (0.1s)! For help, type \"help\"'\n{last}\nexit 1\n"),
         )
         .unwrap();
         std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -269,6 +280,24 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("sodium")), "{lines:?}");
         let diagnosis = m.diagnose_crash("test").unwrap();
         assert_eq!(diagnosis.signature().as_deref(), Some("mod:sodium"));
+    }
+
+    #[test]
+    fn silent_identical_crashes_also_stop_automatic_restarts() {
+        let (_root, m, dir) = test_server();
+        fake_server(&m, &dir, "true");
+        m.start("test").unwrap();
+        let launches =
+            || std::fs::read_to_string(dir.join("launches")).map_or(0, |t| t.lines().count());
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while launches() < 6 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(
+            launches(),
+            3,
+            "redémarrages sans fin d'un plantage sans trace"
+        );
     }
 
     #[test]
