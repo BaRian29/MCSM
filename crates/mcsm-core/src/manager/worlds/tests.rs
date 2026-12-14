@@ -497,3 +497,37 @@ fn a_world_never_takes_a_name_that_backups_or_copies_skip() {
     assert_ne!(info.name, "logs");
     assert!(!props(&dir).contains("level-name=logs"));
 }
+
+#[test]
+fn an_export_never_follows_a_dimension_link_out_of_the_server() {
+    let (root, m, dir) = server();
+    let outside = root.path().join("ailleurs");
+    write(&outside, "DIM-1/region/secret.mca", b"hors du serveur");
+    fs::remove_dir_all(dir.join("world_nether")).unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("world_nether")).unwrap();
+    let exported = m.export_world("test", "world", &|_| {});
+    if let Ok(manifest) = exported {
+        let mut bytes = Vec::new();
+        while u64::try_from(bytes.len()).unwrap() < manifest.size {
+            let offset = u64::try_from(bytes.len()).unwrap();
+            let chunk = m
+                .read_world_export("test", &manifest.sha256, offset)
+                .unwrap();
+            bytes.extend(
+                base64::engine::general_purpose::STANDARD
+                    .decode(chunk)
+                    .unwrap(),
+            );
+        }
+        let zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let names: Vec<String> = zip
+            .file_names()
+            .filter_map(Result::ok)
+            .map(std::borrow::Cow::into_owned)
+            .collect();
+        assert!(
+            names.iter().all(|n| !n.contains("secret")),
+            "fichier hors du serveur exporté : {names:?}"
+        );
+    }
+}

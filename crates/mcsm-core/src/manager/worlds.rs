@@ -595,7 +595,20 @@ fn zip_world(server: &Path, name: &str, dest: &Path) -> Result<()> {
     let root = Path::new(name);
     add_dir(&mut zip, &server.join(name), root)?;
     for (suffix, dim) in COMPANIONS {
-        let companion = server.join(format!("{name}{suffix}")).join(dim);
+        // Chaque élément est vérifié sans suivre de lien : un `world_nether` qui pointe hors
+        // du serveur ne doit pas faire exporter ce qu'il y a là-bas.
+        let base = server.join(format!("{name}{suffix}"));
+        let companion = base.join(dim);
+        for path in [&base, &companion] {
+            match path.symlink_metadata() {
+                Err(_) => break,
+                Ok(m) if m.is_dir() => {}
+                Ok(_) => {
+                    let rel = path.strip_prefix(server).unwrap_or(path);
+                    return Err(Error::UnsafePath(rel.display().to_string()));
+                }
+            }
+        }
         if companion.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             add_dir(&mut zip, &companion, &root.join(dim))?;
         }
