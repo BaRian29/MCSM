@@ -318,3 +318,52 @@ fn versions_names_and_level_types_are_read_safely() {
     assert_eq!(name_from("a/b:c"), "a_b_c");
     assert_eq!(name_from("  .  "), tr!("monde importé", "imported world"));
 }
+
+/// Faux serveur qui répète chaque commande reçue (`reçu: …`).
+fn echoing_java(m: &Manager, dir: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let java = dir.join("fake-java.sh");
+    fs::write(
+        &java,
+        "#!/bin/sh\necho 'Done (0.1s)! For help, type \"help\"'\nwhile read l; do echo \"reçu: $l\"; [ \"$l\" = stop ] && exit 0; done\n",
+    )
+    .unwrap();
+    fs::set_permissions(&java, fs::Permissions::from_mode(0o755)).unwrap();
+    write(dir, "eula.txt", b"eula=true\n");
+    write(dir, "server.properties", b"server-port=25994\n");
+    let config = m.detail("test").unwrap().config;
+    m.update_settings(
+        "test",
+        crate::manager::Settings {
+            memory: config.memory,
+            java_path: Some(java),
+            jvm_args: Vec::new(),
+            auto_restart: false,
+        },
+    )
+    .unwrap();
+}
+
+fn received(m: &Manager) -> Vec<String> {
+    m.logs("test", 0, 500)
+        .unwrap()
+        .into_iter()
+        .filter_map(|l| l.text.strip_prefix("reçu: ").map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn exporting_the_active_world_of_a_running_server_writes_it_to_disk_first() {
+    let (_root, m, dir) = server();
+    echoing_java(&m, &dir);
+    m.start("test").unwrap();
+    m.wait_ready("test", std::time::Duration::from_secs(10))
+        .unwrap();
+    m.export_world("test", "world", &|_| {}).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while received(&m).len() < 3 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(received(&m), ["save-off", "save-all flush", "save-on"]);
+    m.kill("test").unwrap();
+}

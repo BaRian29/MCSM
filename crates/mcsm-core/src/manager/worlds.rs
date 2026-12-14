@@ -522,7 +522,7 @@ impl Manager {
     /// # Errors
     /// Monde inconnu, lien symbolique dans le monde, erreur d'E/S.
     pub fn export_world(&self, key: &str, name: &str, step: &dyn Fn(&str)) -> Result<Manifest> {
-        let (_, entry) = self.world_server(key)?;
+        let (id, entry) = self.world_server(key)?;
         let name = checked_name(name)?;
         let world = entry.dir.join(&name);
         if !is_world(&world) {
@@ -533,18 +533,15 @@ impl Manager {
         }
         let (_, dir) = self.snapshot_cache(key, "world-export")?;
         let tmp = tempfile::TempPath::try_from_path(dir.join("world.mcsm-tmp")).at(&dir)?;
+        // Serveur en marche : le monde est d'abord écrit sur le disque, comme pour une
+        // sauvegarde, sinon l'archive contiendrait des régions à moitié enregistrées.
+        let live = self.pause_saving(key, &id, &entry, step);
         step(tr!("Compression du monde", "Compressing the world"));
-        let mut zip =
-            zip::ZipWriter::new(std::io::BufWriter::new(fs::File::create(&tmp).at(&tmp)?));
-        let root = Path::new(&name);
-        add_dir(&mut zip, &world, root)?;
-        for (suffix, dim) in COMPANIONS {
-            let companion = entry.dir.join(format!("{name}{suffix}")).join(dim);
-            if companion.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-                add_dir(&mut zip, &companion, &root.join(dim))?;
-            }
+        let zipped = zip_world(&entry.dir, &name, &tmp);
+        if live {
+            self.resume_saving(key, step);
         }
-        zip.finish()?.flush().at(&tmp)?;
+        zipped?;
         step(tr!("Calcul de l'empreinte", "Hashing"));
         super::transfer::publish_snapshot(&dir, tmp)
     }
@@ -566,6 +563,21 @@ impl Manager {
         let (_, dir) = self.snapshot_cache(key, "world-export")?;
         super::transfer::release_snapshot(&dir, sha256)
     }
+}
+
+/// Archive `<nom>/…` du monde, avec ses dimensions Paper remises au format solo.
+fn zip_world(server: &Path, name: &str, dest: &Path) -> Result<()> {
+    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(fs::File::create(dest).at(dest)?));
+    let root = Path::new(name);
+    add_dir(&mut zip, &server.join(name), root)?;
+    for (suffix, dim) in COMPANIONS {
+        let companion = server.join(format!("{name}{suffix}")).join(dim);
+        if companion.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            add_dir(&mut zip, &companion, &root.join(dim))?;
+        }
+    }
+    zip.finish()?.flush().at(dest)?;
+    Ok(())
 }
 
 fn no_level_dat() -> Error {
