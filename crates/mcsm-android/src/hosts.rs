@@ -208,7 +208,7 @@ fn pairing_ui(ui: &mut egui::Ui, pairing: &mut Pairing) -> Option<Step> {
                 ));
                 let edit = ui.add(
                     egui::TextEdit::singleline(address)
-                        .hint_text("192.168.1.20 ou 192.168.1.20:47820")
+                        .hint_text(address_hint(mcsm_core::i18n::current()))
                         .desired_width(f32::INFINITY),
                 );
                 let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -417,5 +417,26 @@ fn advance(
             None => (Some(Pairing::Authenticating { verified, task }), None),
         },
         (other, _) => (Some(other), None),
+    }
+}
+
+/// Exemple d'adresse affiché dans le champ vide.
+const fn address_hint(lang: mcsm_core::i18n::Lang) -> &'static str {
+    mcsm_core::i18n::choose(
+        lang,
+        "192.168.1.20 ou 192.168.1.20:47820",
+        "192.168.1.20 or 192.168.1.20:47820",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::address_hint;
+    use mcsm_core::i18n::Lang;
+
+    #[test]
+    fn the_address_example_is_in_the_interface_language() {
+        assert_eq!(address_hint(Lang::En), "192.168.1.20 or 192.168.1.20:47820");
+        assert_eq!(address_hint(Lang::Fr), "192.168.1.20 ou 192.168.1.20:47820");
     }
 }
