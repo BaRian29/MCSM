@@ -124,6 +124,12 @@ fn checked_name(name: &str) -> Result<String> {
             .chars()
             .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
         && crate::fsutil::is_contained(Path::new(name));
+    if valid && reserved(name) {
+        return Err(Error::Invalid(trf!(
+            "« {name} » est un dossier que les sauvegardes ou les copies ignorent : choisis un autre nom",
+            "“{name}” is a folder that backups or copies skip: pick another name"
+        )));
+    }
     if valid {
         Ok(name.to_owned())
     } else {
@@ -132,6 +138,12 @@ fn checked_name(name: &str) -> Result<String> {
             "invalid world name: 1 to {NAME_MAX} characters, no / or \\ or leading dot"
         )))
     }
+}
+
+/// Nom que les sauvegardes ou les copies ignorent (`logs`, `cache`, `libraries`…) : un monde
+/// rangé là ne serait jamais sauvegardé ni copié.
+fn reserved(name: &str) -> bool {
+    !crate::backup::always_kept(Path::new(name))
 }
 
 /// Nom tiré d'un titre libre (nom du monde solo, nom du fichier) : caractères interdits remplacés.
@@ -508,7 +520,7 @@ impl Manager {
                     format!("{wanted} ({n})")
                 }
             })
-            .find(|candidate| !occupied(&entry.dir, candidate))
+            .find(|candidate| !occupied(&entry.dir, candidate) && !reserved(candidate))
             .ok_or_else(|| Error::Invalid(tr!("aucun nom libre", "no free name").into()))?;
         step(tr!("Enregistrement du monde", "Saving the world"));
         let dest = entry.dir.join(&final_name);

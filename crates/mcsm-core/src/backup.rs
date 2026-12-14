@@ -56,6 +56,12 @@ fn skipped(rel: &Path) -> bool {
         || crate::fsutil::is_temporary(rel)
 }
 
+/// Dossier gardé par les sauvegardes comme par les copies (duplication, migration) ? Un monde
+/// ne doit jamais porter un nom que l'une d'elles ignore.
+pub(crate) fn always_kept(rel: &Path) -> bool {
+    !skipped(rel) && migratable(rel)
+}
+
 /// Une migration conserve aussi les binaires et dépendances. Même filtre à la réception :
 /// ne jamais importer une identité, un verrou ou les restes d'une opération interrompue.
 pub(crate) fn migratable(rel: &Path) -> bool {

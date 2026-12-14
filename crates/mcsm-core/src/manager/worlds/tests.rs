@@ -467,3 +467,33 @@ fn the_same_chunk_sent_twice_at_once_is_written_only_once() {
         m.forget_upload(&id);
     }
 }
+
+#[test]
+fn a_world_never_takes_a_name_that_backups_or_copies_skip() {
+    let (root, m, dir) = server();
+    for name in ["logs", "cache", "libraries", "versions", "crash-reports"] {
+        assert!(!dir.join(name).exists());
+        let spec = NewWorld {
+            name: name.into(),
+            ..NewWorld::default()
+        };
+        assert!(m.create_world("test", &spec).is_err(), "{name}");
+    }
+    let flat = root.path().join("flat.zip");
+    zip_of(&flat, &[("level.dat", &level_dat("x", "1.21", 1, 1))]);
+    assert!(
+        m.import_world_file("test", &flat, Some("cache"), &|_| {})
+            .is_err()
+    );
+    // Nom tiré du monde solo : un autre nom est choisi.
+    let named_logs = root.path().join("logs.zip");
+    zip_of(
+        &named_logs,
+        &[("level.dat", &level_dat("logs", "1.21", 1, 1))],
+    );
+    let info = m
+        .import_world_file("test", &named_logs, None, &|_| {})
+        .unwrap();
+    assert_ne!(info.name, "logs");
+    assert!(!props(&dir).contains("level-name=logs"));
+}
