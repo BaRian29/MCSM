@@ -262,7 +262,16 @@ fn claude_card(app: &mut App, ui: &mut egui::Ui) {
             ui.end_row();
         });
         if global != before {
+            let changed = mcsm_core::audit::changed_keys(&before, &global);
             let r = app.manager.update_global(|g| *g = global);
+            let entry = mcsm_core::audit::Entry::now(
+                mcsm_core::audit::Origin::Local,
+                "global_settings",
+                None,
+                &changed,
+            )
+            .result(&r);
+            mcsm_core::audit::record(app.manager.paths(), &entry);
             if let Err(e) = r {
                 app.toast_error(e.to_string());
             }

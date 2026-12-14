@@ -338,6 +338,26 @@ pub enum Request {
     },
     /// Droits de la session courante.
     WhoAmI,
+    /// Présente le client du socket local (ligne de commande ou Claude), pour le journal
+    /// des actions. Sans effet ailleurs.
+    Identify {
+        client: crate::audit::Caller,
+    },
+    /// Journal des actions, du plus récent au plus ancien.
+    ActionLog {
+        #[serde(default)]
+        server: Option<String>,
+        /// `local`, `cli`, `claude`, `schedule` ou `remote`.
+        #[serde(default)]
+        origin: Option<String>,
+        /// Secondes Unix.
+        #[serde(default)]
+        since: Option<i64>,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
 }
 
 impl Request {
@@ -412,7 +432,9 @@ impl Request {
             | Self::ClearJobs
             | Self::Rescan
             | Self::InstallJava { .. }
-            | Self::WhoAmI => false,
+            | Self::WhoAmI
+            | Self::Identify { .. }
+            | Self::ActionLog { .. } => false,
         }
     }
 
@@ -486,7 +508,9 @@ impl Request {
             | Self::ClearJobs
             | Self::Rescan
             | Self::InstallJava { .. }
-            | Self::WhoAmI => false,
+            | Self::WhoAmI
+            | Self::Identify { .. }
+            | Self::ActionLog { .. } => false,
         }
     }
 
@@ -559,7 +583,9 @@ impl Request {
             | Self::PrepareMigration { .. }
             | Self::ReadMigration { .. }
             | Self::ReleaseMigration { .. }
-            | Self::WhoAmI => Vec::new(),
+            | Self::WhoAmI
+            | Self::Identify { .. }
+            | Self::ActionLog { .. } => Vec::new(),
         }
     }
 
@@ -630,7 +656,9 @@ impl Request {
             | Self::PrepareMigration { .. }
             | Self::ReadMigration { .. }
             | Self::ReleaseMigration { .. }
-            | Self::WhoAmI => None,
+            | Self::WhoAmI
+            | Self::Identify { .. }
+            | Self::ActionLog { .. } => None,
         }
     }
 }
@@ -1125,6 +1153,23 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             Ok(json!({"cleared": true}))
         }
         Request::WhoAmI => to_value(&crate::remote::Session::local()),
+        Request::Identify { .. } => Ok(Value::Null),
+        Request::ActionLog {
+            server,
+            origin,
+            since,
+            offset,
+            limit,
+        } => to_value(&crate::audit::read(
+            m.paths(),
+            &crate::audit::Query {
+                server,
+                origin,
+                since,
+                offset,
+                limit,
+            },
+        )),
         Request::Rescan => {
             m.rescan();
             Ok(json!({"rescanned": true}))
@@ -1156,6 +1201,19 @@ pub(crate) fn response(result: Result<Value>) -> Value {
             .into_iter()
             .collect(),
     )
+}
+
+/// Traite une requête et la note dans le journal des actions si elle change quelque chose.
+///
+/// # Errors
+/// Celles de [`handle`].
+pub fn handle_from(m: &Manager, req: Request, origin: crate::audit::Origin) -> Result<Value> {
+    let described = crate::audit::describe_on(m, &req);
+    let result = handle(m, req);
+    if let Some(d) = described {
+        crate::audit::record(m.paths(), &d.entry(origin, &result));
+    }
+    result
 }
 
 /// Traite une ligne de requête et renvoie la réponse JSON (`{"ok":…}`).
@@ -1214,6 +1272,8 @@ pub fn serve(manager: &Arc<Manager>) -> Result<()> {
                     return;
                 };
                 let mut writer = stream;
+                // Ligne de commande tant que le client ne s'est pas présenté (Claude).
+                let mut origin = crate::audit::Origin::Cli;
                 BufReader::new(read_half)
                     .lines()
                     .map_while(std::result::Result::ok)
@@ -1222,8 +1282,15 @@ pub fn serve(manager: &Arc<Manager>) -> Result<()> {
                         let Some(m) = manager.upgrade() else {
                             return Err(());
                         };
-                        let wire = respond_value(&m, &line);
-                        write_json_line(&mut writer, &wire).map_err(drop)
+                        let reply = match parse_request(&line) {
+                            Ok(Request::Identify { client }) => {
+                                origin = client.origin();
+                                Ok(Value::Null)
+                            }
+                            Ok(req) => handle_from(&m, req, origin.clone()),
+                            Err(e) => Err(e),
+                        };
+                        write_json_line(&mut writer, &response(reply)).map_err(drop)
                     })
                     // Fin normale : client déconnecté ou application en cours d'arrêt.
                     .ok();
@@ -1260,6 +1327,19 @@ impl Client {
             reader,
             writer: stream,
         })
+    }
+
+    /// Se connecte en se présentant (Claude…), pour que le journal des actions note la
+    /// bonne origine. Un hôte plus ancien ignore la présentation.
+    ///
+    /// # Errors
+    /// Celles de [`Client::connect`].
+    pub fn connect_as(socket: &Path, client: crate::audit::Caller) -> Result<Self> {
+        let mut c = Self::connect(socket)?;
+        match c.call(&Request::Identify { client }) {
+            Ok(_) | Err(Error::Invalid(_) | Error::Json { .. }) => Ok(c),
+            Err(e) => Err(e),
+        }
     }
 
     /// Envoie une requête et attend la réponse.
@@ -1313,6 +1393,28 @@ mod tests {
         assert_eq!(frames.bytes, format!("{reply}\n").as_bytes());
         assert!(frames.flushed);
         assert_eq!(frames.writes, 1);
+    }
+
+    #[test]
+    fn the_local_socket_logs_claude_and_the_command_line_apart() {
+        use crate::audit::{Caller, Origin, Query};
+        let (_root, m, _) = crate::manager::tests::test_server();
+        serve(&m).unwrap();
+        let socket = m.paths().socket.clone();
+        let props = |motd: &str| Request::SetProperties {
+            server: "test".into(),
+            properties: [("motd".to_owned(), motd.to_owned())].into(),
+        };
+        Client::connect_as(&socket, Caller::Claude)
+            .unwrap()
+            .call(&props("a"))
+            .unwrap();
+        let mut cli = Client::connect(&socket).unwrap();
+        cli.call(&props("b")).unwrap();
+        cli.call(&Request::ListServers).unwrap();
+        let log = crate::audit::read(m.paths(), &Query::default());
+        let origins: Vec<&Origin> = log.iter().map(|e| &e.origin).collect();
+        assert_eq!(origins, [&Origin::Cli, &Origin::Claude], "{log:?}");
     }
 
     #[test]

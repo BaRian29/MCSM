@@ -293,3 +293,60 @@ fn update_all_shows_a_summary_and_sends_one_request_after_confirmation() {
     }
     panic!("aucune mise à jour groupée envoyée");
 }
+
+#[test]
+fn the_action_log_names_servers_and_shows_refusals() {
+    use mcsm_core::audit::{Entry, Origin};
+    use std::sync::{Arc, Mutex};
+    let ctx = Context::default();
+    let mut log = crate::ActionLog::default();
+    let mut stop = Entry::now(Origin::Local, "stop_server", Some("survie"), "");
+    stop.at = 1;
+    let refused = Entry::now(
+        Origin::Remote {
+            code: Some("téléphone".into()),
+            role: None,
+            ip: "192.168.1.20".into(),
+        },
+        "delete_server",
+        Some("survie"),
+        "",
+    )
+    .result::<()>(&Err(mcsm_core::Error::Invalid("rôle insuffisant".into())));
+    let page = serde_json::to_value(vec![refused, stop]).unwrap();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let servers = [("survie".to_owned(), "Survie".to_owned())];
+    let mut labels = Vec::new();
+    for _ in 0..200 {
+        let (page, sent) = (page.clone(), Arc::clone(&sent));
+        labels = frame(&ctx, Vec::new(), |ui| {
+            let (page, sent) = (page.clone(), Arc::clone(&sent));
+            log.show(ui, "PC", &servers, move |req| {
+                sent.lock().unwrap().push(req);
+                Ok(page.clone())
+            });
+        });
+        if labels.iter().any(|(t, _)| t.contains("Survie")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let texts: Vec<&str> = labels.iter().map(|(t, _)| t.as_str()).collect();
+    let stop_label = format!("{} — Survie", mcsm_core::audit::op_label("stop_server"));
+    assert!(texts.contains(&stop_label.as_str()), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t.contains("rôle insuffisant")),
+        "{texts:?}"
+    );
+    let sent = sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "une seule page demandée : {sent:?}");
+    assert!(matches!(
+        &sent[0],
+        Request::ActionLog {
+            server: None,
+            offset: 0,
+            limit: Some(100),
+            ..
+        }
+    ));
+}

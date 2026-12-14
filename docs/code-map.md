@@ -15,6 +15,7 @@ for f in $(git ls-files 'crates/*.rs' | grep -v '/tests'); do printf '%5s %s —
   264 mcsm-core/src/adoptium.rs — Installation de Java (JDK Eclipse Temurin) depuis Adoptium, sans droits administrateur.
   104 mcsm-core/src/ansi.rs — Nettoyage des sorties de console : séquences d'échappement ANSI (couleurs, curseur) et
   263 mcsm-core/src/archive.rs — Extraction sûre d'une archive zip (restauration de sauvegarde, puis migration).
+  744 mcsm-core/src/audit.rs — Journal des actions : qui a fait quoi, d'où et quand (`actions.jsonl`, privé).
   818 mcsm-core/src/backup.rs — Sauvegardes zip des serveurs (mondes + configuration, sans les bibliothèques).
    63 mcsm-core/src/console.rs — Historique partagé par le gestionnaire et les consoles de bureau et mobile.
  1357 mcsm-core/src/control.rs — Protocole de contrôle (JSON par ligne sur socket Unix) partagé par la GUI, la CLI et le serveur MCP.
@@ -93,6 +94,7 @@ for f in $(git ls-files 'crates/*.rs' | grep -v '/tests'); do printf '%5s %s —
   482 mcsm/src/ui/claude_tab.rs — Onglet Claude : conversation avec Claude Code, qui agit sur MCSM via le serveur MCP.
   885 mcsm/src/ui/create.rs — Fenêtre de création / import de serveur.
   358 mcsm/src/ui/hytale.rs — Éléments d'interface propres aux serveurs Hytale : authentification, options de lancement,
+   60 mcsm/src/ui/journal.rs — Page « Journal » : qui a fait quoi sur les serveurs de l'hôte affiché, d'où et quand.
   557 mcsm/src/ui/migration.rs — Copie d'un hôte appairé vers ce PC.
   287 mcsm/src/ui/poller.rs — Un seul fil par hôte pour les lectures périodiques de l'interface.
   639 mcsm/src/ui/remote_ui.rs — Cartes « Accès à distance » : ce PC comme hôte, et connexion à d'autres PC.
@@ -113,6 +115,7 @@ for f in $(git ls-files 'crates/*.rs' | grep -v '/tests'); do printf '%5s %s —
 ## mcsm-widgets
 
 ```
+  234 mcsm-widgets/src/action_log.rs — Journal des actions, commun au bureau et au téléphone : qui a fait quoi, d'où et quand.
   625 mcsm-widgets/src/files.rs — Fichiers d'un serveur : parcourir, lire, modifier, créer et supprimer, sur PC et téléphone.
    16 mcsm-widgets/src/lib.rs — Composants communs aux deux interfaces. Le client gère les requêtes en arrière-plan.
   393 mcsm-widgets/src/players.rs — Onglet commun au bureau et au téléphone.

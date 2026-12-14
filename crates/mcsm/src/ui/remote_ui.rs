@@ -1,6 +1,6 @@
 //! Cartes « Accès à distance » : ce PC comme hôte, et connexion à d'autres PC.
 
-use mcsm_core::{tr, trf};
+use mcsm_core::{audit, tr, trf};
 use std::net::UdpSocket;
 use std::sync::Arc;
 
@@ -281,12 +281,30 @@ enum HostAction {
     RevokeAll,
 }
 
+impl HostAction {
+    /// Opération et résumé pour le journal des actions (jamais le code lui-même).
+    fn describe(&self) -> (&'static str, String) {
+        match self {
+            Self::Enable(on) => ("host_settings", format!("enabled={on}")),
+            Self::AllowFiles(on) => ("host_settings", format!("allow_files={on}")),
+            Self::AllowMigration(on) => ("host_settings", format!("allow_migration={on}")),
+            Self::AdminFromInternet(on) => ("host_settings", format!("admin_from_internet={on}")),
+            Self::Bind(bind) => ("host_settings", format!("bind={bind}")),
+            Self::NewCode(label, role) => ("new_code", format!("{label} ({})", role.label())),
+            Self::SetRole(id, role) => ("set_code_role", format!("{id} → {}", role.label())),
+            Self::Revoke(id) => ("revoke_code", id.clone()),
+            Self::RevokeAll => ("revoke_code", tr!("tous", "all").to_owned()),
+        }
+    }
+}
+
 fn apply_host(app: &mut App, action: HostAction) {
     let mut settings = app.manager.global().remote;
     // Les sessions relisent les codes à chaque requête : seuls l'activation et l'adresse
     // d'écoute imposent de relancer l'écouteur.
     let relisten =
         matches!(action, HostAction::Enable(_) | HostAction::Bind(_)) || app.listener.is_none();
+    let (op, detail) = action.describe();
     let result = match action {
         HostAction::Enable(on) => {
             settings.enabled = on;
@@ -325,6 +343,8 @@ fn apply_host(app: &mut App, action: HostAction) {
         }),
     };
     let saved = result.and_then(|()| app.manager.update_global(|g| g.remote = settings));
+    let entry = audit::Entry::now(audit::Origin::Local, op, None, &detail).result(&saved);
+    audit::record(app.manager.paths(), &entry);
     match saved {
         Ok(()) if relisten => app.restart_listener(),
         Ok(()) => {}

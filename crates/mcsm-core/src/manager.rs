@@ -382,6 +382,11 @@ impl Manager {
         registry.resolve(key).map(|(id, e)| (id.clone(), e.clone()))
     }
 
+    /// Identifiant d'un serveur désigné par son identifiant ou son nom.
+    pub(crate) fn server_id(&self, key: &str) -> Option<String> {
+        self.entry(key).ok().map(|(id, _)| id.0)
+    }
+
     fn runtime(&self, id: &ServerId) -> Arc<Mutex<Runtime>> {
         Arc::clone(lock(&self.runtimes).entry(id.clone()).or_default())
     }

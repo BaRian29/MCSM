@@ -209,8 +209,9 @@ fn admit(
     journal: &Journal,
 ) -> bool {
     if !admin_allowed(settings, grant.role, ip) {
-        journal.write(
+        journal.refused(
             ip,
+            Some(grant),
             &trf!(
                 "code Admin « {} » refusé : utilisé depuis Internet",
                 "Admin code “{}” refused: used from the Internet",
@@ -221,8 +222,9 @@ fn admit(
         let _ = send_line(stream, &json!({"ok": false, "error": admin_refusal()}));
         return false;
     }
-    journal.write(
+    journal.signed_in(
         ip,
+        grant,
         &trf!(
             "connexion avec le code « {} » ({})",
             "signed in with code “{}” ({})",
@@ -238,6 +240,7 @@ fn admit(
 #[derive(Debug, Clone)]
 pub struct Journal {
     path: std::path::PathBuf,
+    paths: crate::paths::Paths,
 }
 
 /// Taille au-delà de laquelle le journal est renouvelé.
@@ -247,7 +250,37 @@ impl Journal {
     fn new(m: &Manager) -> Self {
         Self {
             path: journal_path(m.paths()),
+            paths: m.paths().clone(),
         }
+    }
+
+    /// Connexion acceptée avec ce code.
+    fn signed_in(&self, ip: IpAddr, grant: &Grant, event: &str) {
+        self.audit(ip, Some(grant), event, true);
+        self.write(ip, event);
+    }
+
+    /// Échec, refus ou blocage.
+    fn refused(&self, ip: IpAddr, grant: Option<&Grant>, event: &str) {
+        self.audit(ip, grant, event, false);
+        self.write(ip, event);
+    }
+
+    /// Aussi dans le journal des actions, avec les actions faites pendant la session.
+    fn audit(&self, ip: IpAddr, grant: Option<&Grant>, event: &str, ok: bool) {
+        let origin = crate::audit::Origin::Remote {
+            code: grant.map(|g| g.label.clone()),
+            role: grant.map(|g| g.role),
+            ip: ip.to_string(),
+        };
+        let mut entry = crate::audit::Entry::now(origin, "connection", None, "");
+        if ok {
+            event.clone_into(&mut entry.detail);
+        } else {
+            entry.ok = false;
+            entry.error = Some(event.to_owned());
+        }
+        crate::audit::record(&self.paths, &entry);
     }
 
     fn write(&self, ip: IpAddr, event: &str) {
@@ -274,8 +307,9 @@ impl Journal {
 
     fn blocked(&self, ip: IpAddr, duration: Duration) {
         let minutes = duration.as_secs() / 60;
-        self.write(
+        self.refused(
             ip,
+            None,
             &trf!(
                 "adresse bloquée {minutes} min (échecs répétés)",
                 "address blocked for {minutes} min (repeated failures)"
@@ -432,7 +466,9 @@ fn refused_remotely(
         | Request::ClearJobs
         | Request::Rescan
         | Request::InstallJava { .. }
-        | Request::WhoAmI => None,
+        | Request::WhoAmI
+        | Request::Identify { .. }
+        | Request::ActionLog { .. } => None,
     }
 }
 
@@ -659,8 +695,9 @@ fn auth_deadline(
                 // Compté comme un échec : à force, l'adresse est bloquée dès l'acceptation.
                 let blocked = limits.record_failure(ip);
                 if let Some(journal) = &journal {
-                    journal.write(
+                    journal.refused(
                         ip,
+                        None,
                         tr!(
                             "délai d'authentification dépassé",
                             "authentication deadline exceeded"
@@ -712,8 +749,9 @@ fn authenticate(
         .and_then(|a| from_hex(&a.token).ok())
         .and_then(|token| settings.grant_for(&token));
     if grant.is_none() {
-        journal.write(
+        journal.refused(
             ip,
+            None,
             tr!(
                 "échec d'authentification (code invalide ou révoqué)",
                 "authentication failed (invalid or revoked code)"
@@ -834,7 +872,7 @@ fn session(
             let _ = send_line(&mut stream, &json!({"ok": false, "error": admin_refusal()}));
             return;
         }
-        let response = answer(&m, &current, &grant, &line, &mut online);
+        let response = answer(&m, &current, &grant, ip, &line, &mut online);
         drop(m);
         if send_line(&mut stream, &response).is_err() {
             return;
@@ -848,9 +886,22 @@ fn answer(
     m: &Manager,
     current: &HostSettings,
     grant: &Grant,
+    ip: IpAddr,
     line: &str,
     online: &mut Pace,
 ) -> Value {
+    let origin = || crate::audit::Origin::Remote {
+        code: Some(grant.label.clone()),
+        role: Some(grant.role),
+        ip: ip.to_string(),
+    };
+    // Refus noté dans le journal des actions, avec l'opération demandée.
+    let refused = |req: &Request, why: &str| {
+        if let Some(d) = crate::audit::describe_on(m, req) {
+            let refusal: crate::Result<()> = Err(crate::Error::Invalid(why.to_owned()));
+            crate::audit::record(m.paths(), &d.entry(origin(), &refusal));
+        }
+    };
     match control::parse_request(line) {
         Ok(Request::WhoAmI) => json!({"ok": true, "data": crate::remote::Session {
             grant: grant.clone(),
@@ -858,16 +909,23 @@ fn answer(
                 .filter(|&f| f != "migration" || (current.allow_files && current.allow_migration && grant.role == Role::Admin))
                 .map(str::to_owned).collect(),
         }}),
-        Ok(req) if !grant.role.allows(&req) => json!({
-            "ok": false,
-            "error": trf!(
-                "ton code « {} » ({}) ne permet pas « {} » — demande un code {} à l'hôte", "your code “{}” ({}) does not allow “{}” — ask the host for an {} code",
+        Ok(req) if !grant.role.allows(&req) => {
+            let why = trf!(
+                "ton code « {} » ({}) ne permet pas « {} » — demande un code {} à l'hôte",
+                "your code “{}” ({}) does not allow “{}” — ask the host for an {} code",
                 grant.label,
                 grant.role.label(),
                 op_name(&req).unwrap_or_default(),
-                if Role::Operator.allows(&req) { Role::Operator } else { Role::Admin }.label()
-            )
-        }),
+                if Role::Operator.allows(&req) {
+                    Role::Operator
+                } else {
+                    Role::Admin
+                }
+                .label()
+            );
+            refused(&req, &why);
+            json!({"ok": false, "error": why})
+        }
         Ok(req)
             if grant.role != Role::Admin
                 && (calls_online_service(&req) || asks_mojang(m, &req))
@@ -877,12 +935,13 @@ fn answer(
         }
         Ok(req) => {
             if let Some(why) = refused_remotely(m, current, &req, grant.role) {
+                refused(&req, why);
                 return json!({"ok": false, "error": why});
             }
             let redaction =
                 (grant.role != Role::Admin).then(|| super::redact::Redaction::for_request(&req));
             // Exécuter exactement la requête qui vient d'être autorisée.
-            let mut response = control::response(control::handle(m, req));
+            let mut response = control::response(control::handle_from(m, req, origin()));
             if let Some(redaction) = redaction {
                 redaction.apply(&mut response);
             }
@@ -1002,6 +1061,9 @@ mod tests {
 
     use crate::remote::{Client, Profile, Session, verifier_of};
 
+    /// Adresse d'un client de test.
+    const LOCAL: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
     fn admin_client(m: &Arc<Manager>) -> (Listener, Client) {
         m.update_global(|g| {
             g.remote.enabled = true;
@@ -1019,6 +1081,58 @@ mod tests {
         };
         let client = Client::connect(&profile, Some(Duration::from_secs(5))).unwrap();
         (listener, client)
+    }
+
+    #[test]
+    fn remote_actions_and_refusals_are_logged_with_the_code_and_address() {
+        use crate::audit::{Origin, Query};
+        let (_root, m, _) = crate::manager::tests::test_server();
+        m.update_global(|g| {
+            g.remote.codes.push(crate::remote::AccessCode {
+                id: "v1".into(),
+                label: "téléphone".into(),
+                role: Role::Viewer,
+                verifier: verifier_of(&[2; 32]),
+                created: String::new(),
+            });
+        })
+        .unwrap();
+        let (listener, mut admin) = admin_client(&m);
+        let props = Request::SetProperties {
+            server: "test".into(),
+            properties: [("motd".to_owned(), "salut".to_owned())].into(),
+        };
+        admin.call(&props).unwrap();
+        admin.call(&Request::ListServers).unwrap();
+        let viewer = Profile {
+            name: "viewer".into(),
+            address: listener.addr.to_string(),
+            fingerprint: listener.fingerprint.clone(),
+            token: "02".repeat(32),
+            role: None,
+        };
+        let mut viewer = Client::connect(&viewer, Some(Duration::from_secs(5))).unwrap();
+        let stop = Request::StopServer {
+            server: "test".into(),
+        };
+        assert!(viewer.call(&stop).is_err());
+
+        let log = crate::audit::read(m.paths(), &Query::default());
+        assert!(log.iter().all(|e| e.op != "list_servers"), "{log:?}");
+        let set = log.iter().find(|e| e.op == "set_properties").unwrap();
+        assert!(set.ok && set.detail.contains("motd") && !set.detail.contains("salut"));
+        assert!(matches!(
+            &set.origin,
+            Origin::Remote { role: Some(Role::Admin), ip, .. } if ip == "127.0.0.1"
+        ));
+        let refused = log.iter().find(|e| e.op == "stop_server").unwrap();
+        assert!(!refused.ok);
+        assert!(matches!(
+            &refused.origin,
+            Origin::Remote { code: Some(code), role: Some(Role::Viewer), .. } if code == "téléphone"
+        ));
+        let signed_in = log.iter().filter(|e| e.op == "connection" && e.ok).count();
+        assert_eq!(signed_in, 2, "{log:?}");
     }
 
     #[test]
@@ -1103,12 +1217,12 @@ mod tests {
         let mut pace = Pace::new(0, Duration::from_secs(60));
         let check = r#"{"op":"content_updates","server":"test"}"#;
         assert_eq!(
-            answer(&manager, &settings, &viewer, check, &mut pace),
+            answer(&manager, &settings, &viewer, LOCAL, check, &mut pace),
             too_many_requests()
         );
         let history = r#"{"op":"player_history","server":"test"}"#;
         assert_eq!(
-            answer(&manager, &settings, &viewer, history, &mut pace)["ok"],
+            answer(&manager, &settings, &viewer, LOCAL, history, &mut pace)["ok"],
             true
         );
     }
@@ -1217,7 +1331,7 @@ mod tests {
             },
         ] {
             let line = serde_json::to_string(&req).unwrap();
-            let reply = answer(&m, &settings, &grant, &line, &mut pace);
+            let reply = answer(&m, &settings, &grant, LOCAL, &line, &mut pace);
             assert_eq!(reply["ok"], true);
             let visible = reply["data"].to_string();
             assert!(visible.contains("motd") && visible.contains("ok"));

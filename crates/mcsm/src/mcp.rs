@@ -8,6 +8,7 @@ use mcsm_core::{tr, trf};
 use std::io::{BufRead, Write};
 use std::sync::Arc;
 
+use mcsm_core::audit::{Caller, Origin};
 use mcsm_core::control::{self, Client, Request};
 use mcsm_core::remote::redact::{self, MASK};
 use mcsm_core::remote::{Link, Profiles};
@@ -286,6 +287,22 @@ indique « Java N introuvable », avec l'accord de l'utilisateur.",
             schema(&json!({}), &[]),
         ),
         (
+            "action_log",
+            "Journal des actions, du plus récent au plus ancien : qui a démarré, arrêté, modifié ou supprimé quoi, \
+             et d'où (ce PC, ligne de commande, Claude, planning, accès distant avec le nom du code et l'IP). \
+             Les lectures n'y figurent pas.",
+            schema(
+                &json!({
+                    "server": server_prop(),
+                    "origin": {"type": "string", "enum": ["local", "cli", "claude", "schedule", "remote"]},
+                    "since": {"type": "integer", "description": "Date de début, en secondes Unix"},
+                    "offset": {"type": "integer", "minimum": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 1000}
+                }),
+                &[],
+            ),
+        ),
+        (
             "get_metrics",
             "Ressources ALLOUÉES et consommées par un serveur : CPU rapporté aux cœurs autorisés, charge du thread de \
 tick, répartition par activité (tick, chunks, GC, JIT, réseau, E/S), threads les plus actifs avec leur cœur, \
@@ -478,7 +495,7 @@ impl Router {
             // Connexion dédiée : certaines opérations (création…) durent plusieurs minutes.
             return link.call_dedicated(req);
         }
-        match Client::connect(&self.paths.socket) {
+        match Client::connect_as(&self.paths.socket, Caller::Claude) {
             Ok(mut client) => client.call(req),
             Err(_) if req.needs_host() => Err(Error::NeedsHost),
             Err(_) => {
@@ -489,7 +506,7 @@ impl Router {
                     self.local = Some(Arc::clone(&m));
                     m
                 };
-                control::handle(&manager, req.clone())
+                control::handle_from(&manager, req.clone(), Origin::Claude)
             }
         }
     }
@@ -497,8 +514,10 @@ impl Router {
 
 /// Outils dont la réponse contient du texte écrit par des tiers (chat des joueurs dans les
 /// logs, fichiers de mods, descriptions Modrinth) : une injection de consignes y est possible.
-const UNTRUSTED_OUTPUT: [&str; 6] = [
+const UNTRUSTED_OUTPUT: [&str; 7] = [
     "get_logs",
+    // Noms de fichiers, de joueurs et messages d'erreur notés tels quels.
+    "action_log",
     "read_log_file",
     "send_command",
     "read_file",

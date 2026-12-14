@@ -23,6 +23,7 @@ MCSM is a Linux desktop app (Rust, egui) that installs and runs game servers on 
 - [Server files](#server-files)
 - [Resources and lag diagnosis](#resources-and-lag-diagnosis)
 - [Remote access](#remote-access)
+- [Action log](#action-log)
 - [Copy a server to another PC](#copy-a-server-to-another-pc)
 - [Android app](#android-app)
 - [Claude integration](#claude-integration)
@@ -47,6 +48,7 @@ MCSM is a Linux desktop app (Rust, egui) that installs and runs game servers on 
 - File browser and text editor confined to the server folder.
 - Resources measured against what the server is allowed to use, with a lag diagnosis.
 - Remote access over TLS with per-device codes and three roles.
+- Action log: who started, stopped, changed or deleted what, from where and when.
 - Android app (remote client), copy of a server between PCs, Claude tab and MCP server.
 - English and French interface.
 
@@ -287,7 +289,7 @@ mcsm --remote livingroom logs survival -f
 |---|---|
 | Viewer | see servers, console, resources, properties, mods, backups, schedule, players; read files |
 | Operator | Viewer, plus start, stop, restart, kill, console commands, player actions, make backups, run a scheduled task |
-| Admin | everything: create, configure, mods, files, Java, restore, delete or pin backups, edit the schedule, delete servers |
+| Admin | everything: create, configure, mods, files, Java, restore, delete or pin backups, edit the schedule, delete servers, read the action log |
 
 The host checks the role on every request. A role change or a revocation applies to open sessions at once.
 
@@ -302,6 +304,24 @@ The host checks the role on every request. A role change or a revocation applies
 - JVM arguments that run code or open ports, and Java paths that are not detected JVMs, are refused from remote clients and Claude.
 - Connections are logged in `remote-access.log` (Settings, or `mcsm host status`).
 - An Admin code can install mods, which run code on the host: give it only to trusted devices.
+
+## Action log
+
+**📜 Log** page on the PC, **Action log** on Android (Admin codes), `mcsm log` on the command line.
+
+- One line per action that changes something: start, stop, console command, properties, mods, files, backups, schedule, access codes, settings…
+- Origin: this PC, command line, Claude, schedule, or remote access with the code name, its role and the IP address.
+- Also: remote connections, refused codes, actions refused for lack of role.
+- Not logged: lookups (lists, console, reading files).
+- Never written: file contents, values of sensitive settings (passwords, tokens, webhooks), console command arguments (only the first word is kept).
+- Kept 90 days, 10 MB at most. Filters by server and by origin.
+- Remote reading is for Admin codes only. Hosts older than 1.6: no log.
+
+```bash
+mcsm log                                   # last 50 actions
+mcsm log --server survival --since 7d      # 30m, 12h, 7d
+mcsm log --origin remote --limit 200       # local, cli, claude, schedule, remote
+```
 
 ## Copy a server to another PC
 
@@ -375,6 +395,7 @@ mcsm list
 mcsm start|stop|restart <server>
 mcsm cmd <server> say Hello
 mcsm logs <server> -f
+mcsm log [--server <server>] [--since 7d]
 mcsm backup …  /  mcsm schedule …  /  mcsm host …  /  mcsm remote …
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless                   # host without window (systemctl --user enable --now mcsm-headless)
@@ -397,6 +418,7 @@ mcsm headless                   # host without window (systemctl --user enable -
 | Paired hosts | `~/.config/mcsm/remotes.toml` (mode 600) |
 | Host TLS certificate | `~/.config/mcsm/remote/` |
 | Remote connection log | `~/.local/share/mcsm/remote-access.log` |
+| Action log | `~/.local/share/mcsm/actions.jsonl` (mode 600) |
 | JDKs installed by MCSM | `~/.local/share/mcsm/java/<version>/` |
 | Socket | `$XDG_RUNTIME_DIR/mcsm.sock` |
 

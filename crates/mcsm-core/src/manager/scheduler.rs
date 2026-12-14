@@ -448,7 +448,40 @@ impl Manager {
             }
         })();
         let (outcome, detail) = result.unwrap_or_else(|e| (Outcome::Failed, e.to_string()));
+        self.audit_run(run, outcome, &detail);
         self.finish(run, outcome, detail);
+    }
+
+    /// Note la tâche dans le journal des actions, sous le nom de l'opération équivalente.
+    fn audit_run(&self, run: &Run, outcome: Outcome, detail: &str) {
+        let (op, what) = match &run.task.action {
+            Action::Restart => ("restart_server", ""),
+            Action::Stop => ("stop_server", ""),
+            Action::Start => ("start_server", ""),
+            Action::Backup => ("backup", ""),
+            // Le verbe seul, comme pour une commande envoyée à la main.
+            Action::Command { command } => (
+                "send_command",
+                command.split_whitespace().next().unwrap_or_default(),
+            ),
+        };
+        let mut entry = crate::audit::Entry::now(
+            crate::audit::Origin::Schedule,
+            op,
+            Some(&run.server.0),
+            what,
+        );
+        match outcome {
+            Outcome::Failed => {
+                entry.ok = false;
+                entry.error = Some(detail.to_owned());
+            }
+            Outcome::Skipped | Outcome::Missed => {
+                entry.detail = trf!("ignorée : {detail}", "skipped: {detail}");
+            }
+            Outcome::Done => {}
+        }
+        crate::audit::record(self.paths(), &entry);
     }
 
     fn finish(&self, run: &Run, outcome: Outcome, detail: String) {
@@ -862,6 +895,18 @@ action = { kind = "command", command = "say a\nop Griefer" }
         let backup = h.iter().find(|e| e.task == "t2").unwrap();
         assert_eq!(backup.outcome, Outcome::Done, "{backup:?}");
         assert_eq!(m.backups("test").unwrap().len(), 1);
+        // Journal des actions : origine « planning », la commande réduite à son verbe.
+        let log = crate::audit::read(m.paths(), &crate::audit::Query::default());
+        assert!(
+            log.iter()
+                .all(|e| e.origin == crate::audit::Origin::Schedule)
+        );
+        let ops: Vec<&str> = log.iter().map(|e| e.op.as_str()).collect();
+        assert!(
+            ops.contains(&"backup") && ops.contains(&"send_command"),
+            "{log:?}"
+        );
+        assert!(log.iter().all(|e| !e.detail.contains("hop")), "{log:?}");
     }
 
     #[test]

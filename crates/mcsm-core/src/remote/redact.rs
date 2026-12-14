@@ -543,7 +543,9 @@ impl Redaction {
             | Request::ClearJobs
             | Request::Rescan
             | Request::InstallJava { .. }
-            | Request::WhoAmI => Self::Generic,
+            | Request::WhoAmI
+            | Request::Identify { .. }
+            | Request::ActionLog { .. } => Self::Generic,
         }
     }
 

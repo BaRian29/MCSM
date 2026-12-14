@@ -23,6 +23,7 @@ MCSM est une application Linux (Rust, egui) qui installe et fait tourner des ser
 - [Fichiers des serveurs](#fichiers-des-serveurs)
 - [Ressources et diagnostic du lag](#ressources-et-diagnostic-du-lag)
 - [Accès à distance](#accès-à-distance)
+- [Journal des actions](#journal-des-actions)
 - [Copier un serveur sur un autre PC](#copier-un-serveur-sur-un-autre-pc)
 - [Application Android](#application-android)
 - [Intégration Claude](#intégration-claude)
@@ -47,6 +48,7 @@ MCSM est une application Linux (Rust, egui) qui installe et fait tourner des ser
 - Explorateur et éditeur de fichiers texte, limités au dossier du serveur.
 - Ressources rapportées à ce que le serveur a le droit d'utiliser, avec un diagnostic du lag.
 - Accès à distance en TLS, avec un code par appareil et trois rôles.
+- Journal des actions : qui a démarré, arrêté, modifié ou supprimé quoi, d'où et quand.
 - Application Android (client distant), copie d'un serveur entre PC, onglet Claude et serveur MCP.
 - Interface en français et en anglais.
 
@@ -287,7 +289,7 @@ mcsm --remote salon logs survie -f
 |---|---|
 | Lecture | voir les serveurs, la console, les ressources, les propriétés, les mods, les sauvegardes, le planning, les joueurs ; lire les fichiers |
 | Opérateur | Lecture, plus démarrer, arrêter, redémarrer, tuer, commandes console, actions sur les joueurs, faire des sauvegardes, lancer une tâche planifiée |
-| Admin | tout : créer, configurer, mods, fichiers, Java, restaurer, supprimer ou épingler des sauvegardes, modifier le planning, supprimer des serveurs |
+| Admin | tout : créer, configurer, mods, fichiers, Java, restaurer, supprimer ou épingler des sauvegardes, modifier le planning, supprimer des serveurs, lire le journal des actions |
 
 L'hôte vérifie le rôle à chaque requête. Un changement de rôle ou une révocation s'applique tout de suite aux sessions ouvertes.
 
@@ -302,6 +304,24 @@ L'hôte vérifie le rôle à chaque requête. Un changement de rôle ou une rév
 - Les arguments JVM qui lancent du code ou ouvrent des ports, et les chemins Java qui ne sont pas des JVM détectées, sont refusés aux clients distants et à Claude.
 - Les connexions sont notées dans `remote-access.log` (Paramètres, ou `mcsm host status`).
 - Un code Admin peut installer des mods, qui exécutent du code sur l'hôte : ne le donne qu'à des appareils de confiance.
+
+## Journal des actions
+
+Page **📜 Journal** sur le PC, **Journal des actions** sur Android (codes Admin), `mcsm log` en ligne de commande.
+
+- Une ligne par action qui change quelque chose : démarrer, arrêter, commande console, propriétés, mods, fichiers, sauvegardes, planning, codes d'accès, paramètres…
+- Origine : ce PC, ligne de commande, Claude, planning, ou accès distant avec le nom du code, son rôle et l'adresse IP.
+- Aussi : connexions distantes, codes refusés, actions refusées faute de rôle.
+- Pas noté : les consultations (listes, console, lecture de fichiers).
+- Jamais écrit : le contenu des fichiers, les valeurs des réglages sensibles (mots de passe, jetons, webhooks), les arguments des commandes console (seul le premier mot est gardé).
+- Gardé 90 jours, 10 Mo au plus. Filtres par serveur et par origine.
+- Lecture à distance réservée aux codes Admin. Hôtes antérieurs à 1.6 : pas de journal.
+
+```bash
+mcsm log                                   # 50 dernières actions
+mcsm log --server survie --since 7d        # 30m, 12h, 7d
+mcsm log --origin remote --limit 200       # local, cli, claude, schedule, remote
+```
 
 ## Copier un serveur sur un autre PC
 
@@ -375,6 +395,7 @@ mcsm list
 mcsm start|stop|restart <serveur>
 mcsm cmd <serveur> say Bonjour
 mcsm logs <serveur> -f
+mcsm log [--server <serveur>] [--since 7d]
 mcsm backup …  /  mcsm schedule …  /  mcsm host …  /  mcsm remote …
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless                   # hôte sans fenêtre (systemctl --user enable --now mcsm-headless)
@@ -397,6 +418,7 @@ mcsm headless                   # hôte sans fenêtre (systemctl --user enable -
 | Hôtes appairés | `~/.config/mcsm/remotes.toml` (mode 600) |
 | Certificat TLS de l'hôte | `~/.config/mcsm/remote/` |
 | Journal des connexions distantes | `~/.local/share/mcsm/remote-access.log` |
+| Journal des actions | `~/.local/share/mcsm/actions.jsonl` (mode 600) |
 | JDK installés par MCSM | `~/.local/share/mcsm/java/<version>/` |
 | Socket | `$XDG_RUNTIME_DIR/mcsm.sock` |
 

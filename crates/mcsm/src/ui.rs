@@ -3,6 +3,7 @@
 mod claude_tab;
 mod create;
 mod hytale;
+mod journal;
 mod migration;
 mod poller;
 mod remote_ui;
@@ -87,6 +88,7 @@ impl<T: Send + 'static> Remote<T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
     Servers,
+    Journal,
     Claude,
     Settings,
 }
@@ -139,6 +141,7 @@ pub struct App {
     migration: Option<migration::Dialog>,
     claude: claude_tab::ClaudeTab,
     settings: settings::SettingsPage,
+    action_log: mcsm_widgets::ActionLog,
     toasts: Vec<Toast>,
     quitting: bool,
     /// Icône de la zone de notification (`None` si le bureau n'en propose pas).
@@ -175,6 +178,7 @@ impl App {
             jobs: Vec::new(),
             claude: claude_tab::ClaudeTab::new(),
             settings: settings::SettingsPage::default(),
+            action_log: mcsm_widgets::ActionLog::default(),
             manager,
             host,
             page: Page::Servers,
@@ -445,6 +449,7 @@ impl App {
                     ui.add_space(24.0);
                     for (page, label) in [
                         (Page::Servers, tr!("🖧  Serveurs", "🖧  Servers")),
+                        (Page::Journal, tr!("📜  Journal", "📜  Log")),
                         (Page::Claude, "✦  Claude"),
                         (Page::Settings, tr!("⚙  Paramètres", "⚙  Settings")),
                     ] {
@@ -675,6 +680,7 @@ impl eframe::App for App {
         self.bottom_bar(ui);
         match self.page {
             Page::Servers => servers::show(self, ui),
+            Page::Journal => journal::show(self, ui),
             Page::Claude => claude_tab::show(self, ui),
             Page::Settings => settings::show(self, ui),
         }

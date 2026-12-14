@@ -4,6 +4,7 @@ use mcsm_core::tr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use mcsm_core::audit::{self, Origin};
 use mcsm_core::backup::BackupInfo;
 use mcsm_core::control::{self, Request};
 use mcsm_core::java::JavaInstall;
@@ -17,6 +18,17 @@ use mcsm_core::schedule::Task;
 use mcsm_core::topology::{self, CpuInfo};
 use mcsm_core::{Error, Manager, Result};
 use serde_json::Value;
+
+/// Action de l'interface sur ce PC, notée dans le journal des actions si elle change
+/// quelque chose. `req` est la requête équivalente, envoyée telle quelle à un hôte distant.
+fn audited<T>(m: &Manager, req: &Request, action: impl FnOnce() -> Result<T>) -> Result<T> {
+    let described = audit::describe_on(m, req);
+    let result = action();
+    if let Some(d) = described {
+        audit::record(m.paths(), &d.entry(Origin::Local, &result));
+    }
+    result
+}
 
 /// Où s'exécutent les actions de l'interface.
 #[derive(Debug, Clone)]
@@ -52,7 +64,7 @@ impl Target {
     /// Une opération longue dispose de sa propre connexion réseau.
     pub fn call_long(&self, req: Request) -> Result<Value> {
         match self {
-            Self::Local(m) => control::handle(m, req),
+            Self::Local(m) => control::handle_from(m, req, Origin::Local),
             Self::Remote(link) => link.call_dedicated(&req),
         }
     }
@@ -60,7 +72,7 @@ impl Target {
     /// Exécute une requête courte et renvoie sa réponse brute.
     pub fn call(&self, req: Request) -> Result<Value> {
         match self {
-            Self::Local(m) => control::handle(m, req),
+            Self::Local(m) => control::handle_from(m, req, Origin::Local),
             Self::Remote(link) => link.call(&req),
         }
     }
@@ -93,48 +105,44 @@ impl Target {
     }
 
     pub fn start(&self, server: &str) -> Result<()> {
+        let req = Request::StartServer {
+            server: server.to_owned(),
+        };
         match self {
-            Self::Local(m) => m.start(server),
-            Self::Remote(l) => l
-                .call(&Request::StartServer {
-                    server: server.to_owned(),
-                })
-                .map(drop),
+            Self::Local(m) => audited(m, &req, || m.start(server)),
+            Self::Remote(l) => l.call(&req).map(drop),
         }
     }
 
     pub fn stop(&self, server: &str) -> Result<()> {
+        let req = Request::StopServer {
+            server: server.to_owned(),
+        };
         match self {
-            Self::Local(m) => m.stop(server),
-            Self::Remote(l) => l
-                .call(&Request::StopServer {
-                    server: server.to_owned(),
-                })
-                .map(drop),
+            Self::Local(m) => audited(m, &req, || m.stop(server)),
+            Self::Remote(l) => l.call(&req).map(drop),
         }
     }
 
     pub fn kill(&self, server: &str) -> Result<()> {
+        let req = Request::KillServer {
+            server: server.to_owned(),
+        };
         match self {
-            Self::Local(m) => m.kill(server),
-            Self::Remote(l) => l
-                .call(&Request::KillServer {
-                    server: server.to_owned(),
-                })
-                .map(drop),
+            Self::Local(m) => audited(m, &req, || m.kill(server)),
+            Self::Remote(l) => l.call(&req).map(drop),
         }
     }
 
     pub fn send_command(&self, server: &str, command: &str) -> Result<()> {
+        let req = Request::SendCommand {
+            server: server.to_owned(),
+            command: command.to_owned(),
+            no_wait: true,
+        };
         match self {
-            Self::Local(m) => m.send_command(server, command),
-            Self::Remote(l) => l
-                .call(&Request::SendCommand {
-                    server: server.to_owned(),
-                    command: command.to_owned(),
-                    no_wait: true,
-                })
-                .map(drop),
+            Self::Local(m) => audited(m, &req, || m.send_command(server, command)),
+            Self::Remote(l) => l.call(&req).map(drop),
         }
     }
 
@@ -152,79 +160,73 @@ impl Target {
     }
 
     pub fn set_properties(&self, server: &str, changes: &[(String, String)]) -> Result<()> {
+        let req = Request::SetProperties {
+            server: server.to_owned(),
+            properties: changes.iter().cloned().collect(),
+        };
         match self {
-            Self::Local(m) => m.set_properties(server, changes),
-            Self::Remote(l) => l
-                .call(&Request::SetProperties {
-                    server: server.to_owned(),
-                    properties: changes.iter().cloned().collect(),
-                })
-                .map(drop),
+            Self::Local(m) => audited(m, &req, || m.set_properties(server, changes)),
+            Self::Remote(l) => l.call(&req).map(drop),
         }
     }
 
     pub fn update_settings(&self, server: &str, settings: Settings) -> Result<()> {
+        let req = Request::UpdateSettings {
+            server: server.to_owned(),
+            min_memory_mb: Some(settings.memory.min_mb()),
+            max_memory_mb: Some(settings.memory.max_mb()),
+            // Chemin vide = Java automatique.
+            java_path: Some(settings.java_path.clone().unwrap_or_default()),
+            jvm_args: Some(settings.jvm_args.clone()),
+            auto_restart: Some(settings.auto_restart),
+        };
         match self {
-            Self::Local(m) => m.update_settings(server, settings),
-            Self::Remote(l) => l
-                .call(&Request::UpdateSettings {
-                    server: server.to_owned(),
-                    min_memory_mb: Some(settings.memory.min_mb()),
-                    max_memory_mb: Some(settings.memory.max_mb()),
-                    // Chemin vide = Java automatique.
-                    java_path: Some(settings.java_path.unwrap_or_default()),
-                    jvm_args: Some(settings.jvm_args),
-                    auto_restart: Some(settings.auto_restart),
-                })
-                .map(drop),
+            Self::Local(m) => audited(m, &req, || m.update_settings(server, settings)),
+            Self::Remote(l) => l.call(&req).map(drop),
         }
     }
 
     pub fn accept_eula(&self, server: &str) -> Result<()> {
+        let req = Request::AcceptEula {
+            server: server.to_owned(),
+        };
         match self {
-            Self::Local(m) => m.accept_eula(server),
-            Self::Remote(l) => l
-                .call(&Request::AcceptEula {
-                    server: server.to_owned(),
-                })
-                .map(drop),
+            Self::Local(m) => audited(m, &req, || m.accept_eula(server)),
+            Self::Remote(l) => l.call(&req).map(drop),
         }
     }
 
     pub fn delete(&self, server: &str, delete_files: bool) -> Result<()> {
+        let req = Request::DeleteServer {
+            server: server.to_owned(),
+            delete_files,
+        };
         match self {
-            Self::Local(m) => m.delete(server, delete_files),
-            Self::Remote(l) => l
-                .call(&Request::DeleteServer {
-                    server: server.to_owned(),
-                    delete_files,
-                })
-                .map(drop),
+            Self::Local(m) => audited(m, &req, || m.delete(server, delete_files)),
+            Self::Remote(l) => l.call(&req).map(drop),
         }
     }
 
     pub fn delete_backup(&self, server: &str, file: &str) -> Result<()> {
+        let req = Request::DeleteBackup {
+            server: server.to_owned(),
+            file: file.to_owned(),
+        };
         match self {
-            Self::Local(m) => m.delete_backup(server, file),
-            Self::Remote(l) => l
-                .call(&Request::DeleteBackup {
-                    server: server.to_owned(),
-                    file: file.to_owned(),
-                })
-                .map(drop),
+            Self::Local(m) => audited(m, &req, || m.delete_backup(server, file)),
+            Self::Remote(l) => l.call(&req).map(drop),
         }
     }
 
     pub fn pin_backup(&self, server: &str, file: &str, pinned: bool) -> Result<()> {
+        let req = Request::PinBackup {
+            server: server.to_owned(),
+            file: file.to_owned(),
+            pinned,
+        };
         match self {
-            Self::Local(m) => m.pin_backup(server, file, pinned),
-            Self::Remote(l) => l
-                .call(&Request::PinBackup {
-                    server: server.to_owned(),
-                    file: file.to_owned(),
-                    pinned,
-                })
-                .map(drop),
+            Self::Local(m) => audited(m, &req, || m.pin_backup(server, file, pinned)),
+            Self::Remote(l) => l.call(&req).map(drop),
         }
     }
 
@@ -238,41 +240,39 @@ impl Target {
     }
 
     pub fn set_schedule(&self, server: &str, tasks: Vec<Task>) -> Result<()> {
+        let req = Request::SetSchedule {
+            server: server.to_owned(),
+            tasks: tasks.clone(),
+        };
         match self {
-            Self::Local(m) => m.set_schedule(server, tasks).map(drop),
-            Self::Remote(l) => l
-                .call(&Request::SetSchedule {
-                    server: server.to_owned(),
-                    tasks,
-                })
-                .map(drop),
+            Self::Local(m) => audited(m, &req, || m.set_schedule(server, tasks).map(drop)),
+            Self::Remote(l) => l.call(&req).map(drop),
         }
     }
 
     pub fn run_task(&self, server: &str, task: &str) -> Result<()> {
+        let req = Request::RunTask {
+            server: server.to_owned(),
+            task: task.to_owned(),
+        };
         match self {
-            Self::Local(m) => m.run_task_now(server, task),
-            Self::Remote(l) => l
-                .call(&Request::RunTask {
-                    server: server.to_owned(),
-                    task: task.to_owned(),
-                })
-                .map(drop),
+            Self::Local(m) => audited(m, &req, || m.run_task_now(server, task)),
+            Self::Remote(l) => l.call(&req).map(drop),
         }
     }
 
     pub fn set_backup_policy(&self, server: &str, policy: BackupPolicy) -> Result<()> {
+        let req = Request::SetBackupPolicy {
+            server: server.to_owned(),
+            keep: Some(policy.keep),
+            on_stop: Some(policy.on_stop),
+        };
         match self {
-            Self::Local(m) => m
-                .set_backup_policy(server, Some(policy.keep), Some(policy.on_stop))
-                .map(drop),
-            Self::Remote(l) => l
-                .call(&Request::SetBackupPolicy {
-                    server: server.to_owned(),
-                    keep: Some(policy.keep),
-                    on_stop: Some(policy.on_stop),
-                })
-                .map(drop),
+            Self::Local(m) => audited(m, &req, || {
+                m.set_backup_policy(server, Some(policy.keep), Some(policy.on_stop))
+                    .map(drop)
+            }),
+            Self::Remote(l) => l.call(&req).map(drop),
         }
     }
 
@@ -304,27 +304,25 @@ impl Target {
     }
 
     pub fn set_content_enabled(&self, server: &str, file: &str, enabled: bool) -> Result<()> {
+        let req = Request::SetContentEnabled {
+            server: server.to_owned(),
+            file: file.to_owned(),
+            enabled,
+        };
         match self {
-            Self::Local(m) => m.set_content_enabled(server, file, enabled),
-            Self::Remote(l) => l
-                .call(&Request::SetContentEnabled {
-                    server: server.to_owned(),
-                    file: file.to_owned(),
-                    enabled,
-                })
-                .map(drop),
+            Self::Local(m) => audited(m, &req, || m.set_content_enabled(server, file, enabled)),
+            Self::Remote(l) => l.call(&req).map(drop),
         }
     }
 
     pub fn remove_content(&self, server: &str, file: &str) -> Result<()> {
+        let req = Request::RemoveContent {
+            server: server.to_owned(),
+            file: file.to_owned(),
+        };
         match self {
-            Self::Local(m) => m.remove_content(server, file),
-            Self::Remote(l) => l
-                .call(&Request::RemoveContent {
-                    server: server.to_owned(),
-                    file: file.to_owned(),
-                })
-                .map(drop),
+            Self::Local(m) => audited(m, &req, || m.remove_content(server, file)),
+            Self::Remote(l) => l.call(&req).map(drop),
         }
     }
 
@@ -407,14 +405,15 @@ impl Target {
     }
 
     pub fn set_cpu(&self, server: &str, cores: Vec<u32>) -> Result<()> {
+        let req = Request::SetCpuCores {
+            server: server.to_owned(),
+            cores: cores.clone(),
+        };
         match self {
-            Self::Local(m) => m.set_cpu(server, CpuAllocation::from_cores(cores)),
-            Self::Remote(l) => l
-                .call(&Request::SetCpuCores {
-                    server: server.to_owned(),
-                    cores,
-                })
-                .map(drop),
+            Self::Local(m) => audited(m, &req, || {
+                m.set_cpu(server, CpuAllocation::from_cores(cores))
+            }),
+            Self::Remote(l) => l.call(&req).map(drop),
         }
     }
 
@@ -425,7 +424,13 @@ impl Target {
         name: Option<&str>,
     ) -> Result<ServerSummary> {
         match self {
-            Self::Local(m) => m.import_existing(path, name),
+            Self::Local(m) => {
+                let req = Request::ImportExisting {
+                    path: path.to_path_buf(),
+                    name: name.map(str::to_owned),
+                };
+                audited(m, &req, || m.import_existing(path, name))
+            }
             Self::Remote(_) => Err(Error::Invalid(
                 tr!(
                     "l'import d'un dossier existant se fait depuis l'hôte lui-même",
