@@ -169,6 +169,20 @@ fn is_world(dir: &Path) -> bool {
             .is_ok_and(|m| m.is_file())
 }
 
+/// Dossier de dimension séparée d'un monde Paper (`world_nether` à côté de `world`).
+fn is_companion(server: &Path, name: &str) -> bool {
+    COMPANIONS.iter().any(|(suffix, _)| {
+        name.strip_suffix(suffix)
+            .is_some_and(|base| !base.is_empty() && is_world(&server.join(base)))
+    })
+}
+
+/// Monde à part entière du serveur : jamais la dimension Paper d'un autre monde, qu'on ne
+/// peut ni charger seule, ni supprimer sans abîmer son monde.
+fn own_world(server: &Path, name: &str) -> bool {
+    is_world(&server.join(name)) && !is_companion(server, name)
+}
+
 fn occupied(server: &Path, name: &str) -> bool {
     std::iter::once(String::new())
         .chain(COMPANIONS.iter().map(|(suffix, _)| (*suffix).to_owned()))
@@ -243,11 +257,7 @@ impl Manager {
                 continue;
             }
             // Dimension séparée d'un monde Paper : comptée avec lui.
-            let companion = COMPANIONS.iter().any(|(suffix, _)| {
-                name.strip_suffix(suffix)
-                    .is_some_and(|base| is_world(&entry.dir.join(base)))
-            });
-            if companion {
+            if is_companion(&entry.dir, &name) {
                 continue;
             }
             let size = std::iter::once(path.clone())
@@ -339,7 +349,7 @@ impl Manager {
     pub fn switch_world(&self, key: &str, name: &str) -> Result<()> {
         let (_, entry) = self.world_server(key)?;
         let name = checked_name(name)?;
-        if !is_world(&entry.dir.join(&name)) {
+        if !own_world(&entry.dir, &name) {
             return Err(Error::Invalid(trf!(
                 "« {name} » n'est pas un monde de ce serveur",
                 "“{name}” is not a world of this server"
@@ -365,7 +375,7 @@ impl Manager {
                 .into(),
             ));
         }
-        if !is_world(&entry.dir.join(&name)) {
+        if !own_world(&entry.dir, &name) {
             return Err(Error::Invalid(trf!(
                 "« {name} » n'est pas un monde de ce serveur",
                 "“{name}” is not a world of this server"
@@ -526,8 +536,7 @@ impl Manager {
     pub fn export_world(&self, key: &str, name: &str, step: &dyn Fn(&str)) -> Result<Manifest> {
         let (id, entry) = self.world_server(key)?;
         let name = checked_name(name)?;
-        let world = entry.dir.join(&name);
-        if !is_world(&world) {
+        if !own_world(&entry.dir, &name) {
             return Err(Error::Invalid(trf!(
                 "« {name} » n'est pas un monde de ce serveur",
                 "“{name}” is not a world of this server"

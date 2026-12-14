@@ -419,3 +419,14 @@ fn a_seed_ending_with_a_backslash_does_not_swallow_the_next_setting() {
     assert_eq!(props.get("level-type"), Some("minecraft:flat"));
     assert_eq!(props.get("generate-structures"), Some("false"));
 }
+
+#[test]
+fn a_paper_dimension_folder_is_never_used_deleted_or_exported_as_a_world() {
+    let (_root, m, dir) = server();
+    assert!(m.switch_world("test", "world_nether").is_err());
+    assert!(m.delete_world("test", "world_nether", &|_| {}).is_err());
+    assert!(m.export_world("test", "world_nether", &|_| {}).is_err());
+    assert!(dir.join("world_nether/DIM-1/region/r.0.0.mca").exists());
+    assert!(props(&dir).contains("motd=salut") && !props(&dir).contains("level-name"));
+    assert_eq!(m.backups("test").unwrap().len(), 0);
+}
