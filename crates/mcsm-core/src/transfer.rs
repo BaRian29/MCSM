@@ -39,6 +39,41 @@ pub(crate) fn file_sha256(path: &Path) -> Result<String> {
     }
 }
 
+/// Cadence des morceaux : l'hôte accepte 200 requêtes par 10 s dans une session, que
+/// l'interface partage avec ses rafraîchissements. Les transferts en gardent une marge.
+struct Pacer {
+    sent: std::collections::VecDeque<std::time::Instant>,
+}
+
+impl Pacer {
+    const LIMIT: usize = 150;
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+
+    const fn new() -> Self {
+        Self {
+            sent: std::collections::VecDeque::new(),
+        }
+    }
+
+    fn wait(&mut self) {
+        let now = std::time::Instant::now();
+        while self
+            .sent
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) >= Self::WINDOW)
+        {
+            self.sent.pop_front();
+        }
+        if self.sent.len() >= Self::LIMIT
+            && let Some(oldest) = self.sent.front()
+        {
+            std::thread::sleep(Self::WINDOW.saturating_sub(now.saturating_duration_since(*oldest)));
+            self.sent.pop_front();
+        }
+        self.sent.push_back(std::time::Instant::now());
+    }
+}
+
 /// Appel d'une opération sur l'hôte (ce PC ou un hôte distant).
 pub type Call<'a> = &'a dyn Fn(&crate::control::Request) -> Result<serde_json::Value>;
 
@@ -61,7 +96,9 @@ pub fn upload_file(call: Call<'_>, path: &Path, progress: &dyn Fn(u64, u64)) -> 
         .to_owned();
     let mut offset = 0u64;
     let mut buf = vec![0u8; CHUNK_SIZE];
+    let mut pacer = Pacer::new();
     while offset < size {
+        pacer.wait();
         let n = file.read(&mut buf).at(path)?;
         if n == 0 {
             break;
@@ -106,7 +143,9 @@ pub fn download_world(
         let mut out = std::fs::File::create(&part).at(&part)?;
         let mut digest = Sha256::new();
         let mut offset = 0u64;
+        let mut pacer = Pacer::new();
         while offset < manifest.size {
+            pacer.wait();
             let reply = call(&Request::ReadWorldExport {
                 server: server.to_owned(),
                 sha256: manifest.sha256.clone(),

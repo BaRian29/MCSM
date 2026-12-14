@@ -450,6 +450,16 @@ impl Link {
     /// # Errors
     /// Hôte injoignable ou erreur renvoyée.
     pub fn call_dedicated(&self, req: &Request) -> Result<Value> {
+        // Morceaux d'un transfert : courts et nombreux. Une connexion par morceau dépasserait
+        // vite la limite de l'hôte (20 nouvelles connexions par minute) : connexion partagée.
+        if matches!(
+            req,
+            Request::ReadMigration { .. }
+                | Request::ReadWorldExport { .. }
+                | Request::UploadChunk { .. }
+        ) {
+            return self.call(req);
+        }
         // Même délai de connexion que pour les lectures courtes. L'installation
         // peut ensuite attendre une autorisation ou télécharger plusieurs Gio.
         self.dedicated(req, Duration::from_secs(20), Duration::from_hours(2))
@@ -486,6 +496,9 @@ const fn safe_to_retry(req: &Request) -> bool {
             | Request::ListFiles { .. }
             | Request::ReadFile { .. }
             | Request::ReadMigration { .. }
+            // Lecture d'un morceau, et envoi d'un morceau : renvoyé, il n'est écrit qu'une fois.
+            | Request::ReadWorldExport { .. }
+            | Request::UploadChunk { .. }
             | Request::GetMetrics { .. }
             | Request::CpuTopology
             | Request::WhoAmI

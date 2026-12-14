@@ -1116,6 +1116,51 @@ mod tests {
     }
 
     #[test]
+    fn a_big_world_crosses_a_remote_link_without_hitting_the_connection_limit() {
+        use crate::control::Request;
+        let (root, m, dir) = crate::manager::tests::test_server();
+        std::fs::create_dir_all(dir.join("world/region")).unwrap();
+        std::fs::write(
+            dir.join("world/level.dat"),
+            crate::nbt::tests::level_dat("world", "1.21", 1, 1),
+        )
+        .unwrap();
+        // Données incompressibles : plus de morceaux que de connexions permises par minute.
+        let chunks = usize::try_from(MAX_CONNECTIONS_PER_MINUTE).unwrap() + 3;
+        let mut bytes = vec![0u8; chunks * crate::transfer::CHUNK_SIZE];
+        getrandom::fill(&mut bytes).unwrap();
+        std::fs::write(dir.join("world/region/r.0.0.mca"), &bytes).unwrap();
+        m.update_global(|g| g.remote.allow_files = true).unwrap();
+        let (listener, _client) = admin_client(&m);
+        let link = crate::remote::Link::new(Profile {
+            name: "test".into(),
+            address: listener.addr.to_string(),
+            fingerprint: listener.fingerprint.clone(),
+            token: "01".repeat(32),
+            role: None,
+        });
+        // Comme le PC et la ligne de commande : chaque appel passe par `call_dedicated`.
+        let call = |req: &Request| link.call_dedicated(req);
+        let dest = root.path().join("export.zip");
+        crate::transfer::download_world(&call, "test", "world", &dest, &|_, _| {}).unwrap();
+        let upload = crate::transfer::upload_file(&call, &dest, &|_, _| {}).unwrap();
+        let back: crate::manager::WorldInfo = serde_json::from_value(
+            call(&Request::ImportWorld {
+                server: "test".into(),
+                upload,
+                name: Some("retour".into()),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(back.name, "retour");
+        assert_eq!(
+            std::fs::read(dir.join("retour/region/r.0.0.mca")).unwrap(),
+            bytes
+        );
+    }
+
+    #[test]
     fn remote_actions_and_refusals_are_logged_with_the_code_and_address() {
         use crate::audit::{Origin, Query};
         let (_root, m, _) = crate::manager::tests::test_server();
