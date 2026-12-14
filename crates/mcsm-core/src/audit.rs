@@ -367,28 +367,46 @@ fn record_at(file: &Path, entry: &Entry) {
         LAST_PRUNE.store(now, Ordering::Relaxed);
         prune(file, now);
     }
-    let opened = std::fs::OpenOptions::new()
+    let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
-        .open(file);
-    if let Ok(mut f) = opened {
-        // Une seule écriture : en mode ajout, les lignes de plusieurs processus ne se
-        // mélangent pas.
-        let _ = f.write_all(&line);
+        .open(file)
+    else {
+        return;
+    };
+    // Le nettoyage réécrit le fichier sous verrou exclusif : attendre qu'il ait fini.
+    if f.lock_shared().is_err() {
+        return;
     }
+    // Une seule écriture : en mode ajout, les lignes de plusieurs processus ne se
+    // mélangent pas.
+    let _ = f.write_all(&line);
 }
 
 /// Retire les entrées de plus de 90 jours, puis les plus anciennes tant que le fichier
-/// dépasse la limite. Réécriture atomique (fichier temporaire puis renommage).
+/// dépasse la limite. Réécriture sur place sous verrou exclusif : les écritures (verrou
+/// partagé, voir `record_at`) attendent et ajoutent ensuite au même fichier, rien n'est perdu.
 fn prune(file: &Path, now: i64) {
-    let Ok(opened) = std::fs::File::open(file) else {
+    use std::io::{Seek as _, SeekFrom};
+    let Ok(mut opened) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(file)
+    else {
         return;
     };
+    if opened.lock().is_err() {
+        return;
+    }
     let oldest = now.saturating_sub(MAX_AGE_SECS);
-    let mut kept: Vec<String> = std::io::BufReader::new(opened)
+    let lines: Vec<String> = std::io::BufReader::new(&opened)
         .lines()
         .map_while(Result::ok)
+        .collect();
+    let read = lines.len();
+    let mut kept: Vec<String> = lines
+        .into_iter()
         .filter(|line| {
             // Une ligne illisible (fichier modifié à la main) est gardée telle quelle :
             // seul l'âge des entrées lisibles décide.
@@ -413,28 +431,18 @@ fn prune(file: &Path, now: i64) {
         })
         .count();
     kept.drain(..drop);
-    let tmp = file.with_extension("jsonl.tmp");
-    let written = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-        .and_then(|mut f| {
-            let mut text = kept.join("\n");
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            f.write_all(text.as_bytes())
-        });
-    match written {
-        Ok(()) => {
-            let _ = std::fs::rename(&tmp, file);
-        }
-        Err(_) => {
-            let _ = std::fs::remove_file(&tmp);
-        }
+    if kept.len() == read {
+        return;
     }
+    let mut text = kept.join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    // Au mieux : un journal qui ne peut pas être réduit continue simplement de grandir.
+    let _ = opened
+        .set_len(0)
+        .and_then(|()| opened.seek(SeekFrom::Start(0)))
+        .and_then(|_| opened.write_all(text.as_bytes()));
 }
 
 /// Filtre d'une lecture du journal.
@@ -681,6 +689,50 @@ mod tests {
             text.lines()
                 .all(|l| serde_json::from_str::<Entry>(l).is_ok())
         );
+    }
+
+    #[test]
+    fn no_line_is_lost_while_the_log_is_being_pruned() {
+        let (_dir, file) = temp();
+        LAST_PRUNE.store(jiff::Timestamp::now().as_second(), Ordering::Relaxed);
+        record_at(&file, &Entry::now(Origin::Cli, "backup", None, "départ"));
+        let start = std::sync::Arc::new(std::sync::Barrier::new(9));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let pruner = {
+            let (file, stop, start) = (
+                file.clone(),
+                std::sync::Arc::clone(&stop),
+                std::sync::Arc::clone(&start),
+            );
+            std::thread::spawn(move || {
+                start.wait();
+                while !stop.load(Ordering::Relaxed) {
+                    prune(&file, jiff::Timestamp::now().as_second());
+                }
+            })
+        };
+        let writers: Vec<_> = (0..8)
+            .map(|t| {
+                let (file, start) = (file.clone(), std::sync::Arc::clone(&start));
+                std::thread::spawn(move || {
+                    start.wait();
+                    for i in 0..300 {
+                        record_at(
+                            &file,
+                            &Entry::now(Origin::Cli, "backup", None, &format!("{t}-{i}")),
+                        );
+                        std::thread::sleep(std::time::Duration::from_micros(100));
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        stop.store(true, Ordering::Relaxed);
+        pruner.join().unwrap();
+        let count = std::fs::read_to_string(&file).unwrap().lines().count();
+        assert_eq!(count, 2401, "lignes perdues pendant le nettoyage");
     }
 
     #[test]
