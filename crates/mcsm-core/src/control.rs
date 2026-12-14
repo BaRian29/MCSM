@@ -351,6 +351,16 @@ pub enum Request {
     Identify {
         client: crate::audit::Caller,
     },
+    /// Explication du dernier plantage (causes reconnues, correctifs proposés).
+    CrashDiagnosis {
+        server: String,
+    },
+    /// Texte brut d'un rapport de plantage (le plus récent si `file` est absent).
+    CrashReport {
+        server: String,
+        #[serde(default)]
+        file: Option<String>,
+    },
     /// Journal des actions, du plus récent au plus ancien.
     ActionLog {
         #[serde(default)]
@@ -443,7 +453,9 @@ impl Request {
             | Self::InstallJava { .. }
             | Self::WhoAmI
             | Self::Identify { .. }
-            | Self::ActionLog { .. } => false,
+            | Self::ActionLog { .. }
+            | Self::CrashDiagnosis { .. }
+            | Self::CrashReport { .. } => false,
         }
     }
 
@@ -520,7 +532,9 @@ impl Request {
             | Self::InstallJava { .. }
             | Self::WhoAmI
             | Self::Identify { .. }
-            | Self::ActionLog { .. } => false,
+            | Self::ActionLog { .. }
+            | Self::CrashDiagnosis { .. }
+            | Self::CrashReport { .. } => false,
         }
     }
 
@@ -596,7 +610,9 @@ impl Request {
             | Self::ReleaseMigration { .. }
             | Self::WhoAmI
             | Self::Identify { .. }
-            | Self::ActionLog { .. } => Vec::new(),
+            | Self::ActionLog { .. }
+            | Self::CrashDiagnosis { .. }
+            | Self::CrashReport { .. } => Vec::new(),
         }
     }
 
@@ -670,7 +686,9 @@ impl Request {
             | Self::ReleaseMigration { .. }
             | Self::WhoAmI
             | Self::Identify { .. }
-            | Self::ActionLog { .. } => None,
+            | Self::ActionLog { .. }
+            | Self::CrashDiagnosis { .. }
+            | Self::CrashReport { .. } => None,
         }
     }
 }
@@ -1176,6 +1194,10 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
         }
         Request::WhoAmI => to_value(&crate::remote::Session::local()),
         Request::Identify { .. } => Ok(Value::Null),
+        Request::CrashDiagnosis { server } => to_value(&m.diagnose_crash(&server)?),
+        Request::CrashReport { server, file } => {
+            Ok(json!({"report": m.crash_report(&server, file.as_deref())?}))
+        }
         Request::ActionLog {
             server,
             origin,

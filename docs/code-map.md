@@ -19,6 +19,7 @@ for f in $(git ls-files 'crates/*.rs' | grep -v '/tests'); do printf '%5s %s —
   818 mcsm-core/src/backup.rs — Sauvegardes zip des serveurs (mondes + configuration, sans les bibliothèques).
    63 mcsm-core/src/console.rs — Historique partagé par le gestionnaire et les consoles de bureau et mobile.
  1357 mcsm-core/src/control.rs — Protocole de contrôle (JSON par ligne sur socket Unix) partagé par la GUI, la CLI et le serveur MCP.
+  758 mcsm-core/src/crash.rs — Explication des plantages : à partir du rapport de plantage, de la fin de la console et
   198 mcsm-core/src/error.rs — Erreurs du cœur MCSM.
   654 mcsm-core/src/files.rs — Accès aux fichiers d'un serveur, confiné à son dossier.
   131 mcsm-core/src/fsutil.rs — Écritures de fichiers sûres.
@@ -40,6 +41,7 @@ for f in $(git ls-files 'crates/*.rs' | grep -v '/tests'); do printf '%5s %s —
   290 mcsm-core/src/manager/catalog.rs — Création, import et suppression de serveurs.
   298 mcsm-core/src/manager/config.rs — EULA, propriétés et réglages des serveurs.
   962 mcsm-core/src/manager/content.rs — Mods et plugins.
+  317 mcsm-core/src/manager/crash_ops.rs — Plantages d'un serveur : diagnostic du dernier, rapport brut, plantages identiques à la suite.
   372 mcsm-core/src/manager/duplicate.rs — Copie d'un serveur sur ce même PC : nouveau nom, premier port libre, avec ou sans le monde.
   408 mcsm-core/src/manager/content/horizon_content.rs — Onglet Mods d'un serveur Horizon : registre officiel au lieu de Modrinth.
   276 mcsm-core/src/manager/content/rollback.rs — Une copie par mod mis à jour, hors du dossier parcouru par le chargeur.
@@ -118,6 +120,7 @@ for f in $(git ls-files 'crates/*.rs' | grep -v '/tests'); do printf '%5s %s —
 
 ```
   234 mcsm-widgets/src/action_log.rs — Journal des actions, commun au bureau et au téléphone : qui a fait quoi, d'où et quand.
+  267 mcsm-widgets/src/crash.rs — Explication d'un plantage, commune au bureau et au téléphone : causes reconnues,
   625 mcsm-widgets/src/files.rs — Fichiers d'un serveur : parcourir, lire, modifier, créer et supprimer, sur PC et téléphone.
    16 mcsm-widgets/src/lib.rs — Composants communs aux deux interfaces. Le client gère les requêtes en arrière-plan.
   393 mcsm-widgets/src/players.rs — Onglet commun au bureau et au téléphone.

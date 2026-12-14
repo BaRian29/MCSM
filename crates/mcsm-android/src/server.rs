@@ -217,6 +217,9 @@ pub struct ServerView {
     /// Suppression du serveur en cours de confirmation.
     delete: Option<DeleteForm>,
     duplicate: Option<DuplicateForm>,
+    crash: mcsm_widgets::CrashPanel,
+    /// Explication demandée alors que le serveur n'est pas marqué « planté ».
+    crash_open: bool,
     files: mcsm_widgets::Files,
     backup_state: crate::backups::State,
     schedule_state: crate::schedule::State,
@@ -246,6 +249,8 @@ impl ServerView {
             confirm: None,
             delete: None,
             duplicate: None,
+            crash: mcsm_widgets::CrashPanel::default(),
+            crash_open: false,
             files: mcsm_widgets::Files::default(),
             backup_state: crate::backups::State::default(),
             schedule_state: crate::schedule::State::default(),
@@ -632,7 +637,64 @@ fn command_input(
     out
 }
 
+/// Explication du plantage : d'office après un plantage, sur demande serveur arrêté.
+fn crash_card(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>, s: &ServerSummary) {
+    if !ops.supports("crash_diagnosis") {
+        return;
+    }
+    if s.state.is_alive() {
+        view.crash.invalidate();
+        view.crash_open = false;
+        return;
+    }
+    let crashed = matches!(s.state, mcsm_core::model::RunState::Crashed { .. });
+    if !crashed && !view.crash_open {
+        if ui
+            .add(theme::button(tr!(
+                "Analyser le dernier plantage",
+                "Analyse the last crash"
+            )))
+            .clicked()
+        {
+            view.crash_open = true;
+        }
+        return;
+    }
+    let link = ops.host.link();
+    let role = ops.role;
+    let can = move |op: &str| role.is_some_and(|r| r.allows_op(op));
+    let mut action = None;
+    theme::card()
+        .stroke(Stroke::new(1.0, theme::ERR))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            action = view
+                .crash
+                .show(ui, &s.id.0, &can, move |req| link.call_dedicated(&req));
+        });
+    ui.add_space(6.0);
+    match action {
+        Some(mcsm_widgets::CrashAction::Send(req, ok)) => {
+            ops.send(req, ok, Refresh::Content);
+            view.crash.invalidate();
+        }
+        Some(mcsm_widgets::CrashAction::Open(section)) => {
+            view.tab = match section {
+                mcsm_widgets::CrashSection::Config => Tab::Config,
+                mcsm_widgets::CrashSection::Content { query } => {
+                    view.search.query = query;
+                    Tab::Content
+                }
+                mcsm_widgets::CrashSection::Backups => Tab::Backups,
+                mcsm_widgets::CrashSection::Resources => Tab::Resources,
+            };
+        }
+        None => {}
+    }
+}
+
 fn console(view: &mut ServerView, ui: &mut egui::Ui, ops: &mut Ops<'_>, s: &ServerSummary) {
+    crash_card(view, ui, ops, s);
     let can_send = ops.can("send_command") && s.state.is_alive();
     let server = s.id.0.as_str();
     let is_hytale = s.flavor == FlavorKind::Hytale;

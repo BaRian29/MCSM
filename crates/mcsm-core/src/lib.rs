@@ -11,6 +11,7 @@ pub mod audit;
 pub mod backup;
 pub mod console;
 pub mod control;
+pub mod crash;
 pub mod error;
 pub mod files;
 pub mod fsutil;

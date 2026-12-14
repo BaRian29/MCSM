@@ -223,6 +223,54 @@ pub fn logs(target: &Target, server: &str, follow: bool) -> anyhow::Result<()> {
     }
 }
 
+/// `mcsm crash <serveur> [--report]`
+///
+/// # Errors
+/// Serveur inconnu, aucun rapport (`--report`), erreur de connexion.
+pub fn crash(target: &Target, server: &str, report: bool) -> anyhow::Result<()> {
+    if report {
+        let value = target.call(&Request::CrashReport {
+            server: server.to_owned(),
+            file: None,
+        })?;
+        let text = value
+            .get("report")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        for line in text.lines() {
+            println!("{}", terminal_safe(line));
+        }
+        return Ok(());
+    }
+    let value = target.call(&Request::CrashDiagnosis {
+        server: server.to_owned(),
+    })?;
+    let diagnosis: mcsm_core::crash::Diagnosis = serde_json::from_value(value)?;
+    println!("{}", terminal_safe(&diagnosis.headline()));
+    for cause in diagnosis.causes.iter().skip(1) {
+        println!(
+            "  · {} — {}",
+            terminal_safe(&cause.title),
+            terminal_safe(&cause.detail)
+        );
+    }
+    for cause in &diagnosis.causes {
+        for fix in &cause.fixes {
+            println!("  → {}", terminal_safe(&mcsm_core::crash::fix_label(fix)));
+        }
+    }
+    if let Some(name) = &diagnosis.report {
+        println!(
+            "{}",
+            trf!(
+                "Rapport : crash-reports/{name} (`mcsm crash {server} --report`)",
+                "Report: crash-reports/{name} (`mcsm crash {server} --report`)"
+            )
+        );
+    }
+    Ok(())
+}
+
 /// `mcsm duplicate <serveur> <nom> [--fresh-world]`
 ///
 /// # Errors

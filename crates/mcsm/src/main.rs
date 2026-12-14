@@ -110,7 +110,7 @@ fn cli() -> Command {
                 .about(tr!("Requête JSON brute du protocole de contrôle", "Raw JSON request of the control protocol"))
                 .arg(Arg::new("json").required(true)),
         )
-        .subcommands([backup_cmd(&server), schedule_cmd(&server), remote_cmd(), host_cmd(), log_cmd(), duplicate_cmd(&server)])
+        .subcommands([backup_cmd(&server), schedule_cmd(&server), remote_cmd(), host_cmd(), log_cmd(), duplicate_cmd(&server), crash_cmd(&server)])
 }
 
 fn duplicate_cmd(server: &impl Fn() -> Arg) -> Command {
@@ -132,6 +132,24 @@ fn duplicate_cmd(server: &impl Fn() -> Arg) -> Command {
                 .help(tr!(
                     "Sans le monde : la copie en génère un nouveau",
                     "Without the world: the copy generates a new one"
+                )),
+        )
+}
+
+fn crash_cmd(server: &impl Fn() -> Arg) -> Command {
+    Command::new("crash")
+        .about(tr!(
+            "Explique le dernier plantage d'un serveur",
+            "Explain a server's last crash"
+        ))
+        .arg(server())
+        .arg(
+            Arg::new("report")
+                .long("report")
+                .action(ArgAction::SetTrue)
+                .help(tr!(
+                    "Afficher le rapport de plantage brut",
+                    "Show the raw crash report"
                 )),
         )
 }
@@ -748,6 +766,7 @@ fn main() -> anyhow::Result<()> {
             &arg(m, "name"),
             m.get_flag("fresh-world"),
         ),
+        Some(("crash", m)) => cli::crash(&target()?, &arg(m, "server"), m.get_flag("report")),
         Some(("log", m)) => cli::action_log(
             &target()?,
             m.get_one::<String>("server").cloned(),

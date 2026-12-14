@@ -154,7 +154,7 @@ pub enum Role {
 }
 
 /// Opérations de consultation.
-const VIEW_OPS: [&str; 22] = [
+const VIEW_OPS: [&str; 23] = [
     "list_servers",
     "server_info",
     "get_logs",
@@ -178,6 +178,8 @@ const VIEW_OPS: [&str; 22] = [
     // Mesures et diagnostic du lag (lecture seule) ; choisir les cœurs reste Admin.
     "get_metrics",
     "cpu_topology",
+    // Explication d'un plantage, chemins de l'hôte masqués ; le rapport brut reste Admin.
+    "crash_diagnosis",
 ];
 
 /// Opérations d'exploitation (en plus de la consultation).
@@ -259,7 +261,7 @@ pub fn op_name(req: &Request) -> Option<String> {
 
 /// Fonctions annoncées par l'hôte dans la réponse à `who_am_i` : un client récent masque
 /// celles qu'un hôte plus ancien ne connaît pas, au lieu d'échouer sans explication.
-pub const FEATURES: [&str; 8] = [
+pub const FEATURES: [&str; 9] = [
     "players",
     "mod_updates",
     // Restaurer et supprimer une sauvegarde, rotation et sauvegarde à l'arrêt (1.1).
@@ -274,6 +276,8 @@ pub const FEATURES: [&str; 8] = [
     "action_log",
     // Copie d'un serveur sur le même PC (1.6).
     "duplicate",
+    // Explication des plantages (1.7).
+    "crash_diagnosis",
 ];
 
 /// Réponse de `who_am_i` : droits accordés et fonctions de l'hôte.
@@ -704,6 +708,10 @@ mod tests {
         assert!(!Role::Operator.allows_op("action_log") && Role::Admin.allows_op("action_log"));
         // Copier un serveur crée un serveur et prend de la place : Admin seulement.
         assert!(!Role::Operator.allows_op("duplicate_server"));
+        // Diagnostic d'un plantage pour tous ; rapport brut (chemins de l'hôte) : Admin.
+        assert!(
+            Role::Viewer.allows_op("crash_diagnosis") && !Role::Operator.allows_op("crash_report")
+        );
         // Ressources et diagnostic du lag pour tous ; choisir les cœurs : Admin seulement.
         assert!(Role::Viewer.allows_op("get_metrics") && Role::Viewer.allows_op("cpu_topology"));
         assert!(!Role::Operator.allows_op("set_cpu_cores"));

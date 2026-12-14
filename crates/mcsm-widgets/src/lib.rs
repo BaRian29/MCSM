@@ -2,6 +2,8 @@
 
 mod action_log;
 pub use action_log::ActionLog;
+mod crash;
+pub use crash::{CrashAction, CrashPanel, Section as CrashSection};
 mod files;
 pub use files::Files;
 mod task;

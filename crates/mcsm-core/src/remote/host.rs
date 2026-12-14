@@ -359,6 +359,20 @@ fn refused_command(command: &str, role: Role) -> Option<&'static str> {
     }
 }
 
+fn backup_too_soon() -> &'static str {
+    tr!(
+        "une sauvegarde de ce serveur date de moins de 10 minutes : réessaie plus tard (sans limite pour les codes Admin)",
+        "this server was backed up less than 10 minutes ago: try again later (no limit for Admin codes)"
+    )
+}
+
+fn migration_refused() -> &'static str {
+    tr!(
+        "l’hôte n’autorise pas le transfert de serveurs (Paramètres → Ce PC comme hôte)",
+        "the host does not allow server transfers (Settings → This PC as host)"
+    )
+}
+
 /// Motif de refus d'une requête distante, le cas échéant.
 fn refused_remotely(
     m: &Manager,
@@ -378,20 +392,14 @@ fn refused_remotely(
         Request::Backup { server } | Request::RunTask { server, .. }
             if role != Role::Admin && makes_backup(m, req) && recent_backup(m, server) =>
         {
-            Some(tr!(
-                "une sauvegarde de ce serveur date de moins de 10 minutes : réessaie plus tard (sans limite pour les codes Admin)",
-                "this server was backed up less than 10 minutes ago: try again later (no limit for Admin codes)"
-            ))
+            Some(backup_too_soon())
         }
         Request::PrepareMigration { .. }
         | Request::ReadMigration { .. }
         | Request::ReleaseMigration { .. }
             if !settings.allow_migration =>
         {
-            Some(tr!(
-                "l’hôte n’autorise pas le transfert de serveurs (Paramètres → Ce PC comme hôte)",
-                "the host does not allow server transfers (Settings → This PC as host)"
-            ))
+            Some(migration_refused())
         }
         r if r.is_file_op() && !settings.allow_files => Some(tr!(
             "l'hôte n'autorise pas l'accès aux fichiers à distance (Paramètres → Ce PC comme hôte)",
@@ -469,7 +477,9 @@ fn refused_remotely(
         | Request::InstallJava { .. }
         | Request::WhoAmI
         | Request::Identify { .. }
-        | Request::ActionLog { .. } => None,
+        | Request::ActionLog { .. }
+        | Request::CrashDiagnosis { .. }
+        | Request::CrashReport { .. } => None,
     }
 }
 

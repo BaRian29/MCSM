@@ -21,6 +21,7 @@ MCSM is a Linux desktop app (Rust, egui) that installs and runs game servers on 
 - [Scheduled tasks](#scheduled-tasks)
 - [Players](#players)
 - [Server files](#server-files)
+- [Crash explanation](#crash-explanation)
 - [Resources and lag diagnosis](#resources-and-lag-diagnosis)
 - [Remote access](#remote-access)
 - [Action log](#action-log)
@@ -47,6 +48,7 @@ MCSM is a Linux desktop app (Rust, egui) that installs and runs game servers on 
 - Scheduled restarts, backups and console commands.
 - Players: who is online, history, whitelist, operators, bans.
 - File browser and text editor confined to the server folder.
+- Crash explanation: the cause in plain words (Java, memory, missing dependency, faulty mod…) and a button to fix it.
 - Resources measured against what the server is allowed to use, with a lag diagnosis.
 - Remote access over TLS with per-device codes and three roles.
 - Action log: who started, stopped, changed or deleted what, from where and when.
@@ -238,6 +240,30 @@ mcsm schedule run <server> t2
 - A file changed since you opened it is not overwritten.
 - Remotely: editing needs an Admin code and the host's **Allow remote file editing** box.
 
+## Crash explanation
+
+After a crash, the console shows the likely cause and a box offers the fix. Server stopped: **Analyse the last crash**. On the command line: `mcsm crash <server> [--report]`.
+
+| Found | Fix offered |
+|---|---|
+| `UnsupportedClassVersionError` | install the right Java version |
+| `OutOfMemoryError`, memory that cannot be reserved | adjust memory |
+| `FAILED TO BIND TO PORT` | change port |
+| EULA not accepted | accept the EULA |
+| missing or wrong-version dependency (Fabric, Quilt, Forge, NeoForge) | search the dependency on Modrinth, or turn the mod off |
+| mod made for another Minecraft version | turn the mod off |
+| mod named in the report (mixin, `-- MOD x --`, `Mod File:`) | roll it back if it was just updated, or turn it off |
+| same mod installed twice | turn one of the files off |
+| mod for another loader (Fabric on Forge, mod on Paper…) | turn the file off |
+| server froze (watchdog) | lag diagnosis |
+| unreadable world | restore a backup |
+
+- Sources: the `crash-reports/` report of the last launch, the end of the console (or of `logs/latest.log`), mod metadata (`fabric.mod.json`, `quilt.mod.json`, `mods.toml`, `neoforge.mods.toml`, `plugin.yml`).
+- Nothing happens without a click: each fix asks for confirmation and keeps the role of its operation (turning a mod off: Admin).
+- 3 identical crashes in a row: automatic restart is paused. A manual start resets the count, as does a run of over 30 minutes.
+- Diagnosis visible to every role, without host paths. Raw report: Admin codes.
+- Unrecognised cause: the most telling error line is quoted.
+
 ## Resources and lag diagnosis
 
 Values are relative to what the server may use (its allowed cores and `-Xmx`), not to the whole machine.
@@ -410,6 +436,7 @@ mcsm cmd <server> say Hello
 mcsm logs <server> -f
 mcsm log [--server <server>] [--since 7d]
 mcsm duplicate <server> "<name>" [--fresh-world]
+mcsm crash <server> [--report]
 mcsm backup …  /  mcsm schedule …  /  mcsm host …  /  mcsm remote …
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless                   # host without window (systemctl --user enable --now mcsm-headless)

@@ -287,6 +287,20 @@ indique « Java N introuvable », avec l'accord de l'utilisateur.",
             schema(&json!({}), &[]),
         ),
         (
+            "crash_diagnosis",
+            "Explique le dernier plantage d'un serveur : causes reconnues (Java, mémoire, port, EULA, dépendance \
+             manquante, mod en cause, mod en double ou pour un autre chargeur, monde abîmé) et correctifs proposés.",
+            only_server(),
+        ),
+        (
+            "crash_report",
+            "Texte brut d'un rapport de plantage (`crash-reports/`), le plus récent si `file` est absent. 1 Mio au plus.",
+            schema(
+                &json!({"server": server_prop(), "file": {"type": "string"}}),
+                &["server"],
+            ),
+        ),
+        (
             "duplicate_server",
             "Copie un serveur sur ce PC, même s'il tourne (le monde est écrit avant la copie) : nouveau nom, port libre, \
              planning et redémarrage automatique coupés. `fresh_world` : sans le monde, qui sera régénéré. Identifiants \
@@ -528,10 +542,13 @@ impl Router {
 
 /// Outils dont la réponse contient du texte écrit par des tiers (chat des joueurs dans les
 /// logs, fichiers de mods, descriptions Modrinth) : une injection de consignes y est possible.
-const UNTRUSTED_OUTPUT: [&str; 7] = [
+const UNTRUSTED_OUTPUT: [&str; 9] = [
     "get_logs",
     // Noms de fichiers, de joueurs et messages d'erreur notés tels quels.
     "action_log",
+    // Rapports de plantage : messages des mods, chat cité dans les traces.
+    "crash_diagnosis",
+    "crash_report",
     "read_log_file",
     "send_command",
     "read_file",

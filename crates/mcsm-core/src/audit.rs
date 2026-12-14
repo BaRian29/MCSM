@@ -187,7 +187,7 @@ pub fn is_logged(op: &str) -> bool {
     !Role::Viewer.allows_op(op)
         && !matches!(
             op,
-            "read_migration" | "identify" | "action_log" | "clear_jobs" | "rescan"
+            "read_migration" | "identify" | "action_log" | "crash_report" | "clear_jobs" | "rescan"
         )
 }
 

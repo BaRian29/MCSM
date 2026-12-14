@@ -5,11 +5,82 @@ use std::time::Duration;
 
 use eframe::egui::{self, RichText, Stroke};
 use mcsm_core::logparse::{self, Level};
-use mcsm_core::model::{Game, ServerSummary, Stream};
+use mcsm_core::model::{Game, RunState, ServerSummary, Stream};
+use mcsm_widgets::{CrashAction, CrashSection};
 
-use super::{MAX_CONSOLE, ServerView};
+use super::{MAX_CONSOLE, ServerView, Tab};
 use crate::ui::hytale::{self};
 use crate::ui::{App, poller::ServerReads, theme};
+
+/// Fonction annoncée par les hôtes qui expliquent les plantages (voir `remote::FEATURES`).
+const CRASH_FEATURE: &str = "crash_diagnosis";
+
+/// Explication du plantage au-dessus de la console : d'office après un plantage, sur demande
+/// quand le serveur est arrêté.
+fn crash_card(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
+    if !app.supports(CRASH_FEATURE) {
+        return;
+    }
+    let crashed = matches!(s.state, RunState::Crashed { .. });
+    if s.state.is_alive() {
+        // Le prochain plantage sera relu.
+        app.server_view.crash.invalidate();
+        app.server_view.crash_open = false;
+        return;
+    }
+    if !crashed && !app.server_view.crash_open {
+        if ui
+            .small_button(tr!(
+                "🔎 Analyser le dernier plantage",
+                "🔎 Analyse the last crash"
+            ))
+            .clicked()
+        {
+            app.server_view.crash_open = true;
+        }
+        return;
+    }
+    let target = app.target.clone();
+    let session = app.session.clone();
+    let local = !app.target.is_remote();
+    let can = move |op: &str| local || session.as_ref().is_some_and(|s| s.grant.role.allows_op(op));
+    let mut action = None;
+    theme::card()
+        .stroke(Stroke::new(1.0, theme::ERR))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            action = app
+                .server_view
+                .crash
+                .show(ui, &s.id.0, &can, move |req| target.call(req));
+        });
+    ui.add_space(6.0);
+    match action {
+        Some(CrashAction::Send(req, ok)) => {
+            if matches!(req, mcsm_core::control::Request::InstallJava { .. }) {
+                app.target.spawn(req);
+                app.toast(ok);
+            } else {
+                let result = app.target.call(req);
+                app.report(ok, result);
+                app.server_view.invalidate();
+            }
+            app.server_view.crash.invalidate();
+        }
+        Some(CrashAction::Open(section)) => {
+            app.server_view.tab = match section {
+                CrashSection::Config => Tab::Config,
+                CrashSection::Content { query } => {
+                    app.server_view.query = query;
+                    Tab::Content
+                }
+                CrashSection::Backups => Tab::Backups,
+                CrashSection::Resources => Tab::Resources,
+            };
+        }
+        None => {}
+    }
+}
 
 pub(super) fn console(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
     if s.flavor.game() == Game::Hytale {
@@ -25,6 +96,7 @@ pub(super) fn console(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             "Command — e.g. auth status, help, op add <player>, stop"
         ),
     };
+    crash_card(app, ui, s);
     let can_send = app.can("send_command");
     let (view, source) = app.server_reads(&s.id);
     poll_logs(view, &source, ui.ctx());

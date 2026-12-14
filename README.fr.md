@@ -21,6 +21,7 @@ MCSM est une application Linux (Rust, egui) qui installe et fait tourner des ser
 - [Tâches planifiées](#tâches-planifiées)
 - [Joueurs](#joueurs)
 - [Fichiers des serveurs](#fichiers-des-serveurs)
+- [Explication des plantages](#explication-des-plantages)
 - [Ressources et diagnostic du lag](#ressources-et-diagnostic-du-lag)
 - [Accès à distance](#accès-à-distance)
 - [Journal des actions](#journal-des-actions)
@@ -47,6 +48,7 @@ MCSM est une application Linux (Rust, egui) qui installe et fait tourner des ser
 - Redémarrages, sauvegardes et commandes console planifiés.
 - Joueurs : qui est en ligne, historique, liste blanche, opérateurs, bannis.
 - Explorateur et éditeur de fichiers texte, limités au dossier du serveur.
+- Explication des plantages : cause en clair (Java, mémoire, dépendance manquante, mod en cause…) et bouton pour corriger.
 - Ressources rapportées à ce que le serveur a le droit d'utiliser, avec un diagnostic du lag.
 - Accès à distance en TLS, avec un code par appareil et trois rôles.
 - Journal des actions : qui a démarré, arrêté, modifié ou supprimé quoi, d'où et quand.
@@ -238,6 +240,30 @@ mcsm schedule run <serveur> t2
 - Un fichier modifié depuis son ouverture n'est pas écrasé.
 - À distance : modifier demande un code Admin et la case **Autoriser la modification des fichiers à distance** de l'hôte.
 
+## Explication des plantages
+
+Après un plantage, la console affiche la cause probable et un encadré propose le correctif. Serveur arrêté : **Analyser le dernier plantage**. En ligne de commande : `mcsm crash <serveur> [--report]`.
+
+| Repéré | Correctif proposé |
+|---|---|
+| `UnsupportedClassVersionError` | installer la bonne version de Java |
+| `OutOfMemoryError`, mémoire impossible à réserver | régler la mémoire |
+| `FAILED TO BIND TO PORT` | changer de port |
+| EULA non acceptée | accepter l'EULA |
+| dépendance manquante ou de mauvaise version (Fabric, Quilt, Forge, NeoForge) | chercher la dépendance sur Modrinth, ou désactiver le mod |
+| mod prévu pour une autre version de Minecraft | désactiver le mod |
+| mod nommé dans le rapport (mixin, `-- MOD x --`, `Mod File:`) | revenir à sa version d'avant s'il vient d'être mis à jour, ou le désactiver |
+| même mod installé deux fois | désactiver l'un des fichiers |
+| mod pour un autre chargeur (Fabric sur Forge, mod sur Paper…) | désactiver le fichier |
+| serveur bloqué (watchdog) | diagnostic du lag |
+| monde illisible | restaurer une sauvegarde |
+
+- Sources lues : le rapport de `crash-reports/` du dernier lancement, la fin de la console (ou de `logs/latest.log`), les métadonnées des mods (`fabric.mod.json`, `quilt.mod.json`, `mods.toml`, `neoforge.mods.toml`, `plugin.yml`).
+- Rien n'est fait sans clic : chaque correctif demande confirmation et garde le rôle de l'opération (désactiver un mod : Admin).
+- 3 plantages identiques à la suite : le redémarrage automatique est suspendu. Un démarrage à la main remet le compteur à zéro, comme une exécution de plus de 30 minutes.
+- Diagnostic visible par tous les rôles, sans les chemins de l'hôte. Rapport brut : codes Admin.
+- Cause non reconnue : la ligne d'erreur la plus parlante est citée.
+
 ## Ressources et diagnostic du lag
 
 Les valeurs sont rapportées à ce que le serveur peut utiliser (ses cœurs autorisés et son `-Xmx`), pas à toute la machine.
@@ -410,6 +436,7 @@ mcsm cmd <serveur> say Bonjour
 mcsm logs <serveur> -f
 mcsm log [--server <serveur>] [--since 7d]
 mcsm duplicate <serveur> "<nom>" [--fresh-world]
+mcsm crash <serveur> [--report]
 mcsm backup …  /  mcsm schedule …  /  mcsm host …  /  mcsm remote …
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless                   # hôte sans fenêtre (systemctl --user enable --now mcsm-headless)

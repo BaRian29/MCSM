@@ -546,7 +546,9 @@ impl Redaction {
             | Request::InstallJava { .. }
             | Request::WhoAmI
             | Request::Identify { .. }
-            | Request::ActionLog { .. } => Self::Generic,
+            | Request::ActionLog { .. }
+            | Request::CrashDiagnosis { .. }
+            | Request::CrashReport { .. } => Self::Generic,
         }
     }
 

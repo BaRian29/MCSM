@@ -350,3 +350,73 @@ fn the_action_log_names_servers_and_shows_refusals() {
         }
     ));
 }
+
+#[test]
+fn a_crash_fix_is_sent_only_after_confirmation_and_only_with_the_right_role() {
+    use crate::{CrashAction, CrashPanel, CrashSection};
+    use mcsm_core::crash::{Cause, Diagnosis, Fix, fix_label};
+    let diagnosis = Diagnosis {
+        report: None,
+        causes: vec![Cause {
+            key: "mod:sodium".into(),
+            title: "Un mod a planté".into(),
+            detail: "sodium".into(),
+            files: vec!["sodium.jar".into()],
+            fixes: vec![
+                Fix::DisableMod {
+                    file: "sodium.jar".into(),
+                },
+                Fix::Memory,
+            ],
+        }],
+        summary: None,
+    };
+    let value = serde_json::to_value(&diagnosis).unwrap();
+    let disable = fix_label(&Fix::DisableMod {
+        file: "sodium.jar".into(),
+    });
+    let memory = fix_label(&Fix::Memory);
+    for admin in [true, false] {
+        let ctx = Context::default();
+        let mut panel = CrashPanel::default();
+        let actions = std::cell::RefCell::new(Vec::new());
+        let can = move |_: &str| admin;
+        let mut render = |ui: &mut egui::Ui| {
+            let value = value.clone();
+            if let Some(a) = panel.show(ui, "test", &can, move |_| Ok(value.clone())) {
+                actions.borrow_mut().push(a);
+            }
+        };
+        for _ in 0..200 {
+            let labels = frame(&ctx, Vec::new(), &mut render);
+            if labels.iter().any(|(t, _)| *t == disable) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        tap(&ctx, &disable, &mut render);
+        let confirm = tr!("Confirmer", "Confirm");
+        let asked = frame(&ctx, Vec::new(), &mut render)
+            .iter()
+            .any(|(t, _)| t == confirm);
+        assert_eq!(asked, admin);
+        if admin {
+            assert!(actions.borrow().is_empty(), "rien avant la confirmation");
+            tap(&ctx, confirm, &mut render);
+        }
+        tap(&ctx, &memory, &mut render);
+        let expected_send = Request::SetContentEnabled {
+            server: "test".into(),
+            file: "sodium.jar".into(),
+            enabled: false,
+        };
+        drop(render);
+        let actions = actions.into_inner();
+        let sent = actions
+            .iter()
+            .filter(|a| matches!(a, CrashAction::Send(r, _) if *r == expected_send))
+            .count();
+        assert_eq!(sent, usize::from(admin), "admin={admin}");
+        assert!(actions.contains(&CrashAction::Open(CrashSection::Config)));
+    }
+}

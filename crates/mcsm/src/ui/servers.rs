@@ -70,6 +70,10 @@ pub struct ServerView {
     files: mcsm_widgets::Files,
     /// Fenêtre « Dupliquer » ouverte.
     duplicate: Option<duplicate::Form>,
+    /// Explication du dernier plantage.
+    crash: mcsm_widgets::CrashPanel,
+    /// Explication demandée alors que le serveur n'est pas marqué « planté ».
+    crash_open: bool,
 }
 
 impl ServerView {
