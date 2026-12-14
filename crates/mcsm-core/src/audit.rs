@@ -187,7 +187,16 @@ pub fn is_logged(op: &str) -> bool {
     !Role::Viewer.allows_op(op)
         && !matches!(
             op,
-            "read_migration" | "identify" | "action_log" | "crash_report" | "clear_jobs" | "rescan"
+            "read_migration"
+                | "identify"
+                | "action_log"
+                | "crash_report"
+                | "upload_begin"
+                | "upload_chunk"
+                | "read_world_export"
+                | "release_world_export"
+                | "clear_jobs"
+                | "rescan"
         )
 }
 
@@ -228,6 +237,8 @@ pub fn describe(req: &Request) -> Option<Described> {
             Some(server),
             command.split_whitespace().next().unwrap_or_default(),
         ),
+        // Morceaux d'un envoi : jamais notés, ni recopiés pour rien.
+        Request::UploadChunk { .. } => return None,
         other => generic(other)?,
     };
     is_logged(&described.op).then_some(described)
@@ -500,6 +511,11 @@ pub fn op_label(op: &str) -> String {
         "set_schedule" => tr!("Planning modifié", "Schedule changed"),
         "import_existing" => tr!("Serveur importé", "Server imported"),
         "duplicate_server" => tr!("Serveur dupliqué", "Server duplicated"),
+        "create_world" => tr!("Nouveau monde", "New world"),
+        "switch_world" => tr!("Monde changé", "World switched"),
+        "delete_world" => tr!("Monde supprimé", "World deleted"),
+        "import_world" | "import_world_file" => tr!("Monde importé", "World imported"),
+        "export_world" => tr!("Monde exporté", "World exported"),
         "import_modpack" | "import_mrpack_data" => {
             tr!("Modpack importé", "Modpack imported")
         }

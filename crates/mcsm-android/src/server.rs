@@ -82,6 +82,7 @@ enum Tab {
     Content,
     Backups,
     Schedule,
+    Worlds,
     Files,
 }
 
@@ -105,7 +106,7 @@ fn burger(ui: &mut egui::Ui) -> egui::Response {
 }
 
 /// Menu des sections du serveur ; renvoie la section choisie.
-fn section_menu(ui: &mut egui::Ui, current: Tab) -> Option<Tab> {
+fn section_menu(ui: &mut egui::Ui, current: Tab, worlds: bool) -> Option<Tab> {
     let button = burger(ui).on_hover_text("Sections");
     egui::Popup::menu(&button)
         .width(230.0)
@@ -113,6 +114,7 @@ fn section_menu(ui: &mut egui::Ui, current: Tab) -> Option<Tab> {
             ui.spacing_mut().button_padding = egui::vec2(14.0, 10.0);
             Tab::ALL
                 .into_iter()
+                .filter(|tab| worlds || *tab != Tab::Worlds)
                 .filter(|tab| {
                     let selected = *tab == current;
                     let text = RichText::new(tab.label()).size(17.0).color(if selected {
@@ -132,7 +134,7 @@ fn section_menu(ui: &mut egui::Ui, current: Tab) -> Option<Tab> {
 }
 
 impl Tab {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Console,
         Self::Players,
         Self::Resources,
@@ -140,6 +142,7 @@ impl Tab {
         Self::Content,
         Self::Backups,
         Self::Schedule,
+        Self::Worlds,
         Self::Files,
     ];
 
@@ -152,6 +155,7 @@ impl Tab {
             Self::Content => "Mods",
             Self::Backups => tr!("Sauvegardes", "Backups"),
             Self::Schedule => tr!("Planning", "Schedule"),
+            Self::Worlds => tr!("Mondes", "Worlds"),
             Self::Files => tr!("Fichiers", "Files"),
         }
     }
@@ -208,6 +212,8 @@ pub struct ServerView {
     updates: mcsm_widgets::Updates,
     search: Search,
     backups: Live<Vec<BackupInfo>>,
+    worlds: Live<Vec<mcsm_core::manager::WorldInfo>>,
+    worlds_state: crate::worlds::State,
     schedule: Live<mcsm_core::manager::ScheduleView>,
     metrics: Live<ServerMetrics>,
     topology: Live<Vec<CpuInfo>>,
@@ -241,6 +247,8 @@ impl ServerView {
             updates: mcsm_widgets::Updates::default(),
             search: Search::default(),
             backups: Live::every(Duration::from_secs(15)),
+            worlds: Live::every(Duration::from_secs(15)),
+            worlds_state: crate::worlds::State::default(),
             schedule: Live::every(Duration::from_secs(10)),
             // L'hôte échantillonne toutes les 2 s.
             metrics: Live::every(Duration::from_secs(2)),
@@ -268,6 +276,7 @@ impl ServerView {
             Refresh::State | Refresh::Servers | Refresh::Removed => {}
             Refresh::Content => self.content.invalidate(),
             Refresh::Backups => self.backups.invalidate(),
+            Refresh::Worlds => self.worlds.invalidate(),
             Refresh::Schedule => self.schedule.invalidate(),
             Refresh::Resources => {
                 self.metrics.invalidate();
@@ -325,6 +334,11 @@ impl ServerView {
                 self.schedule
                     .tick(ctx, move || h.call(&Request::ListSchedule { server }));
             }
+            Tab::Worlds => {
+                let (h, server) = (host.clone(), self.id.clone());
+                self.worlds
+                    .tick(ctx, move || h.call(&Request::ListWorlds { server }));
+            }
         }
     }
 
@@ -378,14 +392,13 @@ impl Console {
     }
 }
 
-/// Affiche la page. `summary` : dernière entrée de la liste (avant que le détail n'arrive).
-pub fn show(
+/// Bandeau du haut : menu des sections et section affichée.
+fn nav_bar(
     view: &mut ServerView,
     ui: &mut egui::Ui,
-    ops: &mut Ops<'_>,
+    ops: &Ops<'_>,
     summary: Option<&ServerSummary>,
 ) {
-    view.tick(ops.ctx, ops.host);
     egui::Panel::top("server_nav")
         .frame(
             egui::Frame::new()
@@ -399,7 +412,11 @@ pub fn show(
         )
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                if let Some(tab) = section_menu(ui, view.tab) {
+                let worlds = summary.is_some_and(|s| {
+                    s.flavor.game() == mcsm_core::model::Game::Minecraft
+                        && s.flavor != FlavorKind::Horizon
+                }) && ops.supports("worlds");
+                if let Some(tab) = section_menu(ui, view.tab, worlds) {
                     view.tab = tab;
                 }
                 ui.label(
@@ -410,6 +427,17 @@ pub fn show(
                 );
             });
         });
+}
+
+/// Affiche la page. `summary` : dernière entrée de la liste (avant que le détail n'arrive).
+pub fn show(
+    view: &mut ServerView,
+    ui: &mut egui::Ui,
+    ops: &mut Ops<'_>,
+    summary: Option<&ServerSummary>,
+) {
+    view.tick(ops.ctx, ops.host);
+    nav_bar(view, ui, ops, summary);
     egui::CentralPanel::default()
         .frame(
             egui::Frame::new()
@@ -467,6 +495,15 @@ pub fn show(
                         running: summary.state.is_alive(),
                     };
                     crate::backups::show(ui, ops, &tab, &mut view.backup_state);
+                }
+                Tab::Worlds => {
+                    let tab = crate::worlds::Tab {
+                        server: &view.id,
+                        list: view.worlds.value().map(Vec::as_slice),
+                        error: view.worlds.error().map(String::as_str),
+                        running: summary.state.is_alive(),
+                    };
+                    crate::worlds::show(ui, ops, &tab, &mut view.worlds_state);
                 }
                 Tab::Schedule => {
                     let tab = crate::schedule::Tab {

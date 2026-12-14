@@ -361,6 +361,71 @@ pub enum Request {
         #[serde(default)]
         file: Option<String>,
     },
+    /// Mondes d'un serveur Minecraft Java.
+    ListWorlds {
+        server: String,
+    },
+    /// Prépare un nouveau monde (serveur arrêté), généré au prochain démarrage.
+    CreateWorld {
+        server: String,
+        name: String,
+        #[serde(default)]
+        seed: Option<String>,
+        #[serde(default)]
+        level_type: Option<crate::manager::LevelType>,
+        #[serde(default)]
+        structures: Option<bool>,
+    },
+    /// Monde chargé au démarrage (serveur arrêté).
+    SwitchWorld {
+        server: String,
+        name: String,
+    },
+    /// Supprime un monde qui n'est pas actif, après une sauvegarde complète.
+    DeleteWorld {
+        server: String,
+        name: String,
+    },
+    /// Ouvre l'envoi d'un fichier par morceaux (monde à importer).
+    UploadBegin {
+        size: u64,
+    },
+    /// Morceau d'un envoi, à l'octet `offset`.
+    UploadChunk {
+        id: String,
+        offset: u64,
+        data_b64: String,
+    },
+    /// Importe le monde d'un envoi terminé.
+    ImportWorld {
+        server: String,
+        upload: String,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Importe un monde depuis un zip ou un dossier de l'hôte (jamais à distance).
+    ImportWorldFile {
+        server: String,
+        path: PathBuf,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Archive un monde au format solo et renvoie son manifeste.
+    ExportWorld {
+        server: String,
+        name: String,
+    },
+    /// Morceau d'un monde exporté (base64).
+    ReadWorldExport {
+        server: String,
+        sha256: String,
+        offset: u64,
+    },
+    /// Libère un monde exporté.
+    ReleaseWorldExport {
+        server: String,
+        sha256: String,
+    },
     /// Journal des actions, du plus récent au plus ancien.
     ActionLog {
         #[serde(default)]
@@ -394,6 +459,14 @@ impl Request {
             | Self::PrepareMigration { .. }
             | Self::ReadMigration { .. }
             | Self::ReleaseMigration { .. }
+            // Un monde entier entre ou sort de l'hôte.
+            | Self::UploadBegin { .. }
+            | Self::UploadChunk { .. }
+            | Self::ImportWorld { .. }
+            | Self::ImportWorldFile { .. }
+            | Self::ExportWorld { .. }
+            | Self::ReadWorldExport { .. }
+            | Self::ReleaseWorldExport { .. }
             // Un .jar déposé dans mods/ est du code exécuté par le serveur.
             | Self::AddContentFile { .. } => true,
             Self::ListServers
@@ -455,7 +528,11 @@ impl Request {
             | Self::Identify { .. }
             | Self::ActionLog { .. }
             | Self::CrashDiagnosis { .. }
-            | Self::CrashReport { .. } => false,
+            | Self::CrashReport { .. }
+            | Self::ListWorlds { .. }
+            | Self::CreateWorld { .. }
+            | Self::SwitchWorld { .. }
+            | Self::DeleteWorld { .. } => false,
         }
     }
 
@@ -534,7 +611,18 @@ impl Request {
             | Self::Identify { .. }
             | Self::ActionLog { .. }
             | Self::CrashDiagnosis { .. }
-            | Self::CrashReport { .. } => false,
+            | Self::CrashReport { .. }
+            | Self::ListWorlds { .. }
+            | Self::CreateWorld { .. }
+            | Self::SwitchWorld { .. }
+            | Self::DeleteWorld { .. }
+            | Self::UploadBegin { .. }
+            | Self::UploadChunk { .. }
+            | Self::ImportWorld { .. }
+            | Self::ImportWorldFile { .. }
+            | Self::ExportWorld { .. }
+            | Self::ReadWorldExport { .. }
+            | Self::ReleaseWorldExport { .. } => false,
         }
     }
 
@@ -612,7 +700,18 @@ impl Request {
             | Self::Identify { .. }
             | Self::ActionLog { .. }
             | Self::CrashDiagnosis { .. }
-            | Self::CrashReport { .. } => Vec::new(),
+            | Self::CrashReport { .. }
+            | Self::ListWorlds { .. }
+            | Self::CreateWorld { .. }
+            | Self::SwitchWorld { .. }
+            | Self::DeleteWorld { .. }
+            | Self::UploadBegin { .. }
+            | Self::UploadChunk { .. }
+            | Self::ImportWorld { .. }
+            | Self::ImportWorldFile { .. }
+            | Self::ExportWorld { .. }
+            | Self::ReadWorldExport { .. }
+            | Self::ReleaseWorldExport { .. } => Vec::new(),
         }
     }
 
@@ -688,7 +787,18 @@ impl Request {
             | Self::Identify { .. }
             | Self::ActionLog { .. }
             | Self::CrashDiagnosis { .. }
-            | Self::CrashReport { .. } => None,
+            | Self::CrashReport { .. }
+            | Self::ListWorlds { .. }
+            | Self::CreateWorld { .. }
+            | Self::SwitchWorld { .. }
+            | Self::DeleteWorld { .. }
+            | Self::UploadBegin { .. }
+            | Self::UploadChunk { .. }
+            | Self::ImportWorld { .. }
+            | Self::ImportWorldFile { .. }
+            | Self::ExportWorld { .. }
+            | Self::ReadWorldExport { .. }
+            | Self::ReleaseWorldExport { .. } => None,
         }
     }
 }
@@ -1194,6 +1304,71 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
         }
         Request::WhoAmI => to_value(&crate::remote::Session::local()),
         Request::Identify { .. } => Ok(Value::Null),
+        Request::ListWorlds { server } => to_value(&m.list_worlds(&server)?),
+        Request::CreateWorld {
+            server,
+            name,
+            seed,
+            level_type,
+            structures,
+        } => {
+            let spec = crate::manager::NewWorld {
+                name,
+                seed,
+                level_type,
+                structures,
+            };
+            m.create_world(&server, &spec)?;
+            Ok(json!({"created": spec.name}))
+        }
+        Request::SwitchWorld { server, name } => {
+            m.switch_world(&server, &name)?;
+            Ok(json!({"active": name}))
+        }
+        Request::DeleteWorld { server, name } => {
+            let backup = m.tracked(
+                trf!("Suppression du monde {name}", "Deleting world {name}"),
+                |step| m.delete_world(&server, &name, step),
+            )?;
+            Ok(json!({"deleted": name, "backup": backup}))
+        }
+        Request::UploadBegin { size } => Ok(json!({"id": m.upload_begin(size)?})),
+        Request::UploadChunk {
+            id,
+            offset,
+            data_b64,
+        } => to_value(&m.upload_chunk(&id, offset, &data_b64)?),
+        Request::ImportWorld {
+            server,
+            upload,
+            name,
+        } => to_value(&m.tracked(
+            trf!(
+                "Import d'un monde dans {server}",
+                "Importing a world into {server}"
+            ),
+            |step| m.import_world_upload(&server, &upload, name.as_deref(), step),
+        )?),
+        Request::ImportWorldFile { server, path, name } => to_value(&m.tracked(
+            trf!(
+                "Import d'un monde dans {server}",
+                "Importing a world into {server}"
+            ),
+            |step| m.import_world_file(&server, &path, name.as_deref(), step),
+        )?),
+        Request::ExportWorld { server, name } => to_value(&m.tracked(
+            trf!("Export du monde {name}", "Exporting world {name}"),
+            |step| m.export_world(&server, &name, step),
+        )?),
+        Request::ReadWorldExport {
+            server,
+            sha256,
+            offset,
+        } => Ok(json!({"data": m.read_world_export(&server, &sha256, offset)?})),
+        Request::ReleaseWorldExport { server, sha256 } => {
+            m.release_world_export(&server, &sha256)?;
+            Ok(json!({"released": sha256}))
+        }
         Request::CrashDiagnosis { server } => to_value(&m.diagnose_crash(&server)?),
         Request::CrashReport { server, file } => {
             Ok(json!({"report": m.crash_report(&server, file.as_deref())?}))

@@ -154,7 +154,7 @@ pub enum Role {
 }
 
 /// Opérations de consultation.
-const VIEW_OPS: [&str; 23] = [
+const VIEW_OPS: [&str; 24] = [
     "list_servers",
     "server_info",
     "get_logs",
@@ -180,6 +180,8 @@ const VIEW_OPS: [&str; 23] = [
     "cpu_topology",
     // Explication d'un plantage, chemins de l'hôte masqués ; le rapport brut reste Admin.
     "crash_diagnosis",
+    // Mondes d'un serveur (les modifier, importer ou exporter : Admin).
+    "list_worlds",
 ];
 
 /// Opérations d'exploitation (en plus de la consultation).
@@ -261,7 +263,7 @@ pub fn op_name(req: &Request) -> Option<String> {
 
 /// Fonctions annoncées par l'hôte dans la réponse à `who_am_i` : un client récent masque
 /// celles qu'un hôte plus ancien ne connaît pas, au lieu d'échouer sans explication.
-pub const FEATURES: [&str; 9] = [
+pub const FEATURES: [&str; 10] = [
     "players",
     "mod_updates",
     // Restaurer et supprimer une sauvegarde, rotation et sauvegarde à l'arrêt (1.1).
@@ -278,6 +280,8 @@ pub const FEATURES: [&str; 9] = [
     "duplicate",
     // Explication des plantages (1.7).
     "crash_diagnosis",
+    // Gestion des mondes (1.7).
+    "worlds",
 ];
 
 /// Réponse de `who_am_i` : droits accordés et fonctions de l'hôte.
@@ -712,6 +716,18 @@ mod tests {
         assert!(
             Role::Viewer.allows_op("crash_diagnosis") && !Role::Operator.allows_op("crash_report")
         );
+        // Mondes : lister pour tous ; créer, changer, importer, exporter, supprimer : Admin.
+        assert!(Role::Viewer.allows_op("list_worlds"));
+        for op in [
+            "create_world",
+            "switch_world",
+            "delete_world",
+            "import_world",
+            "export_world",
+            "upload_chunk",
+        ] {
+            assert!(!Role::Operator.allows_op(op), "{op}");
+        }
         // Ressources et diagnostic du lag pour tous ; choisir les cœurs : Admin seulement.
         assert!(Role::Viewer.allows_op("get_metrics") && Role::Viewer.allows_op("cpu_topology"));
         assert!(!Role::Operator.allows_op("set_cpu_cores"));

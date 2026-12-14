@@ -373,46 +373,10 @@ fn migration_refused() -> &'static str {
     )
 }
 
-/// Motif de refus d'une requête distante, le cas échéant.
-fn refused_remotely(
-    m: &Manager,
-    settings: &HostSettings,
-    req: &Request,
-    role: Role,
-) -> Option<&'static str> {
+/// Liste exhaustive : toute nouvelle requête doit être examinée pour l'accès distant. Les
+/// cas particuliers sont traités dans [`refused_remotely`] ; les autres n'ont pas de refus propre.
+const fn examined(req: &Request) {
     match req {
-        Request::ImportExisting { .. } => Some(tr!(
-            "opération réservée à l'hôte",
-            "operation reserved to the host"
-        )),
-        Request::SendCommand { command, .. } => refused_command(command, role),
-        // Un code Opérateur divulgué pourrait sinon enchaîner les sauvegardes jusqu'à remplir
-        // le disque (la limite des 2 Gio libres protège le système, pas le reste du disque).
-        // Même limite pour une sauvegarde planifiée lancée à la main.
-        Request::Backup { server } | Request::RunTask { server, .. }
-            if role != Role::Admin && makes_backup(m, req) && recent_backup(m, server) =>
-        {
-            Some(backup_too_soon())
-        }
-        Request::PrepareMigration { .. }
-        | Request::ReadMigration { .. }
-        | Request::ReleaseMigration { .. }
-            if !settings.allow_migration =>
-        {
-            Some(migration_refused())
-        }
-        r if r.is_file_op() && !settings.allow_files => Some(tr!(
-            "l'hôte n'autorise pas l'accès aux fichiers à distance (Paramètres → Ce PC comme hôte)",
-            "the host does not allow remote file access (Settings → This PC as host)"
-        )),
-        // Un chemin Java arbitraire permettrait d'exécuter n'importe quel programme sur l'hôte.
-        Request::UpdateSettings {
-            java_path: Some(p), ..
-        } if !p.as_os_str().is_empty() && !m.javas().iter().any(|j| &j.path == p) => Some(tr!(
-            "à distance, java_path doit être une JVM détectée sur l'hôte (voir list_java)",
-            "remotely, java_path must be a JVM detected on the host (see list_java)"
-        )),
-        // Liste exhaustive : toute nouvelle requête doit être examinée pour l'accès distant.
         Request::ListServers
         | Request::ServerInfo { .. }
         | Request::StartServer { .. }
@@ -479,7 +443,64 @@ fn refused_remotely(
         | Request::Identify { .. }
         | Request::ActionLog { .. }
         | Request::CrashDiagnosis { .. }
-        | Request::CrashReport { .. } => None,
+        | Request::CrashReport { .. }
+        | Request::ListWorlds { .. }
+        | Request::CreateWorld { .. }
+        | Request::SwitchWorld { .. }
+        | Request::DeleteWorld { .. }
+        | Request::UploadBegin { .. }
+        | Request::UploadChunk { .. }
+        | Request::ImportWorld { .. }
+        | Request::ExportWorld { .. }
+        | Request::ReadWorldExport { .. }
+        | Request::ReleaseWorldExport { .. }
+        | Request::ImportExisting { .. }
+        | Request::ImportWorldFile { .. }
+        | Request::SendCommand { .. } => {}
+    }
+}
+
+/// Motif de refus d'une requête distante, le cas échéant.
+fn refused_remotely(
+    m: &Manager,
+    settings: &HostSettings,
+    req: &Request,
+    role: Role,
+) -> Option<&'static str> {
+    examined(req);
+    match req {
+        Request::ImportExisting { .. } | Request::ImportWorldFile { .. } => Some(tr!(
+            "opération réservée à l'hôte",
+            "operation reserved to the host"
+        )),
+        Request::SendCommand { command, .. } => refused_command(command, role),
+        // Un code Opérateur divulgué pourrait sinon enchaîner les sauvegardes jusqu'à remplir
+        // le disque (la limite des 2 Gio libres protège le système, pas le reste du disque).
+        // Même limite pour une sauvegarde planifiée lancée à la main.
+        Request::Backup { server } | Request::RunTask { server, .. }
+            if role != Role::Admin && makes_backup(m, req) && recent_backup(m, server) =>
+        {
+            Some(backup_too_soon())
+        }
+        Request::PrepareMigration { .. }
+        | Request::ReadMigration { .. }
+        | Request::ReleaseMigration { .. }
+            if !settings.allow_migration =>
+        {
+            Some(migration_refused())
+        }
+        r if r.is_file_op() && !settings.allow_files => Some(tr!(
+            "l'hôte n'autorise pas l'accès aux fichiers à distance (Paramètres → Ce PC comme hôte)",
+            "the host does not allow remote file access (Settings → This PC as host)"
+        )),
+        // Un chemin Java arbitraire permettrait d'exécuter n'importe quel programme sur l'hôte.
+        Request::UpdateSettings {
+            java_path: Some(p), ..
+        } if !p.as_os_str().is_empty() && !m.javas().iter().any(|j| &j.path == p) => Some(tr!(
+            "à distance, java_path doit être une JVM détectée sur l'hôte (voir list_java)",
+            "remotely, java_path must be a JVM detected on the host (see list_java)"
+        )),
+        _ => None,
     }
 }
 

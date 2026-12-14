@@ -28,13 +28,18 @@ impl Manager {
     /// La clé fournie par le client n'entre jamais dans un chemin. Deux serveurs
     /// de même nom sur des disques différents ne partagent pas leurs instantanés.
     fn transfer_cache(&self, key: &str) -> Result<(ServerId, PathBuf)> {
+        self.snapshot_cache(key, "migration")
+    }
+
+    /// Cache privé des instantanés d'un serveur (`<prefix>-<empreinte du dossier>`).
+    pub(super) fn snapshot_cache(&self, key: &str, prefix: &str) -> Result<(ServerId, PathBuf)> {
         // Ne pas recopier la configuration et le planning à chaque morceau.
         let (id, source) = lock(&self.registry)
             .resolve(key)
             .map(|(id, entry)| (id.clone(), entry.dir.clone()))?;
         let path = source.canonicalize().at(&source)?;
         let hash = http::to_hex(&Sha256::digest(path.as_os_str().as_encoded_bytes()));
-        let dir = self.paths.cache_dir.join(format!("migration-{hash}"));
+        let dir = self.paths.cache_dir.join(format!("{prefix}-{hash}"));
         match dir.symlink_metadata() {
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 fs::DirBuilder::new().mode(0o700).create(&dir).at(&dir)?;
@@ -66,57 +71,71 @@ impl Manager {
             "Calcul de l'empreinte du serveur",
             "Hashing the server snapshot"
         ));
-        let manifest = Manifest {
-            size: tmp.metadata().at(&tmp)?.len(),
-            sha256: file_sha256(&tmp)?,
-        };
-        let dest = snapshot(&dir, &manifest.sha256)?;
-        tmp.persist(&dest).map_err(|e| e.error).at(&dest)?;
-        // Une seule copie par serveur, y compris si un client n'a pas pu la libérer.
-        for item in dir.read_dir().at(&dir)? {
-            let path = item.at(&dir)?.path();
-            if path != dest && path.extension().is_some_and(|ext| ext == "zip") {
-                fsutil::remove_leftover(&path);
-            }
-        }
-        Ok(manifest)
+        publish_snapshot(&dir, tmp)
     }
 
     pub(crate) fn read_migration(&self, key: &str, sha256: &str, offset: u64) -> Result<String> {
         let (_, dir) = self.transfer_cache(key)?;
-        let path = snapshot(&dir, sha256)?;
-        if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
-            return Err(Error::Invalid(
-                tr!(
-                    "instantané absent sur l'hôte, relance le transfert",
-                    "snapshot missing on the host, start a new transfer"
-                )
-                .into(),
-            ));
-        }
-        let mut file = File::open(&path).at(&path)?;
-        let remaining = file.metadata().at(&path)?.len().saturating_sub(offset);
-        if remaining == 0 {
-            return Err(Error::Invalid(
-                tr!("position hors de l'archive", "offset outside the archive").into(),
-            ));
-        }
-        let length = usize::try_from(remaining)
-            .unwrap_or(CHUNK_SIZE)
-            .min(CHUNK_SIZE);
-        let mut bytes = vec![0; length];
-        file.seek(SeekFrom::Start(offset)).at(&path)?;
-        file.read_exact(&mut bytes).at(&path)?;
-        Ok(STANDARD.encode(bytes))
+        read_snapshot(&dir, sha256, offset)
     }
 
     pub(crate) fn release_migration(&self, key: &str, sha256: &str) -> Result<()> {
         let (_, dir) = self.transfer_cache(key)?;
-        let path = snapshot(&dir, sha256)?;
-        match fs::remove_file(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-            result => result.at(&path),
+        release_snapshot(&dir, sha256)
+    }
+}
+
+/// Publie l'archive terminée sous son empreinte. Une seule copie par serveur, y compris si
+/// un client n'a pas pu libérer la précédente.
+pub(super) fn publish_snapshot(dir: &Path, tmp: tempfile::TempPath) -> Result<Manifest> {
+    let manifest = Manifest {
+        size: tmp.metadata().at(&tmp)?.len(),
+        sha256: file_sha256(&tmp)?,
+    };
+    let dest = snapshot(dir, &manifest.sha256)?;
+    tmp.persist(&dest).map_err(|e| e.error).at(&dest)?;
+    for item in dir.read_dir().at(dir)? {
+        let path = item.at(dir)?.path();
+        if path != dest && path.extension().is_some_and(|ext| ext == "zip") {
+            fsutil::remove_leftover(&path);
         }
+    }
+    Ok(manifest)
+}
+
+/// Morceau d'un instantané, encodé en base64.
+pub(super) fn read_snapshot(dir: &Path, sha256: &str, offset: u64) -> Result<String> {
+    let path = snapshot(dir, sha256)?;
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Err(Error::Invalid(
+            tr!(
+                "instantané absent sur l'hôte, relance le transfert",
+                "snapshot missing on the host, start a new transfer"
+            )
+            .into(),
+        ));
+    }
+    let mut file = File::open(&path).at(&path)?;
+    let remaining = file.metadata().at(&path)?.len().saturating_sub(offset);
+    if remaining == 0 {
+        return Err(Error::Invalid(
+            tr!("position hors de l'archive", "offset outside the archive").into(),
+        ));
+    }
+    let length = usize::try_from(remaining)
+        .unwrap_or(CHUNK_SIZE)
+        .min(CHUNK_SIZE);
+    let mut bytes = vec![0; length];
+    file.seek(SeekFrom::Start(offset)).at(&path)?;
+    file.read_exact(&mut bytes).at(&path)?;
+    Ok(STANDARD.encode(bytes))
+}
+
+pub(super) fn release_snapshot(dir: &Path, sha256: &str) -> Result<()> {
+    let path = snapshot(dir, sha256)?;
+    match fs::remove_file(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        result => result.at(&path),
     }
 }
 

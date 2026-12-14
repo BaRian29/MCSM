@@ -58,6 +58,8 @@ for f in $(git ls-files 'crates/*.rs' | grep -v '/tests'); do printf '%5s %s —
   971 mcsm-core/src/manager/scheduler.rs — Exécution des tâches planifiées, dans le processus qui fait tourner les serveurs (interface
   998 mcsm-core/src/manager/storage.rs — Fichiers des serveurs et sauvegardes.
   204 mcsm-core/src/manager/transfer.rs — Instantanés privés et persistants des transferts entre hôtes.
+  218 mcsm-core/src/manager/uploads.rs — Envoi d'un gros fichier vers l'hôte par morceaux (monde à importer) : reprise possible après
+  630 mcsm-core/src/manager/worlds.rs — Mondes d'un serveur Minecraft Java : lister, créer, changer, supprimer, importer (zip, dossier
   462 mcsm-core/src/metrics.rs — Mesure des ressources **allouées** à un serveur : CPU rapporté aux cœurs autorisés
   398 mcsm-core/src/metrics/diagnose.rs — Diagnostic « d'où vient le lag ? », avec les seuils et conseils de chaque jeu.
   342 mcsm-core/src/metrics/jvm.rs — Mesures JVM : compteurs `hsperfdata` (lecture passive) et `jcmd` (heap, vidage de
@@ -68,6 +70,7 @@ for f in $(git ls-files 'crates/*.rs' | grep -v '/tests'); do printf '%5s %s —
   651 mcsm-core/src/model.rs — Modèle de données : un serveur, sa saveur (vanilla / moddé) et son état.
   614 mcsm-core/src/modrinth.rs — Client Modrinth : recherche et installation de mods/plugins (avec dépendances) et de modpacks.
   481 mcsm-core/src/mrpack.rs — Import de modpacks Modrinth (`.mrpack`) en serveur.
+  369 mcsm-core/src/nbt.rs — Lecture minimale du format NBT de Minecraft (`level.dat`).
   126 mcsm-core/src/paths.rs — Emplacements XDG utilisés par MCSM.
   211 mcsm-core/src/players.rs — Joueurs des serveurs Minecraft et Hytale.
   343 mcsm-core/src/properties.rs — Lecture/écriture de `server.properties` en préservant l'ordre et les commentaires.
@@ -89,6 +92,7 @@ for f in $(git ls-files 'crates/*.rs' | grep -v '/tests'); do printf '%5s %s —
 ```
   524 mcsm/src/claude.rs — Pilotage de Claude Code en mode non interactif (`claude -p --output-format stream-json`)
   673 mcsm/src/cli.rs — Commandes en ligne : pilotage de ce PC (via l'instance ouverte) ou d'un hôte distant.
+  242 mcsm/src/cli/world.rs — `mcsm world …` : mondes d'un serveur Minecraft Java.
   719 mcsm/src/main.rs — MCSM — Minecraft & Hytale Server Manager pour Linux.
   801 mcsm/src/mcp.rs — Serveur MCP (stdio, JSON-RPC 2.0) exposant MCSM à Claude Code.
    50 mcsm/src/signals.rs — Arrêt propre sur signal.
@@ -110,6 +114,7 @@ for f in $(git ls-files 'crates/*.rs' | grep -v '/tests'); do printf '%5s %s —
   114 mcsm/src/ui/servers/duplicate.rs — Copier un serveur sur l'hôte affiché : carte de l'onglet Configuration et fenêtre de choix.
    68 mcsm/src/ui/servers/players.rs — Onglet Joueurs. Les commandes et les lectures réseau ne bloquent pas le dessin.
   316 mcsm/src/ui/servers/schedule.rs — Onglet Planning : tâches planifiées, prochaines exécutions et historique.
+  474 mcsm/src/ui/servers/worlds.rs — Onglet Mondes : lister, créer, changer, supprimer, importer (zip ou dossier solo), exporter.
   400 mcsm/src/ui/settings.rs — Page « Paramètres » : accès distant, Claude Code, Java, emplacements.
    72 mcsm/src/ui/single.rs — Une seule fenêtre MCSM à la fois.
   204 mcsm/src/ui/theme.rs — Thème de MCSM : fond ardoise profond, accent sarcelle/cyan.
@@ -152,5 +157,6 @@ for f in $(git ls-files 'crates/*.rs' | grep -v '/tests'); do printf '%5s %s —
   679 mcsm-android/src/session.rs — Session sur un hôte : liste des serveurs, tâches de fond, page d'un serveur.
    99 mcsm-android/src/task.rs — Travail en arrière-plan : le réseau ne bloque jamais l'interface.
   228 mcsm-android/src/theme.rs — Thème de MCSM (ardoise profonde, accent sarcelle), dimensionné pour le tactile.
+  252 mcsm-android/src/worlds.rs — Onglet Mondes : lister, créer, changer, supprimer. L'import et l'export de fichiers se font
 ```
 

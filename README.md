@@ -17,6 +17,7 @@ MCSM is a Linux desktop app (Rust, egui) that installs and runs game servers on 
 - [Hytale servers](#hytale-servers)
 - [Horizon servers](#horizon-servers)
 - [Mods and plugins](#mods-and-plugins)
+- [Worlds](#worlds)
 - [Backups](#backups)
 - [Scheduled tasks](#scheduled-tasks)
 - [Players](#players)
@@ -44,6 +45,7 @@ MCSM is a Linux desktop app (Rust, egui) that installs and runs game servers on 
 - One port per server: a new server gets the first free port; a port used by another server is refused.
 - Java downloaded on demand (Eclipse Temurin), no root needed.
 - Mods and plugins from Modrinth, with dependencies, hash checks, updates and roll back.
+- Worlds: import a singleplayer world or a zip, create one (seed, type), switch worlds, export in singleplayer format.
 - Zip backups with rotation, pinning and restore (whole server or world only).
 - Scheduled restarts, backups and console commands.
 - Players: who is online, history, whitelist, operators, bans.
@@ -186,6 +188,26 @@ Each Minecraft version needs the Java given by Mojang's manifest (for example 8 
 - **Update** or **Update all** (Admin): a full backup first (on by default), one previous copy kept per file, **Roll back** restores it.
 - Files unknown to Modrinth are listed under **Unknown source**.
 - Restart the server to load changes.
+
+## Worlds
+
+**Worlds** tab (Minecraft Java servers), or `mcsm world list|new|use|import|export|delete`.
+
+| Action | Detail | Role |
+|---|---|---|
+| List | name, active world, size (Paper dimensions included), version, seed | Viewer |
+| New world | name, seed, type (normal, flat, amplified, large biomes), structures; generated on the next start | Admin, server stopped |
+| Use | changes `level-name`; the old world is kept | Admin, server stopped |
+| Import | zip (world at the root or in a folder) or singleplayer folder (`~/.minecraft/saves`) | Admin |
+| Export | singleplayer-format zip: `<name>/level.dat`, Paper dimensions put back in `DIM-1` and `DIM1` | Admin |
+| Delete | full backup first; never the active world | Admin |
+
+- A world saved by a newer Minecraft version than the server is refused (opening it would damage it). Snapshots (`24w14a`) are not compared.
+- Import to a remote host: 2 MiB chunks, resumed after a cut; a folder is zipped first. Export: chunked download, SHA-256 checked.
+- Remote import and export need **Allow remote file editing** on the host. Importing a host path is for the host itself only.
+- Trapped archives refused (`../`, links, zip bomb), `level.dat` read with limits. The `session.lock` lock is never copied.
+- Android: list, create, switch and delete. Import and export are done from a PC.
+- Hytale and Horizon: not yet.
 
 ## Backups
 
@@ -437,6 +459,7 @@ mcsm logs <server> -f
 mcsm log [--server <server>] [--since 7d]
 mcsm duplicate <server> "<name>" [--fresh-world]
 mcsm crash <server> [--report]
+mcsm world list|new|use|import|export|delete <server> …
 mcsm backup …  /  mcsm schedule …  /  mcsm host …  /  mcsm remote …
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless                   # host without window (systemctl --user enable --now mcsm-headless)

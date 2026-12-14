@@ -21,6 +21,7 @@ mod threads;
 pub use diagnose::{Finding, Severity, diagnose};
 pub use jvm::{Counter, Heap, gc_seconds, heap_from_hsperf, parse_hsperf, parse_jcmd_heap};
 pub use procfs::{Status, parse_io, parse_proc_stat, parse_status, parse_task_stat};
+pub(crate) use storage::dir_size;
 pub use storage::{Storage, disk_free, storage};
 pub use threads::{Activity, WorldLoad, abbreviated, comm_matches, parse_thread_dump};
 

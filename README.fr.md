@@ -17,6 +17,7 @@ MCSM est une application Linux (Rust, egui) qui installe et fait tourner des ser
 - [Serveurs Hytale](#serveurs-hytale)
 - [Serveurs Horizon](#serveurs-horizon)
 - [Mods et plugins](#mods-et-plugins)
+- [Mondes](#mondes)
 - [Sauvegardes](#sauvegardes)
 - [Tâches planifiées](#tâches-planifiées)
 - [Joueurs](#joueurs)
@@ -44,6 +45,7 @@ MCSM est une application Linux (Rust, egui) qui installe et fait tourner des ser
 - Un port par serveur : un nouveau serveur reçoit le premier port libre ; un port pris par un autre serveur est refusé.
 - Java téléchargé à la demande (Eclipse Temurin), sans droits root.
 - Mods et plugins depuis Modrinth, avec dépendances, vérification des empreintes, mises à jour et retour arrière.
+- Mondes : importer un monde solo ou un zip, en créer un (graine, type), changer de monde, exporter au format solo.
 - Sauvegardes zip avec rotation, épinglage et restauration (serveur entier ou monde seul).
 - Redémarrages, sauvegardes et commandes console planifiés.
 - Joueurs : qui est en ligne, historique, liste blanche, opérateurs, bannis.
@@ -186,6 +188,26 @@ Chaque version de Minecraft demande le Java indiqué par le manifeste Mojang (pa
 - **Mettre à jour** ou **Tout mettre à jour** (Admin) : sauvegarde complète d'abord (cochée par défaut), une copie précédente gardée par fichier, **Version précédente** la restaure.
 - Les fichiers inconnus de Modrinth sont listés sous **Source inconnue**.
 - Redémarre le serveur pour charger les changements.
+
+## Mondes
+
+Onglet **Mondes** (serveurs Minecraft Java), ou `mcsm world list|new|use|import|export|delete`.
+
+| Action | Détail | Rôle |
+|---|---|---|
+| Lister | nom, monde actif, taille (dimensions Paper comprises), version, graine | Lecture |
+| Nouveau monde | nom, graine, type (normal, plat, amplifié, grands biomes), structures ; généré au prochain démarrage | Admin, serveur arrêté |
+| Utiliser | change `level-name` ; l'ancien monde est gardé | Admin, serveur arrêté |
+| Importer | zip (monde à la racine ou dans un dossier) ou dossier solo (`~/.minecraft/saves`) | Admin |
+| Exporter | zip au format solo : `<nom>/level.dat`, dimensions Paper remises dans `DIM-1` et `DIM1` | Admin |
+| Supprimer | sauvegarde complète d'abord ; jamais le monde actif | Admin |
+
+- Un monde enregistré par une version de Minecraft plus récente que le serveur est refusé (l'ouvrir l'abîmerait). Les instantanés (`24w14a`) ne sont pas comparés.
+- Import vers un hôte distant : envoi par morceaux de 2 Mio, repris après une coupure ; un dossier est d'abord zippé. Export : téléchargement par morceaux, empreinte SHA-256 vérifiée.
+- Importer et exporter à distance demandent **Autoriser la modification des fichiers à distance** sur l'hôte. Importer un chemin de l'hôte est réservé à l'hôte lui-même.
+- Archives piégées refusées (`../`, liens, bombe zip), `level.dat` lu avec des limites. Verrou `session.lock` jamais copié.
+- Android : lister, créer, changer et supprimer. L'import et l'export se font depuis un PC.
+- Hytale et Horizon : pas encore.
 
 ## Sauvegardes
 
@@ -437,6 +459,7 @@ mcsm logs <serveur> -f
 mcsm log [--server <serveur>] [--since 7d]
 mcsm duplicate <serveur> "<nom>" [--fresh-world]
 mcsm crash <serveur> [--report]
+mcsm world list|new|use|import|export|delete <serveur> …
 mcsm backup …  /  mcsm schedule …  /  mcsm host …  /  mcsm remote …
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless                   # hôte sans fenêtre (systemctl --user enable --now mcsm-headless)

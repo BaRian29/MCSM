@@ -30,6 +30,7 @@ pub mod mod_updates;
 pub mod model;
 pub mod modrinth;
 pub mod mrpack;
+pub mod nbt;
 pub mod paths;
 pub mod players;
 pub mod properties;

@@ -109,6 +109,8 @@ pub enum Refresh {
     Backups,
     /// Planning.
     Schedule,
+    /// Mondes du serveur.
+    Worlds,
     /// `server.properties` et réglages de lancement.
     Config,
     /// Mesures et cœurs alloués.

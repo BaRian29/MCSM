@@ -110,7 +110,7 @@ fn cli() -> Command {
                 .about(tr!("Requête JSON brute du protocole de contrôle", "Raw JSON request of the control protocol"))
                 .arg(Arg::new("json").required(true)),
         )
-        .subcommands([backup_cmd(&server), schedule_cmd(&server), remote_cmd(), host_cmd(), log_cmd(), duplicate_cmd(&server), crash_cmd(&server)])
+        .subcommands([backup_cmd(&server), schedule_cmd(&server), remote_cmd(), host_cmd(), log_cmd(), duplicate_cmd(&server), crash_cmd(&server), cli::world::command(&server)])
 }
 
 fn duplicate_cmd(server: &impl Fn() -> Arg) -> Command {
@@ -767,6 +767,7 @@ fn main() -> anyhow::Result<()> {
             m.get_flag("fresh-world"),
         ),
         Some(("crash", m)) => cli::crash(&target()?, &arg(m, "server"), m.get_flag("report")),
+        Some(("world", m)) => cli::world::run(&target()?, m),
         Some(("log", m)) => cli::action_log(
             &target()?,
             m.get_one::<String>("server").cloned(),

@@ -336,6 +336,15 @@ impl Target {
         }
     }
 
+    pub fn worlds(&self, server: &str) -> Result<Vec<mcsm_core::manager::WorldInfo>> {
+        match self {
+            Self::Local(m) => m.list_worlds(server),
+            Self::Remote(l) => l.call_typed(&Request::ListWorlds {
+                server: server.to_owned(),
+            }),
+        }
+    }
+
     pub fn backups(&self, server: &str) -> Result<Vec<BackupInfo>> {
         match self {
             Self::Local(m) => m.backups(server),

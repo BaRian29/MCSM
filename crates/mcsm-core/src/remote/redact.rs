@@ -548,7 +548,18 @@ impl Redaction {
             | Request::Identify { .. }
             | Request::ActionLog { .. }
             | Request::CrashDiagnosis { .. }
-            | Request::CrashReport { .. } => Self::Generic,
+            | Request::CrashReport { .. }
+            | Request::ListWorlds { .. }
+            | Request::CreateWorld { .. }
+            | Request::SwitchWorld { .. }
+            | Request::DeleteWorld { .. }
+            | Request::UploadBegin { .. }
+            | Request::UploadChunk { .. }
+            | Request::ImportWorld { .. }
+            | Request::ExportWorld { .. }
+            | Request::ReadWorldExport { .. }
+            | Request::ReleaseWorldExport { .. }
+            | Request::ImportWorldFile { .. } => Self::Generic,
         }
     }
 

@@ -287,6 +287,11 @@ indique « Java N introuvable », avec l'accord de l'utilisateur.",
             schema(&json!({}), &[]),
         ),
         (
+            "list_worlds",
+            "Mondes d'un serveur Minecraft Java : nom, actif ou non, taille, version, graine.",
+            only_server(),
+        ),
+        (
             "crash_diagnosis",
             "Explique le dernier plantage d'un serveur : causes reconnues (Java, mémoire, port, EULA, dépendance \
              manquante, mod en cause, mod en double ou pour un autre chargeur, monde abîmé) et correctifs proposés.",

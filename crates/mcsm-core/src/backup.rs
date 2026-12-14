@@ -128,7 +128,7 @@ impl Migration<'_> {
 
 /// Les archives (`.jar`, `.zip`) sont déjà compressées : les recompresser coûte du temps
 /// sans rien gagner.
-fn compression_for(path: &Path) -> zip::CompressionMethod {
+pub(crate) fn compression_for(path: &Path) -> zip::CompressionMethod {
     let packed = path.extension().and_then(|x| x.to_str()).is_some_and(|x| {
         ["jar", "zip", "gz", "png", "ogg"]
             .iter()
