@@ -36,7 +36,8 @@ fn lan_ip() -> Option<String> {
 /// Ligne « en écoute » : l'adresse que l'autre PC doit saisir. Une écoute sur la boucle locale
 /// n'est joignable que depuis ce PC : on ne propose alors pas l'IP du réseau local.
 fn listening_status(listen: SocketAddr, lan: impl FnOnce() -> Option<String>) -> String {
-    let ip = listen.ip();
+    // `::ffff:127.0.0.1` est la boucle locale : Rust ne le voit qu'une fois ramené à l'IPv4.
+    let ip = listen.ip().to_canonical();
     if ip.is_loopback() {
         return trf!(
             "● en écoute sur {listen} — ce PC seulement : mets 0.0.0.0:{} dans « Écoute » pour les autres PC",
@@ -672,6 +673,18 @@ mod tests {
         let status = listening_status("127.0.0.1:47830".parse().unwrap(), LAN);
         assert!(!status.contains("192.168.1.5"), "{status}");
         assert!(status.contains("127.0.0.1:47830"), "{status}");
+    }
+
+    #[test]
+    fn ipv4_mapped_addresses_are_treated_like_their_ipv4_form() {
+        let status = listening_status("[::ffff:127.0.0.1]:47830".parse().unwrap(), LAN);
+        assert!(!status.contains("192.168.1.5"), "{status}");
+        assert!(status.contains("0.0.0.0:47830"), "boucle locale : {status}");
+        let status = listening_status("[::ffff:0.0.0.0]:47830".parse().unwrap(), LAN);
+        assert!(
+            status.contains("192.168.1.5:47830"),
+            "toutes les adresses : {status}"
+        );
     }
 
     #[test]
