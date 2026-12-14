@@ -205,9 +205,16 @@ fn append_dir(
                 Err(_) if entry.file_name() == "session.lock" => continue,
                 result => result.at(&path)?,
             };
+            // Droits notés : un fichier privé le reste et un script reste exécutable à la
+            // restauration.
+            let mode = {
+                use std::os::unix::fs::PermissionsExt as _;
+                src.metadata().at(&path)?.permissions().mode() & 0o777
+            };
             let options = SimpleFileOptions::default()
                 .large_file(true)
-                .compression_method(compression_for(&path));
+                .compression_method(compression_for(&path))
+                .unix_permissions(mode);
             zip.start_file(rel.to_string_lossy(), options)?;
             if let Some(transfer) = migration.as_deref_mut() {
                 let size = src.metadata().at(&path)?.len();

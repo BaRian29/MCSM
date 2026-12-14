@@ -79,10 +79,21 @@ pub fn remove_leftover_dir(path: &Path) {
 /// # Errors
 /// Création impossible.
 pub fn create_fresh(path: &Path) -> std::io::Result<std::fs::File> {
+    create_fresh_with(path, 0o666)
+}
+
+/// Comme [`create_fresh`], avec les droits `mode` (réduits par le masque du processus) dès la
+/// création : un fichier privé n'est jamais lisible, même un instant.
+///
+/// # Errors
+/// Fichier impossible à créer.
+pub fn create_fresh_with(path: &Path, mode: u32) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
     remove_leftover(path);
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(mode)
         .open(path)
 }
 

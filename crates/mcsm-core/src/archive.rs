@@ -110,7 +110,11 @@ pub fn extract(
             std::fs::create_dir_all(parent).at(parent)?;
         }
         let left = limits.max_bytes.saturating_sub(done.bytes);
-        let mut out = crate::fsutil::create_fresh(&target).at(&target)?;
+        // Droits notés dans l'archive (sauvegarde, migration) : jamais d'écriture pour les
+        // autres, ni setuid, et toujours lisible par le serveur. Sans droits notés : comme
+        // un fichier ordinaire.
+        let mode = entry.unix_mode().map_or(0o666, |m| (m & 0o755) | 0o600);
+        let mut out = crate::fsutil::create_fresh_with(&target, mode).at(&target)?;
         let copied =
             std::io::copy(&mut entry.take(left.saturating_add(1)), &mut out).at(&target)?;
         if copied > left {

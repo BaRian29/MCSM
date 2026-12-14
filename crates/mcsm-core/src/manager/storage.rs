@@ -820,6 +820,43 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_restore_keeps_private_files_private_and_scripts_executable() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (_root, m, dir) = test_server();
+        let set = |name: &str, mode: u32| {
+            write(&dir, name, "x");
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(mode))
+                .unwrap();
+        };
+        set("config/bot.toml", 0o600);
+        set("start.sh", 0o755);
+        set("world/level.dat", 0o644);
+        let saved = backup_now(&m);
+        set("config/bot.toml", 0o644);
+        set("start.sh", 0o644);
+        m.restore_backup("test", &saved, RestoreScope::All, &no_steps)
+            .unwrap();
+        let mode = |name: &str| {
+            std::fs::metadata(dir.join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(
+            mode("config/bot.toml"),
+            0o600,
+            "fichier privé rendu lisible"
+        );
+        assert_eq!(
+            mode("start.sh"),
+            0o755,
+            "script privé de son droit d'exécution"
+        );
+        assert_eq!(mode("world/level.dat"), 0o644);
+    }
+
+    #[test]
     fn restore_refuses_while_a_process_runs_in_the_server_folder() {
         let (_root, m, dir) = test_server();
         write(&dir, "world/level.dat", "v1");
