@@ -29,6 +29,25 @@ pub(crate) fn is_temporary(path: &Path) -> bool {
         .is_some_and(|x| x == "mcsm-part" || x == "mcsm-tmp")
 }
 
+/// Verrou exclusif pris dès qu'il se libère, `wait` au plus. Un processus lancé par un autre
+/// fil hérite un instant des descripteurs ouverts (entre `fork` et `exec`) : un `try_lock`
+/// unique échouerait alors sans que personne ne tienne vraiment le verrou.
+///
+/// # Errors
+/// Verrou toujours tenu après `wait`, ou erreur du système.
+pub(crate) fn lock_soon(file: &std::fs::File, wait: std::time::Duration) -> std::io::Result<()> {
+    let started = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < wait => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
 /// Supprime un fichier temporaire ou partiel (archive téléchargée, `.part`, envoi décodé…).
 ///
 /// Nettoyage au mieux : l'opération principale a déjà réussi ou échoué, et un reste dans le

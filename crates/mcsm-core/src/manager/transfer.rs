@@ -58,7 +58,7 @@ impl Manager {
         // Exclusion entre préparations, même si deux hôtes utilisent le même cache.
         // Le fichier précédent reste lisible tant que le nouveau n'est pas publié.
         let turn = File::open(&dir).at(&dir)?;
-        turn.try_lock().map_err(std::io::Error::from).at(&dir)?;
+        fsutil::lock_soon(&turn, std::time::Duration::from_secs(5)).at(&dir)?;
         for item in dir.read_dir().at(&dir)? {
             let path = item.at(&dir)?.path();
             if fsutil::is_temporary(&path) {
@@ -196,6 +196,23 @@ mod tests {
         m.release_migration("test", &current).unwrap();
         m.release_migration("test", &current).unwrap();
         assert!(m.read_migration("test", &current, 0).is_err());
+    }
+
+    #[test]
+    fn a_lock_held_for_a_moment_elsewhere_does_not_fail_the_preparation() {
+        // Un serveur lancé par un autre fil hérite un instant des descripteurs ouverts (entre
+        // `fork` et `exec`) : le verrou de préparation peut rester tenu quelques millisecondes.
+        let (_root, m, _dir) = test_server();
+        let (_, cache) = m.transfer_cache("test").unwrap();
+        let other = File::open(&cache).unwrap();
+        other.lock().unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(other);
+        });
+        let prepared = m.prepare_migration("test", &|_| {});
+        holder.join().unwrap();
+        assert!(prepared.is_ok(), "{prepared:?}");
     }
 
     #[test]
