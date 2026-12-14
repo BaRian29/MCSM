@@ -76,7 +76,11 @@ impl Manager {
         if size == 0 {
             return Err(Error::Invalid(tr!("fichier vide", "empty file").into()));
         }
-        let free = crate::metrics::disk_free(&dir).unwrap_or(0);
+        // Les envois ouverts n'ont pas encore écrit ce qu'ils vont recevoir : cette place
+        // est déjà promise.
+        let free = crate::metrics::disk_free(&dir)
+            .unwrap_or(0)
+            .saturating_sub(self.promised_to_uploads(&dir));
         if free.saturating_sub(size) < super::MIN_FREE_FOR_BACKUP {
             return Err(Error::Invalid(trf!(
                 "place insuffisante sur l'hôte pour recevoir {} (il doit rester 2 Gio libres)",
@@ -182,6 +186,22 @@ impl Manager {
             crate::fsutil::remove_leftover(&part);
             crate::fsutil::remove_leftover(&meta);
         }
+    }
+
+    /// Octets encore attendus par les envois ouverts.
+    fn promised_to_uploads(&self, dir: &std::path::Path) -> u64 {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|item| {
+                let name = item.file_name().to_string_lossy().into_owned();
+                let id = name.strip_suffix(".json")?.to_owned();
+                let size = self.upload_size(&item.path()).ok()?;
+                let received = fs::metadata(dir.join(format!("{id}.part"))).map_or(0, |m| m.len());
+                Some(size.saturating_sub(received))
+            })
+            .fold(0u64, u64::saturating_add)
     }
 
     fn forget_abandoned_uploads(&self, dir: &std::path::Path) {

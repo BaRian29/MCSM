@@ -385,3 +385,21 @@ fn deleting_a_world_while_the_server_runs_is_refused_before_any_backup() {
     assert!(dir.join("vieux/level.dat").exists());
     m.kill("test").unwrap();
 }
+
+#[test]
+fn space_promised_to_open_uploads_counts_against_the_next_one() {
+    let (_root, m, _dir) = server();
+    let gib = 1024 * 1024 * 1024;
+    let free = crate::metrics::disk_free(&m.paths.data_dir).unwrap();
+    if free < 8 * gib {
+        return; // Disque de test trop petit pour le scénario.
+    }
+    // Le premier envoi laisse 1 Gio de marge, le second en demande 2 : ensemble, ils
+    // passeraient sous les 2 Gio libres exigés.
+    let first = free - crate::manager::MIN_FREE_FOR_BACKUP - gib;
+    m.upload_begin(first).unwrap();
+    assert!(
+        m.upload_begin(2 * gib).is_err(),
+        "place déjà promise au premier envoi"
+    );
+}
