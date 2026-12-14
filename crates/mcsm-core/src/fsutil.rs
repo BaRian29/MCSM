@@ -108,6 +108,23 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     Ok(())
 }
 
+/// Comme [`write_atomic`], en gardant les droits d'un fichier existant.
+///
+/// Un fichier rendu privé (mot de passe RCON, jeton) le reste, un script reste exécutable ;
+/// jamais setuid/setgid. `new_mode` ne sert qu'à un nouveau fichier.
+///
+/// # Errors
+/// Celles de [`write_atomic`].
+pub fn write_atomic_keeping_mode(path: &Path, bytes: &[u8], new_mode: u32) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = path
+        .symlink_metadata()
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .map_or(new_mode, |m| m.permissions().mode() & 0o777);
+    write_atomic(path, bytes, mode)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

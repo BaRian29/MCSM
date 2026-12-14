@@ -304,12 +304,8 @@ pub fn write(root: &Path, history: &Path, rel: &str, content: &str) -> Result<Wr
     if let Some(parent) = full.parent() {
         std::fs::create_dir_all(parent).at(parent)?;
     }
-    // Un fichier privé (0600) ou un script (0755) garde ses droits ; jamais setuid/setgid.
-    let mode = full.symlink_metadata().map_or(0o644, |m| {
-        use std::os::unix::fs::PermissionsExt as _;
-        m.permissions().mode() & 0o777
-    });
-    crate::fsutil::write_atomic(&full, content.as_bytes(), mode)?;
+    // Un fichier privé (0600) ou un script (0755) garde ses droits.
+    crate::fsutil::write_atomic_keeping_mode(&full, content.as_bytes(), 0o644)?;
     Ok(Written {
         path: display(&rel_path),
         bytes: content.len(),

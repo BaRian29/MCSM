@@ -563,6 +563,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn changing_properties_keeps_a_private_server_properties_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (_root, m, dir) = test_server();
+        let file = dir.join("server.properties");
+        std::fs::write(&file, "rcon.password=secret\nmotd=a\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        m.set_properties("test", &[("motd".into(), "b".into())])
+            .unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "server.properties (mot de passe RCON) rendu lisible par tous"
+        );
+    }
+
+    #[test]
     fn modpack_uploads_left_by_a_crash_are_cleared_at_the_next_start() {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::rooted(dir.path());
