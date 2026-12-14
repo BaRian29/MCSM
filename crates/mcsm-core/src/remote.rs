@@ -656,6 +656,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn codes_created_at_the_same_time_from_two_processes_all_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(dir.path());
+        // L'interface et `mcsm host code` : deux gestionnaires sur la même configuration.
+        let gui = crate::Manager::open(paths.clone()).unwrap();
+        let cli = crate::Manager::open(paths.clone()).unwrap();
+        let start = std::sync::Barrier::new(2);
+        let codes: Vec<String> = std::thread::scope(|scope| {
+            [(&gui, "PC"), (&cli, "téléphone")]
+                .map(|(m, label)| {
+                    let start = &start;
+                    scope.spawn(move || {
+                        start.wait();
+                        m.add_access_code(label, Role::Operator, true).unwrap()
+                    })
+                })
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect()
+        });
+        let settings = crate::Manager::open(paths).unwrap().global().remote;
+        assert_eq!(settings.active_codes().len(), 2, "un code a été écrasé");
+        let salt = from_hex(&settings.salt).unwrap();
+        for code in codes {
+            let token = derive_token(&code, &salt).unwrap();
+            assert!(
+                settings.grant_for(&token).is_some(),
+                "code affiché inutilisable"
+            );
+        }
+    }
+
+    #[test]
     fn a_first_identity_created_from_several_places_at_once_is_the_same_everywhere() {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::rooted(dir.path());

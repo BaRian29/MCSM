@@ -565,10 +565,7 @@ fn note(paths: &Paths, op: &str, detail: &str) {
 /// Configuration illisible ou libellé vide.
 pub fn host_code(paths: &Paths, label: &str, role: Role) -> anyhow::Result<()> {
     let manager = Manager::open(paths.clone())?;
-    let mut settings = manager.global().remote;
-    let code = settings.add_code(label, role)?;
-    settings.enabled = true;
-    manager.update_global(|g| g.remote = settings)?;
+    let code = manager.add_access_code(label, role, true)?;
     note(paths, "new_code", &format!("{label} ({})", role.label()));
     let identity = Identity::load_or_create(paths)?;
     println!(
@@ -631,14 +628,16 @@ pub fn host_codes(paths: &Paths) -> anyhow::Result<()> {
 /// Configuration illisible.
 pub fn host_revoke(paths: &Paths, id: Option<&str>) -> anyhow::Result<()> {
     let manager = Manager::open(paths.clone())?;
-    let mut settings = manager.global().remote;
-    let done = if let Some(id) = id {
-        settings.revoke(id)
-    } else {
-        settings.revoke_all();
-        true
-    };
-    manager.update_global(|g| g.remote = settings)?;
+    // Sous le verrou de `config.toml`, sur la configuration relue.
+    let mut done = false;
+    manager.update_global(|g| {
+        done = if let Some(id) = id {
+            g.remote.revoke(id)
+        } else {
+            g.remote.revoke_all();
+            true
+        };
+    })?;
     if done {
         note(
             paths,

@@ -270,6 +270,31 @@ impl Manager {
         Ok(())
     }
 
+    /// Crée un code d'accès distant (et active l'accès si `enable`) ; renvoie le code, affiché
+    /// une seule fois.
+    ///
+    /// # Errors
+    /// Nom vide, ou configuration illisible ou impossible à écrire.
+    pub fn add_access_code(
+        &self,
+        label: &str,
+        role: crate::remote::Role,
+        enable: bool,
+    ) -> Result<String> {
+        // Sous le verrou de `config.toml`, sur la configuration relue : un code créé ou
+        // révoqué ailleurs pendant le calcul (Argon2, près d'une seconde) n'est pas écrasé,
+        // et deux codes créés ensemble partagent le même sel.
+        let mut code = None;
+        self.update_global(|g| {
+            code = Some(
+                g.remote
+                    .add_code(label, role)
+                    .inspect(|_| g.remote.enabled |= enable),
+            );
+        })?;
+        code.unwrap_or_else(|| Err(Error::Invalid("code".into())))
+    }
+
     /// Verrou exclusif entre processus sur `config.toml` (fichier `config.toml.lock`),
     /// relâché à la fermeture du fichier renvoyé.
     fn lock_global_file(&self) -> Result<std::fs::File> {
