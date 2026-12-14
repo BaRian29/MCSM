@@ -2053,6 +2053,7 @@ dependencies = [
  "base64",
  "blake2",
  "dirs",
+ "flate2",
  "getrandom 0.4.4",
  "jiff",
  "rcgen",

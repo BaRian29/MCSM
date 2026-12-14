@@ -1,5 +1,9 @@
 //! Composants communs aux deux interfaces. Le client gère les requêtes en arrière-plan.
 
+mod action_log;
+pub use action_log::ActionLog;
+mod crash;
+pub use crash::{CrashAction, CrashPanel, Section as CrashSection};
 mod files;
 pub use files::Files;
 mod task;

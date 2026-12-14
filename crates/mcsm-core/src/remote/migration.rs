@@ -173,7 +173,9 @@ impl<'a> Incoming<'a> {
             .open(&path)
             .at(&path)?;
         // Un seul écrivain, même si deux fenêtres ont sélectionné le même hôte.
-        part.try_lock().map_err(|_| {
+        // Attendre un instant : un serveur lancé par un autre fil peut hériter du descripteur
+        // entre `fork` et `exec`, sans qu'aucun transfert ne soit en cours.
+        fsutil::lock_soon(&part, std::time::Duration::from_secs(2)).map_err(|_| {
             Error::Invalid(tr!("transfert déjà en cours", "transfer already in progress").into())
         })?;
         let meta = self.base.with_extension("json");

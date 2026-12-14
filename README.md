@@ -17,12 +17,16 @@ MCSM is a Linux desktop app (Rust, egui) that installs and runs game servers on 
 - [Hytale servers](#hytale-servers)
 - [Horizon servers](#horizon-servers)
 - [Mods and plugins](#mods-and-plugins)
+- [Worlds](#worlds)
 - [Backups](#backups)
 - [Scheduled tasks](#scheduled-tasks)
 - [Players](#players)
 - [Server files](#server-files)
+- [Crash explanation](#crash-explanation)
 - [Resources and lag diagnosis](#resources-and-lag-diagnosis)
 - [Remote access](#remote-access)
+- [Action log](#action-log)
+- [Duplicate a server](#duplicate-a-server)
 - [Copy a server to another PC](#copy-a-server-to-another-pc)
 - [Android app](#android-app)
 - [Claude integration](#claude-integration)
@@ -35,18 +39,21 @@ MCSM is a Linux desktop app (Rust, egui) that installs and runs game servers on 
 
 ## Features
 
-- Create, import, start, stop, restart and kill servers.
+- Create, import, duplicate, start, stop, restart and kill servers.
 - Live console: colored log levels, command input, players online, RAM, uptime.
 - Configuration: `server.properties` (booleans as checkboxes), memory, Java, JVM arguments, restart after a crash.
 - One port per server: a new server gets the first free port; a port used by another server is refused.
 - Java downloaded on demand (Eclipse Temurin), no root needed.
 - Mods and plugins from Modrinth, with dependencies, hash checks, updates and roll back.
+- Worlds: import a singleplayer world or a zip, create one (seed, type), switch worlds, export in singleplayer format.
 - Zip backups with rotation, pinning and restore (whole server or world only).
 - Scheduled restarts, backups and console commands.
 - Players: who is online, history, whitelist, operators, bans.
 - File browser and text editor confined to the server folder.
+- Crash explanation: the cause in plain words (Java, memory, missing dependency, faulty mod…) and a button to fix it.
 - Resources measured against what the server is allowed to use, with a lag diagnosis.
 - Remote access over TLS with per-device codes and three roles.
+- Action log: who started, stopped, changed or deleted what, from where and when.
 - Android app (remote client), copy of a server between PCs, Claude tab and MCP server.
 - English and French interface.
 
@@ -182,6 +189,26 @@ Each Minecraft version needs the Java given by Mojang's manifest (for example 8 
 - Files unknown to Modrinth are listed under **Unknown source**.
 - Restart the server to load changes.
 
+## Worlds
+
+**Worlds** tab (Minecraft Java servers), or `mcsm world list|new|use|import|export|delete`.
+
+| Action | Detail | Role |
+|---|---|---|
+| List | name, active world, size (Paper dimensions included), version, seed | Viewer |
+| New world | name, seed, type (normal, flat, amplified, large biomes), structures; generated on the next start | Admin, server stopped |
+| Use | changes `level-name`; the old world is kept | Admin, server stopped |
+| Import | zip (world at the root or in a folder) or singleplayer folder (`~/.minecraft/saves`) | Admin |
+| Export | singleplayer-format zip: `<name>/level.dat`, Paper dimensions put back in `DIM-1` and `DIM1` | Admin |
+| Delete | full backup first; never the active world | Admin |
+
+- A world saved by a newer Minecraft version than the server is refused (opening it would damage it). Snapshots (`24w14a`) are not compared.
+- Import to a remote host: 2 MiB chunks, resumed after a cut; a folder is zipped first. Export: chunked download, SHA-256 checked.
+- Remote import and export need **Allow remote file editing** on the host. Importing a host path is for the host itself only.
+- Trapped archives refused (`../`, links, zip bomb), `level.dat` read with limits. The `session.lock` lock is never copied.
+- Android: list, create, switch and delete. Import and export are done from a PC.
+- Hytale and Horizon: not yet.
+
 ## Backups
 
 - Zip of the world, configuration and mods. Libraries, logs and re-downloadable files are left out.
@@ -235,6 +262,30 @@ mcsm schedule run <server> t2
 - A file changed since you opened it is not overwritten.
 - Remotely: editing needs an Admin code and the host's **Allow remote file editing** box.
 
+## Crash explanation
+
+After a crash, the console shows the likely cause and a box offers the fix. Server stopped: **Analyse the last crash**. On the command line: `mcsm crash <server> [--report]`.
+
+| Found | Fix offered |
+|---|---|
+| `UnsupportedClassVersionError` | install the right Java version |
+| `OutOfMemoryError`, memory that cannot be reserved | adjust memory |
+| `FAILED TO BIND TO PORT` | change port |
+| EULA not accepted | accept the EULA |
+| missing or wrong-version dependency (Fabric, Quilt, Forge, NeoForge) | search the dependency on Modrinth, or turn the mod off |
+| mod made for another Minecraft version | turn the mod off |
+| mod named in the report (mixin, `-- MOD x --`, `Mod File:`) | roll it back if it was just updated, or turn it off |
+| same mod installed twice | turn one of the files off |
+| mod for another loader (Fabric on Forge, mod on Paper…) | turn the file off |
+| server froze (watchdog) | lag diagnosis |
+| unreadable world | restore a backup |
+
+- Sources: the `crash-reports/` report of the last launch, the end of the console (or of `logs/latest.log`), mod metadata (`fabric.mod.json`, `quilt.mod.json`, `mods.toml`, `neoforge.mods.toml`, `plugin.yml`).
+- Nothing happens without a click: each fix asks for confirmation and keeps the role of its operation (turning a mod off: Admin).
+- 3 identical crashes in a row: automatic restart is paused. A manual start resets the count, as does a run of over 30 minutes.
+- Diagnosis visible to every role, without host paths. Raw report: Admin codes.
+- Unrecognised cause: the most telling error line is quoted.
+
 ## Resources and lag diagnosis
 
 Values are relative to what the server may use (its allowed cores and `-Xmx`), not to the whole machine.
@@ -287,7 +338,7 @@ mcsm --remote livingroom logs survival -f
 |---|---|
 | Viewer | see servers, console, resources, properties, mods, backups, schedule, players; read files |
 | Operator | Viewer, plus start, stop, restart, kill, console commands, player actions, make backups, run a scheduled task |
-| Admin | everything: create, configure, mods, files, Java, restore, delete or pin backups, edit the schedule, delete servers |
+| Admin | everything: create, configure, mods, files, Java, restore, delete or pin backups, edit the schedule, delete servers, read the action log |
 
 The host checks the role on every request. A role change or a revocation applies to open sessions at once.
 
@@ -302,6 +353,36 @@ The host checks the role on every request. A role change or a revocation applies
 - JVM arguments that run code or open ports, and Java paths that are not detected JVMs, are refused from remote clients and Claude.
 - Connections are logged in `remote-access.log` (Settings, or `mcsm host status`).
 - An Admin code can install mods, which run code on the host: give it only to trusted devices.
+
+## Action log
+
+**📜 Log** page on the PC, **Action log** on Android (Admin codes), `mcsm log` on the command line.
+
+- One line per action that changes something: start, stop, console command, properties, mods, files, backups, schedule, access codes, settings…
+- Origin: this PC, command line, Claude, schedule, or remote access with the code name, its role and the IP address.
+- Also: remote connections, refused codes, actions refused for lack of role.
+- Not logged: lookups (lists, console, reading files).
+- Never written: file contents, values of sensitive settings (passwords, tokens, webhooks), console command arguments (only the first word is kept).
+- Kept 90 days, 10 MB at most. Filters by server and by origin.
+- Remote reading is for Admin codes only. Hosts older than 1.6: no log.
+
+```bash
+mcsm log                                   # last 50 actions
+mcsm log --server survival --since 7d      # 30m, 12h, 7d
+mcsm log --origin remote --limit 200       # local, cli, claude, schedule, remote
+```
+
+## Duplicate a server
+
+**Configuration** tab → **Duplicate…** (PC and Android, Admin codes), or `mcsm duplicate <server> "<name>" [--fresh-world]`.
+
+- Copy on the same PC, to test an update or a mod without touching the original.
+- Works even while the server runs: `save-off` and `save-all flush` before the copy, `save-on` after (like a backup).
+- **Copy the world** (default) or fresh world: the copy then generates a world on its first start, with the same seed if `server.properties` sets one.
+- The copy arrives stopped, on the first free port, under the chosen name ("(2)" added if taken). Schedule and automatic restart are off. Java, memory and JVM arguments are kept.
+- Copied: mods, configuration, libraries and binaries (nothing to download again). Not copied: Hytale credentials (sign in again), logs, crash reports, backups.
+- Refused if a symbolic link is in the folder, or if less than 2 GiB would stay free.
+- On Btrfs or XFS, files share their blocks: copying a big world is almost instant.
 
 ## Copy a server to another PC
 
@@ -375,6 +456,10 @@ mcsm list
 mcsm start|stop|restart <server>
 mcsm cmd <server> say Hello
 mcsm logs <server> -f
+mcsm log [--server <server>] [--since 7d]
+mcsm duplicate <server> "<name>" [--fresh-world]
+mcsm crash <server> [--report]
+mcsm world list|new|use|import|export|delete <server> …
 mcsm backup …  /  mcsm schedule …  /  mcsm host …  /  mcsm remote …
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless                   # host without window (systemctl --user enable --now mcsm-headless)
@@ -397,6 +482,7 @@ mcsm headless                   # host without window (systemctl --user enable -
 | Paired hosts | `~/.config/mcsm/remotes.toml` (mode 600) |
 | Host TLS certificate | `~/.config/mcsm/remote/` |
 | Remote connection log | `~/.local/share/mcsm/remote-access.log` |
+| Action log | `~/.local/share/mcsm/actions.jsonl` (mode 600) |
 | JDKs installed by MCSM | `~/.local/share/mcsm/java/<version>/` |
 | Socket | `$XDG_RUNTIME_DIR/mcsm.sock` |
 

@@ -13,6 +13,12 @@ use crate::hytale;
 use crate::model::{Launch, LogLine, RunState, ServerId, Stream};
 use crate::topology;
 
+/// Attente avant un redémarrage automatique.
+#[cfg(not(test))]
+const AUTO_RESTART_DELAY: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const AUTO_RESTART_DELAY: Duration = Duration::from_millis(100);
+
 /// Longueur maximale d'une ligne de console gardée : un serveur (ou un mod) qui écrit des
 /// centaines de Mio sans retour à la ligne ne doit pas faire exploser la mémoire de MCSM.
 const MAX_LINE: usize = 32 * 1024;
@@ -190,7 +196,10 @@ impl Manager {
         }
         if manual {
             guard.restarts = 0;
+            // Démarrage à la main après correction : trois nouvelles chances.
+            guard.crash_streak = None;
         }
+        guard.launched_at = Some(std::time::SystemTime::now());
         let players = self.load_players(&entry.dir);
         cmd.current_dir(&entry.dir)
             .stdin(Stdio::piped())
@@ -281,6 +290,9 @@ impl Manager {
             manager.notify();
             let config = manager.entry(&id.0).ok().map(|(_, e)| e.config);
             let auto = config.as_ref().is_some_and(|c| c.auto_restart);
+            let crashed = matches!(lock(&rt).state, crate::model::RunState::Crashed { .. });
+            let hold = crashed && manager.after_crash(&id, restart && auto);
+            manager.notify();
             let stopped_by_user = {
                 let g = lock(&rt);
                 g.backup_after_stop && g.state == crate::model::RunState::Stopped
@@ -288,8 +300,8 @@ impl Manager {
             if stopped_by_user && config.is_some_and(|c| c.backup.on_stop) {
                 manager.backup_on_stop(&id, &rt);
             }
-            if restart && auto {
-                std::thread::sleep(Duration::from_secs(5));
+            if restart && auto && !hold {
+                std::thread::sleep(AUTO_RESTART_DELAY);
                 // Pas de relance pendant une sauvegarde ou une restauration du même serveur.
                 while manager.backup_running(&id) {
                     std::thread::sleep(Duration::from_secs(1));

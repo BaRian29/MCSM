@@ -1,6 +1,6 @@
 //! Cartes « Accès à distance » : ce PC comme hôte, et connexion à d'autres PC.
 
-use mcsm_core::{tr, trf};
+use mcsm_core::{audit, tr, trf};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 
@@ -298,50 +298,59 @@ enum HostAction {
     RevokeAll,
 }
 
+impl HostAction {
+    /// Applique l'action aux réglages (un nouveau code passe par `add_access_code`).
+    fn apply(self, settings: &mut HostSettings) {
+        match self {
+            Self::Enable(on) => settings.enabled = on,
+            Self::AllowFiles(on) => settings.allow_files = on,
+            Self::AllowMigration(on) => settings.allow_migration = on,
+            Self::AdminFromInternet(on) => settings.admin_from_internet = on,
+            Self::Bind(bind) => settings.bind = bind,
+            Self::SetRole(id, role) => {
+                settings.set_role(&id, role);
+            }
+            Self::Revoke(id) => {
+                settings.revoke(&id);
+            }
+            Self::RevokeAll => settings.revoke_all(),
+            Self::NewCode(..) => {}
+        }
+    }
+
+    /// Opération et résumé pour le journal des actions (jamais le code lui-même).
+    fn describe(&self) -> (&'static str, String) {
+        match self {
+            Self::Enable(on) => ("host_settings", format!("enabled={on}")),
+            Self::AllowFiles(on) => ("host_settings", format!("allow_files={on}")),
+            Self::AllowMigration(on) => ("host_settings", format!("allow_migration={on}")),
+            Self::AdminFromInternet(on) => ("host_settings", format!("admin_from_internet={on}")),
+            Self::Bind(bind) => ("host_settings", format!("bind={bind}")),
+            Self::NewCode(label, role) => ("new_code", format!("{label} ({})", role.label())),
+            Self::SetRole(id, role) => ("set_code_role", format!("{id} → {}", role.label())),
+            Self::Revoke(id) => ("revoke_code", id.clone()),
+            Self::RevokeAll => ("revoke_code", tr!("tous", "all").to_owned()),
+        }
+    }
+}
+
 fn apply_host(app: &mut App, action: HostAction) {
-    let mut settings = app.manager.global().remote;
     // Les sessions relisent les codes à chaque requête : seuls l'activation et l'adresse
     // d'écoute imposent de relancer l'écouteur.
     let relisten =
         matches!(action, HostAction::Enable(_) | HostAction::Bind(_)) || app.listener.is_none();
-    let result = match action {
-        HostAction::Enable(on) => {
-            settings.enabled = on;
-            Ok(())
-        }
-        HostAction::AllowFiles(on) => {
-            settings.allow_files = on;
-            Ok(())
-        }
-        HostAction::AllowMigration(on) => {
-            settings.allow_migration = on;
-            Ok(())
-        }
-        HostAction::AdminFromInternet(on) => {
-            settings.admin_from_internet = on;
-            Ok(())
-        }
-        HostAction::Bind(bind) => {
-            settings.bind = bind;
-            Ok(())
-        }
-        HostAction::SetRole(id, role) => {
-            settings.set_role(&id, role);
-            Ok(())
-        }
-        HostAction::Revoke(id) => {
-            settings.revoke(&id);
-            Ok(())
-        }
-        HostAction::RevokeAll => {
-            settings.revoke_all();
-            Ok(())
-        }
-        HostAction::NewCode(label, role) => settings.add_code(&label, role).map(|code| {
-            app.revealed_code = Some(Revealed { label, role, code });
-        }),
+    let (op, detail) = action.describe();
+    // Toujours appliqué sous le verrou de `config.toml`, sur la configuration relue : un code
+    // créé ou révoqué entre-temps par `mcsm host` n'est jamais écrasé.
+    let saved = match action {
+        HostAction::NewCode(label, role) => app
+            .manager
+            .add_access_code(&label, role, false)
+            .map(|code| app.revealed_code = Some(Revealed { label, role, code })),
+        other => app.manager.update_global(|g| other.apply(&mut g.remote)),
     };
-    let saved = result.and_then(|()| app.manager.update_global(|g| g.remote = settings));
+    let entry = audit::Entry::now(audit::Origin::Local, op, None, &detail).result(&saved);
+    audit::record(app.manager.paths(), &entry);
     match saved {
         Ok(()) if relisten => app.restart_listener(),
         Ok(()) => {}
@@ -470,7 +479,7 @@ pub fn hosts_card(app: &mut App, ui: &mut egui::Ui) {
         connect = Some(name);
     }
     if let Some(name) = forget {
-        app.profiles.hosts.retain(|p| p.name != name);
+        app.profiles.remove(&name);
         save_profiles(app);
         if app.target.is_remote() && app.target.label() == name {
             app.set_target(crate::target::Target::Local(Arc::clone(&app.manager)));

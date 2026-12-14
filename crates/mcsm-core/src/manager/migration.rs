@@ -18,13 +18,18 @@ const SIGNATURE: &[u8] = b"MCSM extraction v1";
 
 /// Le dossier disparaît avant son verrou. En cas d'arrêt brutal, le système libère
 /// le verrou et le prochain import peut récupérer l'espace avant le contrôle du disque.
-struct Extraction {
+pub(super) struct Extraction {
     root: tempfile::TempDir,
     _lock: fs::File,
 }
 
 impl Extraction {
-    fn new(root: &Path) -> Result<Self> {
+    /// Dossier privé, à côté des serveurs : `server/` y est préparé avant publication.
+    pub(super) fn path(&self) -> &Path {
+        self.root.path()
+    }
+
+    pub(super) fn new(root: &Path) -> Result<Self> {
         use std::io::Write as _;
         let root = tempfile::Builder::new()
             .prefix(PREFIX)
@@ -42,7 +47,7 @@ impl Extraction {
 
 /// Ne jamais déduire la propriété du dossier de son seul nom. Ignorer les dossiers
 /// sans marqueur, occupés, contenant un lien ou des fichiers voisins inconnus.
-fn reclaim_abandoned(root: &Path) {
+pub(super) fn reclaim_abandoned(root: &Path) {
     let Ok(items) = root.read_dir() else { return };
     for item in items.flatten() {
         let path = item.path();
@@ -105,7 +110,7 @@ fn limits(dir: &Path) -> Result<Limits> {
 
 /// Ne pas imposer les cœurs ou la JVM d'une autre machine. Une planification importée
 /// (notamment une tâche « démarrer ») ne reprend que sur décision du nouveau propriétaire.
-fn prepare(mut entry: Entry) -> Result<Entry> {
+pub(super) fn prepare(mut entry: Entry) -> Result<Entry> {
     entry.config = catalog::sanitize_imported(entry.config, &[])?;
     if matches!(entry.config.flavor, crate::model::Flavor::Horizon { .. }) {
         // `engine.path` désigne le programme lancé : jamais celui choisi par la source.
@@ -149,7 +154,7 @@ fn prepare(mut entry: Entry) -> Result<Entry> {
 
 /// Déplace le port avant publication : le scan ne doit jamais pouvoir démarrer le serveur
 /// sur un port déjà attribué. Conserve une éventuelle restriction d'écoute (server-ip).
-fn set_port(entry: &mut Entry, available: u16) -> Result<()> {
+pub(super) fn set_port(entry: &mut Entry, available: u16) -> Result<()> {
     match &mut entry.config.launch {
         Launch::Hytale { port, .. } => *port = available,
         Launch::Horizon { port } => {
@@ -180,7 +185,7 @@ fn set_port(entry: &mut Entry, available: u16) -> Result<()> {
 
 /// Réserve un nom libre par création exclusive, même face à un répertoire vide, un lien
 /// cassé ou un autre processus. Le renommage remplace uniquement ce répertoire réservé.
-fn publish(paths: &crate::Paths, registry: &Registry, entry: &mut Entry) -> Result<()> {
+pub(super) fn publish(paths: &crate::Paths, registry: &Registry, entry: &mut Entry) -> Result<()> {
     let base = entry.config.name.clone();
     let slug = crate::install::slugify(&base);
     for n in 1..=10_000 {
@@ -228,6 +233,21 @@ fn publish(paths: &crate::Paths, registry: &Registry, entry: &mut Entry) -> Resu
         )
         .into(),
     ))
+}
+
+/// Nom choisi pour un serveur copié : 1 à 200 caractères, sans caractère de contrôle.
+pub(super) fn checked_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 200 || name.chars().any(char::is_control) {
+        return Err(Error::Invalid(
+            tr!(
+                "nom de serveur invalide (1 à 200 caractères)",
+                "invalid server name (1 to 200 characters)"
+            )
+            .into(),
+        ));
+    }
+    Ok(name.to_owned())
 }
 
 impl Manager {
@@ -309,16 +329,7 @@ impl Manager {
         } else {
             name.trim()
         };
-        if name.is_empty() || name.chars().count() > 200 || name.chars().any(char::is_control) {
-            return Err(Error::Invalid(
-                tr!(
-                    "nom de serveur invalide (1 à 200 caractères)",
-                    "invalid server name (1 to 200 characters)"
-                )
-                .into(),
-            ));
-        }
-        entry.config.name = name.to_owned();
+        entry.config.name = checked_name(name)?;
         step(tr!("Enregistrement du serveur", "Registering the server"));
         // Un seul choix de nom et de port à la fois, sans verrou pendant le transfert.
         let mut registry = lock(&self.registry);

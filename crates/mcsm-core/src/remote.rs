@@ -154,7 +154,7 @@ pub enum Role {
 }
 
 /// Opérations de consultation.
-const VIEW_OPS: [&str; 22] = [
+const VIEW_OPS: [&str; 24] = [
     "list_servers",
     "server_info",
     "get_logs",
@@ -178,6 +178,10 @@ const VIEW_OPS: [&str; 22] = [
     // Mesures et diagnostic du lag (lecture seule) ; choisir les cœurs reste Admin.
     "get_metrics",
     "cpu_topology",
+    // Explication d'un plantage, chemins de l'hôte masqués ; le rapport brut reste Admin.
+    "crash_diagnosis",
+    // Mondes d'un serveur (les modifier, importer ou exporter : Admin).
+    "list_worlds",
 ];
 
 /// Opérations d'exploitation (en plus de la consultation).
@@ -259,7 +263,7 @@ pub fn op_name(req: &Request) -> Option<String> {
 
 /// Fonctions annoncées par l'hôte dans la réponse à `who_am_i` : un client récent masque
 /// celles qu'un hôte plus ancien ne connaît pas, au lieu d'échouer sans explication.
-pub const FEATURES: [&str; 6] = [
+pub const FEATURES: [&str; 10] = [
     "players",
     "mod_updates",
     // Restaurer et supprimer une sauvegarde, rotation et sauvegarde à l'arrêt (1.1).
@@ -270,6 +274,14 @@ pub const FEATURES: [&str; 6] = [
     "migration",
     // Serveurs Horizon (Minecraft 26.3 en Rust) : création, réglages, mises à jour.
     "horizon",
+    // Journal des actions : qui a fait quoi, d'où et quand (1.6).
+    "action_log",
+    // Copie d'un serveur sur le même PC (1.6).
+    "duplicate",
+    // Explication des plantages (1.7).
+    "crash_diagnosis",
+    // Gestion des mondes (1.7).
+    "worlds",
 ];
 
 /// Réponse de `who_am_i` : droits accordés et fonctions de l'hôte.
@@ -581,15 +593,26 @@ impl Identity {
     pub fn load_or_create(paths: &Paths) -> Result<Self> {
         let dir = paths.config_dir.join("remote");
         let (cert_path, key_path) = (dir.join("cert.der"), dir.join("key.der"));
-        if let (Ok(cert), Ok(key)) = (std::fs::read(&cert_path), std::fs::read(&key_path)) {
-            // Installations antérieures : resserrer les droits si besoin.
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).at(&dir)?;
-            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
-                .at(&key_path)?;
-            return Ok(Self { cert, key });
-        }
         std::fs::create_dir_all(&dir).at(&dir)?;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).at(&dir)?;
+        // L'écoute, l'interface (empreinte affichée) et `mcsm headless` peuvent arriver ici en
+        // même temps au premier lancement : une seule identité est créée, et la clé n'est
+        // jamais lue sans son certificat.
+        let lock_path = dir.join(".identity.lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .at(&lock_path)?;
+        lock.lock().at(&lock_path)?;
+        if let (Ok(cert), Ok(key)) = (std::fs::read(&cert_path), std::fs::read(&key_path)) {
+            // Installations antérieures : resserrer les droits si besoin.
+            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
+                .at(&key_path)?;
+            drop(lock);
+            return Ok(Self { cert, key });
+        }
         let generated = rcgen::generate_simple_self_signed(vec![TLS_NAME.to_owned()])
             .map_err(|e| Error::Remote(trf!("certificat : {e}", "certificate: {e}")))?;
         let identity = Self {
@@ -598,6 +621,7 @@ impl Identity {
         };
         write_private(&key_path, &identity.key)?;
         write_private(&cert_path, &identity.cert)?;
+        drop(lock);
         Ok(identity)
     }
 
@@ -630,6 +654,64 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codes_created_at_the_same_time_from_two_processes_all_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(dir.path());
+        // L'interface et `mcsm host code` : deux gestionnaires sur la même configuration.
+        let gui = crate::Manager::open(paths.clone()).unwrap();
+        let cli = crate::Manager::open(paths.clone()).unwrap();
+        let start = std::sync::Barrier::new(2);
+        let codes: Vec<String> = std::thread::scope(|scope| {
+            [(&gui, "PC"), (&cli, "téléphone")]
+                .map(|(m, label)| {
+                    let start = &start;
+                    scope.spawn(move || {
+                        start.wait();
+                        m.add_access_code(label, Role::Operator, true).unwrap()
+                    })
+                })
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect()
+        });
+        let settings = crate::Manager::open(paths).unwrap().global().remote;
+        assert_eq!(settings.active_codes().len(), 2, "un code a été écrasé");
+        let salt = from_hex(&settings.salt).unwrap();
+        for code in codes {
+            let token = derive_token(&code, &salt).unwrap();
+            assert!(
+                settings.grant_for(&token).is_some(),
+                "code affiché inutilisable"
+            );
+        }
+    }
+
+    #[test]
+    fn a_first_identity_created_from_several_places_at_once_is_the_same_everywhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(dir.path());
+        let start = std::sync::Barrier::new(6);
+        let prints: Vec<String> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..6)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        Identity::load_or_create(&paths).unwrap().fingerprint()
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let stored = Identity::load_or_create(&paths).unwrap();
+        assert!(
+            prints.iter().all(|p| *p == stored.fingerprint()),
+            "empreintes différentes : {prints:?}"
+        );
+        // La clé enregistrée va bien avec le certificat enregistré.
+        stored.server_config().unwrap();
+    }
 
     #[test]
     fn codes_have_expected_shape() {
@@ -696,6 +778,26 @@ mod tests {
         assert!(Role::Operator.allows(&start) && !Role::Operator.allows(&write));
         assert!(Role::Admin.allows(&write));
         assert!(Role::Viewer.allows(&Request::WhoAmI));
+        // Journal des actions : adresses IP et noms des codes, Admin seulement.
+        assert!(!Role::Operator.allows_op("action_log") && Role::Admin.allows_op("action_log"));
+        // Copier un serveur crée un serveur et prend de la place : Admin seulement.
+        assert!(!Role::Operator.allows_op("duplicate_server"));
+        // Diagnostic d'un plantage pour tous ; rapport brut (chemins de l'hôte) : Admin.
+        assert!(
+            Role::Viewer.allows_op("crash_diagnosis") && !Role::Operator.allows_op("crash_report")
+        );
+        // Mondes : lister pour tous ; créer, changer, importer, exporter, supprimer : Admin.
+        assert!(Role::Viewer.allows_op("list_worlds"));
+        for op in [
+            "create_world",
+            "switch_world",
+            "delete_world",
+            "import_world",
+            "export_world",
+            "upload_chunk",
+        ] {
+            assert!(!Role::Operator.allows_op(op), "{op}");
+        }
         // Ressources et diagnostic du lag pour tous ; choisir les cœurs : Admin seulement.
         assert!(Role::Viewer.allows_op("get_metrics") && Role::Viewer.allows_op("cpu_topology"));
         assert!(!Role::Operator.allows_op("set_cpu_cores"));

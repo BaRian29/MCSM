@@ -22,6 +22,7 @@ mod server;
 mod session;
 mod task;
 mod theme;
+mod worlds;
 #[cfg(test)]
 use mcsm_widgets::ui_test;
 

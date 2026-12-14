@@ -24,7 +24,7 @@ pub struct Storage {
     pub computed_at: u64,
 }
 
-fn dir_size(path: &Path) -> u64 {
+pub fn dir_size(path: &Path) -> u64 {
     std::fs::symlink_metadata(path).map_or(0, |m| {
         if m.is_dir() {
             std::fs::read_dir(path)

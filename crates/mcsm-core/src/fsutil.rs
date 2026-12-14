@@ -29,6 +29,25 @@ pub(crate) fn is_temporary(path: &Path) -> bool {
         .is_some_and(|x| x == "mcsm-part" || x == "mcsm-tmp")
 }
 
+/// Verrou exclusif pris dès qu'il se libère, `wait` au plus. Un processus lancé par un autre
+/// fil hérite un instant des descripteurs ouverts (entre `fork` et `exec`) : un `try_lock`
+/// unique échouerait alors sans que personne ne tienne vraiment le verrou.
+///
+/// # Errors
+/// Verrou toujours tenu après `wait`, ou erreur du système.
+pub(crate) fn lock_soon(file: &std::fs::File, wait: std::time::Duration) -> std::io::Result<()> {
+    let started = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < wait => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
 /// Supprime un fichier temporaire ou partiel (archive téléchargée, `.part`, envoi décodé…).
 ///
 /// Nettoyage au mieux : l'opération principale a déjà réussi ou échoué, et un reste dans le
@@ -60,10 +79,21 @@ pub fn remove_leftover_dir(path: &Path) {
 /// # Errors
 /// Création impossible.
 pub fn create_fresh(path: &Path) -> std::io::Result<std::fs::File> {
+    create_fresh_with(path, 0o666)
+}
+
+/// Comme [`create_fresh`], avec les droits `mode` (réduits par le masque du processus) dès la
+/// création : un fichier privé n'est jamais lisible, même un instant.
+///
+/// # Errors
+/// Fichier impossible à créer.
+pub fn create_fresh_with(path: &Path, mode: u32) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
     remove_leftover(path);
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(mode)
         .open(path)
 }
 
@@ -87,6 +117,23 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     tmp.as_file().sync_all().at(path)?;
     tmp.persist(path).map_err(|e| e.error).at(path)?;
     Ok(())
+}
+
+/// Comme [`write_atomic`], en gardant les droits d'un fichier existant.
+///
+/// Un fichier rendu privé (mot de passe RCON, jeton) le reste, un script reste exécutable ;
+/// jamais setuid/setgid. `new_mode` ne sert qu'à un nouveau fichier.
+///
+/// # Errors
+/// Celles de [`write_atomic`].
+pub fn write_atomic_keeping_mode(path: &Path, bytes: &[u8], new_mode: u32) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = path
+        .symlink_metadata()
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .map_or(new_mode, |m| m.permissions().mode() & 0o777);
+    write_atomic(path, bytes, mode)
 }
 
 #[cfg(test)]

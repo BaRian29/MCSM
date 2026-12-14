@@ -271,6 +271,14 @@ pub enum Request {
         #[serde(default)]
         delete_files: bool,
     },
+    /// Copie un serveur sur ce PC (nouveau nom, port libre), même s'il tourne.
+    DuplicateServer {
+        server: String,
+        name: String,
+        /// Sans le monde : la copie en génère un nouveau à son premier démarrage.
+        #[serde(default)]
+        fresh_world: bool,
+    },
     ImportMrpackData {
         file_name: String,
         data_b64: String,
@@ -338,6 +346,101 @@ pub enum Request {
     },
     /// Droits de la session courante.
     WhoAmI,
+    /// Présente le client du socket local (ligne de commande ou Claude), pour le journal
+    /// des actions. Sans effet ailleurs.
+    Identify {
+        client: crate::audit::Caller,
+    },
+    /// Explication du dernier plantage (causes reconnues, correctifs proposés).
+    CrashDiagnosis {
+        server: String,
+    },
+    /// Texte brut d'un rapport de plantage (le plus récent si `file` est absent).
+    CrashReport {
+        server: String,
+        #[serde(default)]
+        file: Option<String>,
+    },
+    /// Mondes d'un serveur Minecraft Java.
+    ListWorlds {
+        server: String,
+    },
+    /// Prépare un nouveau monde (serveur arrêté), généré au prochain démarrage.
+    CreateWorld {
+        server: String,
+        name: String,
+        #[serde(default)]
+        seed: Option<String>,
+        #[serde(default)]
+        level_type: Option<crate::manager::LevelType>,
+        #[serde(default)]
+        structures: Option<bool>,
+    },
+    /// Monde chargé au démarrage (serveur arrêté).
+    SwitchWorld {
+        server: String,
+        name: String,
+    },
+    /// Supprime un monde qui n'est pas actif, après une sauvegarde complète.
+    DeleteWorld {
+        server: String,
+        name: String,
+    },
+    /// Ouvre l'envoi d'un fichier par morceaux (monde à importer).
+    UploadBegin {
+        size: u64,
+    },
+    /// Morceau d'un envoi, à l'octet `offset`.
+    UploadChunk {
+        id: String,
+        offset: u64,
+        data_b64: String,
+    },
+    /// Importe le monde d'un envoi terminé.
+    ImportWorld {
+        server: String,
+        upload: String,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Importe un monde depuis un zip ou un dossier de l'hôte (jamais à distance).
+    ImportWorldFile {
+        server: String,
+        path: PathBuf,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Archive un monde au format solo et renvoie son manifeste.
+    ExportWorld {
+        server: String,
+        name: String,
+    },
+    /// Morceau d'un monde exporté (base64).
+    ReadWorldExport {
+        server: String,
+        sha256: String,
+        offset: u64,
+    },
+    /// Libère un monde exporté.
+    ReleaseWorldExport {
+        server: String,
+        sha256: String,
+    },
+    /// Journal des actions, du plus récent au plus ancien.
+    ActionLog {
+        #[serde(default)]
+        server: Option<String>,
+        /// `local`, `cli`, `claude`, `schedule` ou `remote`.
+        #[serde(default)]
+        origin: Option<String>,
+        /// Secondes Unix.
+        #[serde(default)]
+        since: Option<i64>,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
 }
 
 impl Request {
@@ -356,6 +459,14 @@ impl Request {
             | Self::PrepareMigration { .. }
             | Self::ReadMigration { .. }
             | Self::ReleaseMigration { .. }
+            // Un monde entier entre ou sort de l'hôte.
+            | Self::UploadBegin { .. }
+            | Self::UploadChunk { .. }
+            | Self::ImportWorld { .. }
+            | Self::ImportWorldFile { .. }
+            | Self::ExportWorld { .. }
+            | Self::ReadWorldExport { .. }
+            | Self::ReleaseWorldExport { .. }
             // Un .jar déposé dans mods/ est du code exécuté par le serveur.
             | Self::AddContentFile { .. } => true,
             Self::ListServers
@@ -404,6 +515,7 @@ impl Request {
             | Self::SetCpuCores { .. }
             | Self::CpuTopology
             | Self::DeleteServer { .. }
+            | Self::DuplicateServer { .. }
             | Self::ImportMrpackData { .. }
             | Self::HytaleLogin { .. }
             | Self::ConfigureHytale { .. }
@@ -412,7 +524,15 @@ impl Request {
             | Self::ClearJobs
             | Self::Rescan
             | Self::InstallJava { .. }
-            | Self::WhoAmI => false,
+            | Self::WhoAmI
+            | Self::Identify { .. }
+            | Self::ActionLog { .. }
+            | Self::CrashDiagnosis { .. }
+            | Self::CrashReport { .. }
+            | Self::ListWorlds { .. }
+            | Self::CreateWorld { .. }
+            | Self::SwitchWorld { .. }
+            | Self::DeleteWorld { .. } => false,
         }
     }
 
@@ -478,6 +598,7 @@ impl Request {
             | Self::SetCpuCores { .. }
             | Self::CpuTopology
             | Self::DeleteServer { .. }
+            | Self::DuplicateServer { .. }
             | Self::ImportMrpackData { .. }
             | Self::AddContentFile { .. }
             | Self::ConfigureHytale { .. }
@@ -486,7 +607,22 @@ impl Request {
             | Self::ClearJobs
             | Self::Rescan
             | Self::InstallJava { .. }
-            | Self::WhoAmI => false,
+            | Self::WhoAmI
+            | Self::Identify { .. }
+            | Self::ActionLog { .. }
+            | Self::CrashDiagnosis { .. }
+            | Self::CrashReport { .. }
+            | Self::ListWorlds { .. }
+            | Self::CreateWorld { .. }
+            | Self::SwitchWorld { .. }
+            | Self::DeleteWorld { .. }
+            | Self::UploadBegin { .. }
+            | Self::UploadChunk { .. }
+            | Self::ImportWorld { .. }
+            | Self::ImportWorldFile { .. }
+            | Self::ExportWorld { .. }
+            | Self::ReadWorldExport { .. }
+            | Self::ReleaseWorldExport { .. } => false,
         }
     }
 
@@ -547,6 +683,7 @@ impl Request {
             | Self::SetCpuCores { .. }
             | Self::CpuTopology
             | Self::DeleteServer { .. }
+            | Self::DuplicateServer { .. }
             | Self::ImportMrpackData { .. }
             | Self::AddContentFile { .. }
             | Self::HytaleLogin { .. }
@@ -559,7 +696,22 @@ impl Request {
             | Self::PrepareMigration { .. }
             | Self::ReadMigration { .. }
             | Self::ReleaseMigration { .. }
-            | Self::WhoAmI => Vec::new(),
+            | Self::WhoAmI
+            | Self::Identify { .. }
+            | Self::ActionLog { .. }
+            | Self::CrashDiagnosis { .. }
+            | Self::CrashReport { .. }
+            | Self::ListWorlds { .. }
+            | Self::CreateWorld { .. }
+            | Self::SwitchWorld { .. }
+            | Self::DeleteWorld { .. }
+            | Self::UploadBegin { .. }
+            | Self::UploadChunk { .. }
+            | Self::ImportWorld { .. }
+            | Self::ImportWorldFile { .. }
+            | Self::ExportWorld { .. }
+            | Self::ReadWorldExport { .. }
+            | Self::ReleaseWorldExport { .. } => Vec::new(),
         }
     }
 
@@ -618,6 +770,7 @@ impl Request {
             | Self::SetCpuCores { .. }
             | Self::CpuTopology
             | Self::DeleteServer { .. }
+            | Self::DuplicateServer { .. }
             | Self::ImportMrpackData { .. }
             | Self::AddContentFile { .. }
             | Self::HytaleLogin { .. }
@@ -630,7 +783,22 @@ impl Request {
             | Self::PrepareMigration { .. }
             | Self::ReadMigration { .. }
             | Self::ReleaseMigration { .. }
-            | Self::WhoAmI => None,
+            | Self::WhoAmI
+            | Self::Identify { .. }
+            | Self::ActionLog { .. }
+            | Self::CrashDiagnosis { .. }
+            | Self::CrashReport { .. }
+            | Self::ListWorlds { .. }
+            | Self::CreateWorld { .. }
+            | Self::SwitchWorld { .. }
+            | Self::DeleteWorld { .. }
+            | Self::UploadBegin { .. }
+            | Self::UploadChunk { .. }
+            | Self::ImportWorld { .. }
+            | Self::ImportWorldFile { .. }
+            | Self::ExportWorld { .. }
+            | Self::ReadWorldExport { .. }
+            | Self::ReleaseWorldExport { .. } => None,
         }
     }
 }
@@ -1015,6 +1183,16 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
         } => m
             .delete(&server, delete_files)
             .map(|()| json!({"deleted": server})),
+        Request::DuplicateServer {
+            server,
+            name,
+            fresh_world,
+        } => {
+            let copy = m.tracked(trf!("Copie de {server}", "Copying {server}"), |step| {
+                m.duplicate(&server, &name, fresh_world, step)
+            })?;
+            to_value(&copy)
+        }
         Request::ImportMrpackData {
             file_name,
             data_b64,
@@ -1032,17 +1210,20 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
                 .chars()
                 .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
                 .collect();
-            // Nom unique : deux envois simultanés ne doivent pas s'écraser.
-            let path = m.paths().cache_dir.join(format!(
-                "upload-{}-{safe}",
-                crate::TimestampFormat::Upload.now()
-            ));
-            std::fs::write(&path, bytes).at(&path)?;
+            // Nom unique, effacé dans tous les cas (y compris une écriture interrompue par un
+            // disque plein) ; un arrêt brutal est rattrapé au démarrage suivant.
+            let cache = &m.paths().cache_dir;
+            let mut file = tempfile::Builder::new()
+                .prefix(&format!("upload-{}-", crate::TimestampFormat::Upload.now()))
+                .suffix(&format!("-{safe}"))
+                .tempfile_in(cache)
+                .at(cache)?;
+            file.write_all(&bytes).at(file.path())?;
             let result = m.tracked(
                 trf!("Import de {file_name}", "Importing {file_name}"),
-                |step| m.import_mrpack(&path, name.as_deref(), memory_mb, opts, step),
+                |step| m.import_mrpack(file.path(), name.as_deref(), memory_mb, opts, step),
             );
-            crate::fsutil::remove_leftover(&path);
+            drop(file);
             to_value(&result?)
         }
         Request::AddContentFile {
@@ -1125,6 +1306,92 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             Ok(json!({"cleared": true}))
         }
         Request::WhoAmI => to_value(&crate::remote::Session::local()),
+        Request::Identify { .. } => Ok(Value::Null),
+        Request::ListWorlds { server } => to_value(&m.list_worlds(&server)?),
+        Request::CreateWorld {
+            server,
+            name,
+            seed,
+            level_type,
+            structures,
+        } => {
+            let spec = crate::manager::NewWorld {
+                name,
+                seed,
+                level_type,
+                structures,
+            };
+            m.create_world(&server, &spec)?;
+            Ok(json!({"created": spec.name}))
+        }
+        Request::SwitchWorld { server, name } => {
+            m.switch_world(&server, &name)?;
+            Ok(json!({"active": name}))
+        }
+        Request::DeleteWorld { server, name } => {
+            let backup = m.tracked(
+                trf!("Suppression du monde {name}", "Deleting world {name}"),
+                |step| m.delete_world(&server, &name, step),
+            )?;
+            Ok(json!({"deleted": name, "backup": backup}))
+        }
+        Request::UploadBegin { size } => Ok(json!({"id": m.upload_begin(size)?})),
+        Request::UploadChunk {
+            id,
+            offset,
+            data_b64,
+        } => to_value(&m.upload_chunk(&id, offset, &data_b64)?),
+        Request::ImportWorld {
+            server,
+            upload,
+            name,
+        } => to_value(&m.tracked(
+            trf!(
+                "Import d'un monde dans {server}",
+                "Importing a world into {server}"
+            ),
+            |step| m.import_world_upload(&server, &upload, name.as_deref(), step),
+        )?),
+        Request::ImportWorldFile { server, path, name } => to_value(&m.tracked(
+            trf!(
+                "Import d'un monde dans {server}",
+                "Importing a world into {server}"
+            ),
+            |step| m.import_world_file(&server, &path, name.as_deref(), step),
+        )?),
+        Request::ExportWorld { server, name } => to_value(&m.tracked(
+            trf!("Export du monde {name}", "Exporting world {name}"),
+            |step| m.export_world(&server, &name, step),
+        )?),
+        Request::ReadWorldExport {
+            server,
+            sha256,
+            offset,
+        } => Ok(json!({"data": m.read_world_export(&server, &sha256, offset)?})),
+        Request::ReleaseWorldExport { server, sha256 } => {
+            m.release_world_export(&server, &sha256)?;
+            Ok(json!({"released": sha256}))
+        }
+        Request::CrashDiagnosis { server } => to_value(&m.diagnose_crash(&server)?),
+        Request::CrashReport { server, file } => {
+            Ok(json!({"report": m.crash_report(&server, file.as_deref())?}))
+        }
+        Request::ActionLog {
+            server,
+            origin,
+            since,
+            offset,
+            limit,
+        } => to_value(&crate::audit::read(
+            m.paths(),
+            &crate::audit::Query {
+                server,
+                origin,
+                since,
+                offset,
+                limit,
+            },
+        )),
         Request::Rescan => {
             m.rescan();
             Ok(json!({"rescanned": true}))
@@ -1156,6 +1423,19 @@ pub(crate) fn response(result: Result<Value>) -> Value {
             .into_iter()
             .collect(),
     )
+}
+
+/// Traite une requête et la note dans le journal des actions si elle change quelque chose.
+///
+/// # Errors
+/// Celles de [`handle`].
+pub fn handle_from(m: &Manager, req: Request, origin: crate::audit::Origin) -> Result<Value> {
+    let described = crate::audit::describe_on(m, &req);
+    let result = handle(m, req);
+    if let Some(d) = described {
+        crate::audit::record(m.paths(), &d.entry(origin, &result));
+    }
+    result
 }
 
 /// Traite une ligne de requête et renvoie la réponse JSON (`{"ok":…}`).
@@ -1214,6 +1494,8 @@ pub fn serve(manager: &Arc<Manager>) -> Result<()> {
                     return;
                 };
                 let mut writer = stream;
+                // Ligne de commande tant que le client ne s'est pas présenté (Claude).
+                let mut origin = crate::audit::Origin::Cli;
                 BufReader::new(read_half)
                     .lines()
                     .map_while(std::result::Result::ok)
@@ -1222,8 +1504,15 @@ pub fn serve(manager: &Arc<Manager>) -> Result<()> {
                         let Some(m) = manager.upgrade() else {
                             return Err(());
                         };
-                        let wire = respond_value(&m, &line);
-                        write_json_line(&mut writer, &wire).map_err(drop)
+                        let reply = match parse_request(&line) {
+                            Ok(Request::Identify { client }) => {
+                                origin = client.origin();
+                                Ok(Value::Null)
+                            }
+                            Ok(req) => handle_from(&m, req, origin.clone()),
+                            Err(e) => Err(e),
+                        };
+                        write_json_line(&mut writer, &response(reply)).map_err(drop)
                     })
                     // Fin normale : client déconnecté ou application en cours d'arrêt.
                     .ok();
@@ -1260,6 +1549,19 @@ impl Client {
             reader,
             writer: stream,
         })
+    }
+
+    /// Se connecte en se présentant (Claude…), pour que le journal des actions note la
+    /// bonne origine. Un hôte plus ancien ignore la présentation.
+    ///
+    /// # Errors
+    /// Celles de [`Client::connect`].
+    pub fn connect_as(socket: &Path, client: crate::audit::Caller) -> Result<Self> {
+        let mut c = Self::connect(socket)?;
+        match c.call(&Request::Identify { client }) {
+            Ok(_) | Err(Error::Invalid(_) | Error::Json { .. }) => Ok(c),
+            Err(e) => Err(e),
+        }
     }
 
     /// Envoie une requête et attend la réponse.
@@ -1313,6 +1615,28 @@ mod tests {
         assert_eq!(frames.bytes, format!("{reply}\n").as_bytes());
         assert!(frames.flushed);
         assert_eq!(frames.writes, 1);
+    }
+
+    #[test]
+    fn the_local_socket_logs_claude_and_the_command_line_apart() {
+        use crate::audit::{Caller, Origin, Query};
+        let (_root, m, _) = crate::manager::tests::test_server();
+        serve(&m).unwrap();
+        let socket = m.paths().socket.clone();
+        let props = |motd: &str| Request::SetProperties {
+            server: "test".into(),
+            properties: [("motd".to_owned(), motd.to_owned())].into(),
+        };
+        Client::connect_as(&socket, Caller::Claude)
+            .unwrap()
+            .call(&props("a"))
+            .unwrap();
+        let mut cli = Client::connect(&socket).unwrap();
+        cli.call(&props("b")).unwrap();
+        cli.call(&Request::ListServers).unwrap();
+        let log = crate::audit::read(m.paths(), &Query::default());
+        let origins: Vec<&Origin> = log.iter().map(|e| &e.origin).collect();
+        assert_eq!(origins, [&Origin::Cli, &Origin::Claude], "{log:?}");
     }
 
     #[test]

@@ -176,12 +176,33 @@ pub fn slugify(name: &str) -> String {
     }
 }
 
-/// Premier dossier libre `base`, `base-2`, `base-3`…
-fn unique_dir(root: &Path, slug: &str) -> PathBuf {
-    std::iter::once(root.join(slug))
-        .chain((2_u32..10_000).map(|i| root.join(format!("{slug}-{i}"))))
-        .find(|p| !p.exists())
-        .unwrap_or_else(|| root.join(slug))
+/// Réserve le premier dossier libre `base`, `base-2`, `base-3`… par création exclusive : deux
+/// créations simultanées (interface, `mcsm call`, client distant) n'ont jamais le même dossier,
+/// sinon l'échec de l'une effacerait l'autre. Un nom dont les sauvegardes survivent à un
+/// serveur supprimé (`backups/`, voisin de `servers/`) est sauté : le nouveau serveur les
+/// afficherait comme les siennes et sa rotation les effacerait.
+fn reserve_dir(root: &Path, slug: &str) -> Result<PathBuf> {
+    let backups = root.with_file_name("backups");
+    std::fs::create_dir_all(root).at(root)?;
+    for n in 1_u32..10_000 {
+        let id = if n == 1 {
+            slug.to_owned()
+        } else {
+            format!("{slug}-{n}")
+        };
+        if backups.join(&id).symlink_metadata().is_ok() {
+            continue;
+        }
+        let dir = root.join(&id);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(source) => return Err(Error::Io { path: dir, source }),
+        }
+    }
+    Err(Error::Invalid(
+        tr!("aucun nom de dossier libre", "no free folder name").into(),
+    ))
 }
 
 /// Liste les versions de Minecraft disponibles pour une famille.
@@ -241,6 +262,9 @@ pub(crate) fn download_progress(step: &dyn Fn(&str)) -> impl Fn(u64, Option<u64>
     }
 }
 
+/// Installation d'un serveur dans le dossier réservé.
+type Installer<'a> = dyn FnOnce(&Path) -> Result<ServerConfig> + 'a;
+
 /// Hytale et Horizon s'installent avec leurs outils officiels (`None` pour Minecraft Java).
 fn create_with_official_tool(
     servers_dir: &Path,
@@ -249,18 +273,17 @@ fn create_with_official_tool(
     spec: &CreateSpec,
     step: &dyn Fn(&str),
 ) -> Option<Result<(PathBuf, ServerConfig)>> {
-    let dir = unique_dir(servers_dir, &slugify(name));
-    let created = match spec.flavor {
-        FlavorRequest::Hytale { patchline } => {
+    let install: Box<Installer<'_>> = match spec.flavor {
+        FlavorRequest::Hytale { patchline } => Box::new(move |dir: &Path| {
             let hspec = HytaleSpec {
                 name: name.to_owned(),
                 patchline,
                 memory_mb: spec.memory_mb,
                 port: spec.port,
             };
-            hytale::create(cache_dir, &dir, &hspec, step)
-        }
-        FlavorRequest::Horizon { online_mode } => {
+            hytale::create(cache_dir, dir, &hspec, step)
+        }),
+        FlavorRequest::Horizon { online_mode } => Box::new(move |dir: &Path| {
             // Outils Horizon dans le dossier de données de MCSM (parent de `servers/`).
             let toolkit = crate::horizon::Toolkit::new(servers_dir.parent().unwrap_or(servers_dir));
             let hspec = crate::horizon::HorizonSpec {
@@ -269,16 +292,20 @@ fn create_with_official_tool(
                 online_mode,
                 accept_eula: spec.accept_eula,
             };
-            crate::horizon::create(&toolkit, &dir, &hspec, step)
-        }
+            crate::horizon::create(&toolkit, dir, &hspec, step)
+        }),
         FlavorRequest::Vanilla
         | FlavorRequest::Paper
         | FlavorRequest::Fabric { .. }
         | FlavorRequest::Forge { .. }
         | FlavorRequest::NeoForge { .. } => return None,
     };
+    let dir = match reserve_dir(servers_dir, &slugify(name)) {
+        Ok(dir) => dir,
+        Err(e) => return Some(Err(e)),
+    };
     Some(
-        created
+        install(&dir)
             .map(|config| (dir.clone(), config))
             .inspect_err(|_| crate::fsutil::remove_leftover_dir(&dir)),
     )
@@ -329,8 +356,7 @@ pub fn create(
         "Reading the Mojang manifest"
     ));
     let mc = mojang::version(&spec.mc_version)?;
-    let dir = unique_dir(servers_dir, &slugify(name));
-    std::fs::create_dir_all(&dir).at(&dir)?;
+    let dir = reserve_dir(servers_dir, &slugify(name))?;
     let result = populate(&dir, &mc, javas, spec, step);
     let (flavor, launch) = match result {
         Ok(ok) => ok,
@@ -453,6 +479,39 @@ mod tests {
         let mut v = vec!["1.21.9", "26.1", "1.21.10", "1.20.1", "1.21"];
         v.sort_by(|a, b| compare_versions(b, a));
         assert_eq!(v, ["26.1", "1.21.10", "1.21.9", "1.21", "1.20.1"]);
+    }
+
+    #[test]
+    fn a_new_server_does_not_take_the_name_of_a_deleted_one_whose_backups_remain() {
+        let root = tempfile::tempdir().unwrap();
+        let servers = root.path().join("servers");
+        std::fs::create_dir_all(&servers).unwrap();
+        // « survie » a été supprimé ; ses sauvegardes sont gardées.
+        std::fs::create_dir_all(root.path().join("backups/survie")).unwrap();
+        let dir = reserve_dir(&servers, "survie").unwrap();
+        assert_eq!(dir, servers.join("survie-2"));
+    }
+
+    #[test]
+    fn servers_created_at_the_same_time_with_the_same_name_get_their_own_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let servers = root.path().join("servers");
+        std::fs::create_dir_all(&servers).unwrap();
+        let start = std::sync::Barrier::new(8);
+        let mut dirs: Vec<PathBuf> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        reserve_dir(&servers, "survie").unwrap()
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        dirs.sort();
+        dirs.dedup();
+        assert_eq!(dirs.len(), 8, "deux créations partagent un dossier");
     }
 
     #[test]

@@ -20,6 +20,8 @@ enum Page {
     Servers,
     Server(Box<ServerView>),
     Create,
+    /// Journal des actions de l'hôte (codes Admin).
+    Journal(Box<mcsm_widgets::ActionLog>),
 }
 
 /// Garder seulement le brouillon et le résultat en attente pendant la visite
@@ -176,7 +178,7 @@ pub fn show(
             ui.horizontal(|ui| {
                 let label = match s.page {
                     Page::Servers => tr!("‹ Hôtes", "‹ Hosts"),
-                    Page::Server(_) => tr!("‹ Serveurs", "‹ Servers"),
+                    Page::Server(_) | Page::Journal(_) => tr!("‹ Serveurs", "‹ Servers"),
                     Page::Create => tr!("‹ Retour", "‹ Back"),
                 };
                 if ui.add(theme::button(label)).clicked() {
@@ -215,6 +217,8 @@ fn show_page(
     let role = s.role();
     let creating = s.creating();
     let features = s.grant.value().map_or(&[][..], |g| g.features.as_slice());
+    let journal = role.is_some_and(|r| r.allows_op("action_log"))
+        && features.iter().any(|f| f == "action_log");
     let mut ops = Ops {
         ctx,
         host: &s.host,
@@ -265,6 +269,34 @@ fn show_page(
                 s.jobs.invalidate();
             }
         }
+        Page::Journal(log) => {
+            let servers: Vec<(String, String)> = s
+                .servers
+                .value()
+                .map(|list| {
+                    list.iter()
+                        .map(|x| (x.id.0.clone(), x.name.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let link = s.host.link();
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::BG)
+                        .inner_margin(egui::Margin::same(12)),
+                )
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(tr!("Journal des actions", "Action log"))
+                            .strong()
+                            .size(18.0),
+                    );
+                    log.show(ui, s.host.name(), &servers, move |req| {
+                        link.call_dedicated(&req)
+                    });
+                });
+        }
         Page::Servers => {
             if received_card(s, ui, role, creating, received) {
                 return;
@@ -280,6 +312,7 @@ fn show_page(
                 error.as_deref(),
                 s.host.address(),
                 role.filter(|_| !creating),
+                journal,
             );
         }
     }
@@ -452,6 +485,7 @@ fn server_list(
     error: Option<&str>,
     address: &str,
     role: Option<Role>,
+    journal: bool,
 ) -> Page {
     let mut page = Page::Servers;
     egui::CentralPanel::default()
@@ -490,6 +524,13 @@ fn server_list(
                             .clicked()
                     {
                         page = Page::Create;
+                    }
+                    if journal
+                        && ui
+                            .add(theme::button(tr!("Journal des actions", "Action log")))
+                            .clicked()
+                    {
+                        page = Page::Journal(Box::default());
                     }
                     if list.is_empty() {
                         ui.label(tr!(
@@ -666,7 +707,7 @@ mod tests {
             Some(Role::Admin),
         ] {
             let frame = ctx.run_ui(egui::RawInput::default(), |ui| {
-                server_list(ui, Some(&[]), None, "PC", role);
+                server_list(ui, Some(&[]), None, "PC", role, false);
             });
             let label = tr!("Créer un serveur", "Create a server");
             let visible = frame.shapes.iter().any(|shape| {
@@ -674,6 +715,23 @@ mod tests {
             });
             frame.drop_without_applying_deltas();
             assert_eq!(visible, role == Some(Role::Admin), "{role:?}");
+        }
+    }
+
+    #[test]
+    fn the_action_log_button_follows_what_the_host_allows() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        for journal in [false, true] {
+            let frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+                server_list(ui, Some(&[]), None, "PC", Some(Role::Admin), journal);
+            });
+            let label = tr!("Journal des actions", "Action log");
+            let visible = frame.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)
+            });
+            frame.drop_without_applying_deltas();
+            assert_eq!(visible, journal);
         }
     }
 }

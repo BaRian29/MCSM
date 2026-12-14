@@ -531,6 +531,7 @@ impl Redaction {
             | Request::SetCpuCores { .. }
             | Request::CpuTopology
             | Request::DeleteServer { .. }
+            | Request::DuplicateServer { .. }
             | Request::ImportMrpackData { .. }
             | Request::AddContentFile { .. }
             | Request::PrepareMigration { .. }
@@ -543,7 +544,22 @@ impl Redaction {
             | Request::ClearJobs
             | Request::Rescan
             | Request::InstallJava { .. }
-            | Request::WhoAmI => Self::Generic,
+            | Request::WhoAmI
+            | Request::Identify { .. }
+            | Request::ActionLog { .. }
+            | Request::CrashDiagnosis { .. }
+            | Request::CrashReport { .. }
+            | Request::ListWorlds { .. }
+            | Request::CreateWorld { .. }
+            | Request::SwitchWorld { .. }
+            | Request::DeleteWorld { .. }
+            | Request::UploadBegin { .. }
+            | Request::UploadChunk { .. }
+            | Request::ImportWorld { .. }
+            | Request::ExportWorld { .. }
+            | Request::ReadWorldExport { .. }
+            | Request::ReleaseWorldExport { .. }
+            | Request::ImportWorldFile { .. } => Self::Generic,
         }
     }
 

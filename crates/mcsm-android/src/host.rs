@@ -109,6 +109,8 @@ pub enum Refresh {
     Backups,
     /// Planning.
     Schedule,
+    /// Mondes du serveur.
+    Worlds,
     /// `server.properties` et réglages de lancement.
     Config,
     /// Mesures et cœurs alloués.
@@ -177,6 +179,7 @@ impl Ops<'_> {
                 | Request::RestartServer { .. }
                 | Request::UpdateHytale { .. }
                 | Request::InstallJava { .. }
+                | Request::DuplicateServer { .. }
         );
         let (host, ok) = (self.host.clone(), ok.to_owned());
         self.actions.push(Action {

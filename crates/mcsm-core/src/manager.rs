@@ -25,6 +25,8 @@ use crate::registry::{Entry, GlobalConfig, Registry};
 mod catalog;
 mod config;
 mod content;
+mod crash_ops;
+mod duplicate;
 mod horizon_ops;
 mod hytale_ops;
 mod jobs;
@@ -38,6 +40,8 @@ mod sampler;
 mod scheduler;
 mod storage;
 mod transfer;
+mod uploads;
+mod worlds;
 
 pub use process::is_forbidden_in_command;
 pub use scheduler::{Entry as ScheduleEntry, Outcome as ScheduleOutcome, ScheduleView, TaskView};
@@ -51,6 +55,8 @@ pub(crate) use crate::sync::lock;
 pub use content::BatchUpdate;
 pub use ports::MINECRAFT_DEFAULT_PORT;
 pub(crate) use storage::MIN_FREE_FOR_BACKUP;
+pub use uploads::Received as UploadReceived;
+pub use worlds::{LevelType, NewWorld, WorldInfo};
 
 /// Statut d'une tâche de fond.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +173,7 @@ impl Manager {
 
     fn load(paths: Paths) -> Result<Arc<Self>> {
         paths.ensure()?;
+        forget_stale_uploads(&paths.cache_dir);
         let (global, recovered) = GlobalConfig::load_or_recover(&paths);
         let stamp = config_mtime(&paths);
         let (registry, mut warnings) = Registry::scan(&paths, &global);
@@ -261,6 +268,31 @@ impl Manager {
         *global = (next, config_mtime(&self.paths));
         drop(global);
         Ok(())
+    }
+
+    /// Crée un code d'accès distant (et active l'accès si `enable`) ; renvoie le code, affiché
+    /// une seule fois.
+    ///
+    /// # Errors
+    /// Nom vide, ou configuration illisible ou impossible à écrire.
+    pub fn add_access_code(
+        &self,
+        label: &str,
+        role: crate::remote::Role,
+        enable: bool,
+    ) -> Result<String> {
+        // Sous le verrou de `config.toml`, sur la configuration relue : un code créé ou
+        // révoqué ailleurs pendant le calcul (Argon2, près d'une seconde) n'est pas écrasé,
+        // et deux codes créés ensemble partagent le même sel.
+        let mut code = None;
+        self.update_global(|g| {
+            code = Some(
+                g.remote
+                    .add_code(label, role)
+                    .inspect(|_| g.remote.enabled |= enable),
+            );
+        })?;
+        code.unwrap_or_else(|| Err(Error::Invalid("code".into())))
     }
 
     /// Verrou exclusif entre processus sur `config.toml` (fichier `config.toml.lock`),
@@ -380,6 +412,11 @@ impl Manager {
     fn entry(&self, key: &str) -> Result<(ServerId, Entry)> {
         let registry = lock(&self.registry);
         registry.resolve(key).map(|(id, e)| (id.clone(), e.clone()))
+    }
+
+    /// Identifiant d'un serveur désigné par son identifiant ou son nom.
+    pub(crate) fn server_id(&self, key: &str) -> Option<String> {
+        self.entry(key).ok().map(|(id, _)| id.0)
     }
 
     fn runtime(&self, id: &ServerId) -> Arc<Mutex<Runtime>> {
@@ -508,6 +545,25 @@ fn eula_accepted(dir: &Path) -> bool {
     })
 }
 
+/// Modpacks envoyés (`upload-…`) restés dans le cache après un arrêt brutal pendant l'import.
+/// Au-delà d'un jour, aucun import ne peut plus être en cours.
+fn forget_stale_uploads(cache: &Path) {
+    const STALE: Duration = Duration::from_hours(24);
+    for item in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+        let stale = item.file_name().to_string_lossy().starts_with("upload-")
+            && item.file_type().is_ok_and(|t| t.is_file())
+            && item
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > STALE);
+        if stale {
+            crate::fsutil::remove_leftover(&item.path());
+        }
+    }
+}
+
 fn content_kind(entry: &Entry) -> Option<ContentKind> {
     match entry.config.flavor.kind() {
         FlavorKind::Custom if entry.dir.join("mods").is_dir() => Some(ContentKind::Mods),
@@ -529,6 +585,48 @@ pub(crate) mod tests {
         let manager = Manager::load(paths).unwrap();
         manager.import_existing(&dir, None).unwrap();
         (root, manager, dir)
+    }
+
+    #[test]
+    fn changing_properties_keeps_a_private_server_properties_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (_root, m, dir) = test_server();
+        let file = dir.join("server.properties");
+        std::fs::write(&file, "rcon.password=secret\nmotd=a\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        m.set_properties("test", &[("motd".into(), "b".into())])
+            .unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "server.properties (mot de passe RCON) rendu lisible par tous"
+        );
+    }
+
+    #[test]
+    fn modpack_uploads_left_by_a_crash_are_cleared_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(dir.path());
+        paths.ensure().unwrap();
+        let old = paths.cache_dir.join("upload-120000000000000-pack.mrpack");
+        let fresh = paths.cache_dir.join("upload-120000000000001-autre.mrpack");
+        let unrelated = paths.cache_dir.join("index.json");
+        for f in [&old, &fresh, &unrelated] {
+            std::fs::write(f, b"x").unwrap();
+        }
+        let two_days = std::time::SystemTime::now() - Duration::from_hours(48);
+        for f in [&old, &unrelated] {
+            std::fs::File::options()
+                .write(true)
+                .open(f)
+                .unwrap()
+                .set_modified(two_days)
+                .unwrap();
+        }
+        let _m = Manager::load(paths).unwrap();
+        assert!(!old.exists(), "reste d'un envoi interrompu");
+        assert!(fresh.exists(), "envoi peut-être encore en cours");
+        assert!(unrelated.exists());
     }
 
     #[test]

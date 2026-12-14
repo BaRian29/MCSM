@@ -110,7 +110,77 @@ fn cli() -> Command {
                 .about(tr!("Requête JSON brute du protocole de contrôle", "Raw JSON request of the control protocol"))
                 .arg(Arg::new("json").required(true)),
         )
-        .subcommands([backup_cmd(&server), schedule_cmd(&server), remote_cmd(), host_cmd()])
+        .subcommands([backup_cmd(&server), schedule_cmd(&server), remote_cmd(), host_cmd(), log_cmd(), duplicate_cmd(&server), crash_cmd(&server), cli::world::command(&server)])
+}
+
+fn duplicate_cmd(server: &impl Fn() -> Arg) -> Command {
+    Command::new("duplicate")
+        .about(tr!(
+            "Copie un serveur sur ce PC (nouveau nom, port libre), même s'il tourne",
+            "Copy a server on this PC (new name, free port), even while it runs"
+        ))
+        .arg(server())
+        .arg(
+            Arg::new("name")
+                .required(true)
+                .help(tr!("Nom de la copie", "Name of the copy")),
+        )
+        .arg(
+            Arg::new("fresh-world")
+                .long("fresh-world")
+                .action(ArgAction::SetTrue)
+                .help(tr!(
+                    "Sans le monde : la copie en génère un nouveau",
+                    "Without the world: the copy generates a new one"
+                )),
+        )
+}
+
+fn crash_cmd(server: &impl Fn() -> Arg) -> Command {
+    Command::new("crash")
+        .about(tr!(
+            "Explique le dernier plantage d'un serveur",
+            "Explain a server's last crash"
+        ))
+        .arg(server())
+        .arg(
+            Arg::new("report")
+                .long("report")
+                .action(ArgAction::SetTrue)
+                .help(tr!(
+                    "Afficher le rapport de plantage brut",
+                    "Show the raw crash report"
+                )),
+        )
+}
+
+fn log_cmd() -> Command {
+    Command::new("log")
+        .about(tr!(
+            "Journal des actions : qui a fait quoi, d'où et quand",
+            "Action log: who did what, from where and when"
+        ))
+        .arg(
+            Arg::new("server")
+                .long("server")
+                .help(tr!("Un seul serveur", "One server only")),
+        )
+        .arg(
+            Arg::new("since")
+                .long("since")
+                .help(tr!("Depuis : 30m, 12h, 7d…", "Since: 30m, 12h, 7d…")),
+        )
+        .arg(
+            Arg::new("origin")
+                .long("origin")
+                .value_parser(["local", "cli", "claude", "schedule", "remote"]),
+        )
+        .arg(
+            Arg::new("limit")
+                .long("limit")
+                .value_parser(clap::value_parser!(usize))
+                .default_value("50"),
+        )
 }
 
 fn schedule_cmd(server: &impl Fn() -> Arg) -> Command {
@@ -690,6 +760,21 @@ fn main() -> anyhow::Result<()> {
         Some(("backup", m)) => backup(&target()?, m),
         Some(("schedule", m)) => schedule(&target()?, m),
         Some(("call", m)) => cli::raw(&target()?, &arg(m, "json")),
+        Some(("duplicate", m)) => cli::duplicate(
+            &target()?,
+            &arg(m, "server"),
+            &arg(m, "name"),
+            m.get_flag("fresh-world"),
+        ),
+        Some(("crash", m)) => cli::crash(&target()?, &arg(m, "server"), m.get_flag("report")),
+        Some(("world", m)) => cli::world::run(&target()?, m),
+        Some(("log", m)) => cli::action_log(
+            &target()?,
+            m.get_one::<String>("server").cloned(),
+            m.get_one::<String>("since").map(String::as_str),
+            m.get_one::<String>("origin").cloned(),
+            m.get_one::<usize>("limit").copied().unwrap_or(50),
+        ),
         Some(("remote", m)) => remote(&paths, m),
         Some(("host", m)) => match m.subcommand() {
             Some(("code", p)) => {

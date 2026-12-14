@@ -20,8 +20,10 @@ mod backups;
 mod config;
 mod console;
 mod content;
+mod duplicate;
 mod players;
 mod schedule;
+mod worlds;
 
 use config::ConfigForm;
 
@@ -37,6 +39,7 @@ enum Tab {
     Backups,
     Schedule,
     Resources,
+    Worlds,
     Files,
 }
 
@@ -67,6 +70,13 @@ pub struct ServerView {
     schedule: Refresh<mcsm_core::manager::ScheduleView>,
     task_form: schedule::TaskForm,
     files: mcsm_widgets::Files,
+    /// Fenêtre « Dupliquer » ouverte.
+    duplicate: Option<duplicate::Form>,
+    worlds: worlds::State,
+    /// Explication du dernier plantage.
+    crash: mcsm_widgets::CrashPanel,
+    /// Explication demandée alors que le serveur n'est pas marqué « planté ».
+    crash_open: bool,
 }
 
 impl ServerView {
@@ -246,6 +256,7 @@ fn server_page(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         .update(&source, Duration::from_secs(2), Target::detail);
     header(app, ui, s);
     ui.add_space(6.0);
+    let has_worlds = worlds::available(app, s);
     ui.horizontal_wrapped(|ui| {
         for (tab, label) in [
             (Tab::Console, "Console"),
@@ -255,8 +266,12 @@ fn server_page(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             (Tab::Resources, tr!("Ressources", "Resources")),
             (Tab::Backups, tr!("Sauvegardes", "Backups")),
             (Tab::Schedule, tr!("Planning", "Schedule")),
+            (Tab::Worlds, tr!("Mondes", "Worlds")),
             (Tab::Files, tr!("Fichiers", "Files")),
         ] {
+            if tab == Tab::Worlds && !has_worlds {
+                continue;
+            }
             let on = app.server_view.tab == tab;
             let text = RichText::new(label).color(if on { theme::ACCENT } else { theme::TEXT });
             if ui.selectable_label(on, text).clicked() {
@@ -273,6 +288,7 @@ fn server_page(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         Tab::Backups => backups::backups(app, ui, s),
         Tab::Schedule => schedule::schedule(app, ui, s),
         Tab::Resources => super::resources::show(app, ui, s),
+        Tab::Worlds => worlds::worlds(app, ui, s),
         Tab::Files => {
             let can_write = app.can("write_file");
             let target = app.target.clone();

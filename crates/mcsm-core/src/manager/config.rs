@@ -28,7 +28,7 @@ pub(super) fn write_config(dir: &std::path::Path, name: &str, text: &str) -> Res
             "{name} exceeds 1 MiB"
         )));
     }
-    crate::fsutil::write_atomic(&dir.join(name), text.as_bytes(), 0o644)
+    crate::fsutil::write_atomic_keeping_mode(&dir.join(name), text.as_bytes(), 0o644)
 }
 
 /// Dossier du monde (`level-name`, `world.name`) : un chemin relatif qui reste dans le

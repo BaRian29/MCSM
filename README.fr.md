@@ -17,12 +17,16 @@ MCSM est une application Linux (Rust, egui) qui installe et fait tourner des ser
 - [Serveurs Hytale](#serveurs-hytale)
 - [Serveurs Horizon](#serveurs-horizon)
 - [Mods et plugins](#mods-et-plugins)
+- [Mondes](#mondes)
 - [Sauvegardes](#sauvegardes)
 - [Tâches planifiées](#tâches-planifiées)
 - [Joueurs](#joueurs)
 - [Fichiers des serveurs](#fichiers-des-serveurs)
+- [Explication des plantages](#explication-des-plantages)
 - [Ressources et diagnostic du lag](#ressources-et-diagnostic-du-lag)
 - [Accès à distance](#accès-à-distance)
+- [Journal des actions](#journal-des-actions)
+- [Dupliquer un serveur](#dupliquer-un-serveur)
 - [Copier un serveur sur un autre PC](#copier-un-serveur-sur-un-autre-pc)
 - [Application Android](#application-android)
 - [Intégration Claude](#intégration-claude)
@@ -35,18 +39,21 @@ MCSM est une application Linux (Rust, egui) qui installe et fait tourner des ser
 
 ## Fonctions
 
-- Créer, importer, démarrer, arrêter, redémarrer et tuer des serveurs.
+- Créer, importer, dupliquer, démarrer, arrêter, redémarrer et tuer des serveurs.
 - Console en direct : niveaux de log en couleur, saisie de commandes, joueurs en ligne, RAM, durée.
 - Configuration : `server.properties` (booléens en cases à cocher), mémoire, Java, arguments JVM, redémarrage après un crash.
 - Un port par serveur : un nouveau serveur reçoit le premier port libre ; un port pris par un autre serveur est refusé.
 - Java téléchargé à la demande (Eclipse Temurin), sans droits root.
 - Mods et plugins depuis Modrinth, avec dépendances, vérification des empreintes, mises à jour et retour arrière.
+- Mondes : importer un monde solo ou un zip, en créer un (graine, type), changer de monde, exporter au format solo.
 - Sauvegardes zip avec rotation, épinglage et restauration (serveur entier ou monde seul).
 - Redémarrages, sauvegardes et commandes console planifiés.
 - Joueurs : qui est en ligne, historique, liste blanche, opérateurs, bannis.
 - Explorateur et éditeur de fichiers texte, limités au dossier du serveur.
+- Explication des plantages : cause en clair (Java, mémoire, dépendance manquante, mod en cause…) et bouton pour corriger.
 - Ressources rapportées à ce que le serveur a le droit d'utiliser, avec un diagnostic du lag.
 - Accès à distance en TLS, avec un code par appareil et trois rôles.
+- Journal des actions : qui a démarré, arrêté, modifié ou supprimé quoi, d'où et quand.
 - Application Android (client distant), copie d'un serveur entre PC, onglet Claude et serveur MCP.
 - Interface en français et en anglais.
 
@@ -182,6 +189,26 @@ Chaque version de Minecraft demande le Java indiqué par le manifeste Mojang (pa
 - Les fichiers inconnus de Modrinth sont listés sous **Source inconnue**.
 - Redémarre le serveur pour charger les changements.
 
+## Mondes
+
+Onglet **Mondes** (serveurs Minecraft Java), ou `mcsm world list|new|use|import|export|delete`.
+
+| Action | Détail | Rôle |
+|---|---|---|
+| Lister | nom, monde actif, taille (dimensions Paper comprises), version, graine | Lecture |
+| Nouveau monde | nom, graine, type (normal, plat, amplifié, grands biomes), structures ; généré au prochain démarrage | Admin, serveur arrêté |
+| Utiliser | change `level-name` ; l'ancien monde est gardé | Admin, serveur arrêté |
+| Importer | zip (monde à la racine ou dans un dossier) ou dossier solo (`~/.minecraft/saves`) | Admin |
+| Exporter | zip au format solo : `<nom>/level.dat`, dimensions Paper remises dans `DIM-1` et `DIM1` | Admin |
+| Supprimer | sauvegarde complète d'abord ; jamais le monde actif | Admin |
+
+- Un monde enregistré par une version de Minecraft plus récente que le serveur est refusé (l'ouvrir l'abîmerait). Les instantanés (`24w14a`) ne sont pas comparés.
+- Import vers un hôte distant : envoi par morceaux de 2 Mio, repris après une coupure ; un dossier est d'abord zippé. Export : téléchargement par morceaux, empreinte SHA-256 vérifiée.
+- Importer et exporter à distance demandent **Autoriser la modification des fichiers à distance** sur l'hôte. Importer un chemin de l'hôte est réservé à l'hôte lui-même.
+- Archives piégées refusées (`../`, liens, bombe zip), `level.dat` lu avec des limites. Verrou `session.lock` jamais copié.
+- Android : lister, créer, changer et supprimer. L'import et l'export se font depuis un PC.
+- Hytale et Horizon : pas encore.
+
 ## Sauvegardes
 
 - Zip du monde, de la configuration et des mods. Bibliothèques, logs et fichiers retéléchargeables sont exclus.
@@ -235,6 +262,30 @@ mcsm schedule run <serveur> t2
 - Un fichier modifié depuis son ouverture n'est pas écrasé.
 - À distance : modifier demande un code Admin et la case **Autoriser la modification des fichiers à distance** de l'hôte.
 
+## Explication des plantages
+
+Après un plantage, la console affiche la cause probable et un encadré propose le correctif. Serveur arrêté : **Analyser le dernier plantage**. En ligne de commande : `mcsm crash <serveur> [--report]`.
+
+| Repéré | Correctif proposé |
+|---|---|
+| `UnsupportedClassVersionError` | installer la bonne version de Java |
+| `OutOfMemoryError`, mémoire impossible à réserver | régler la mémoire |
+| `FAILED TO BIND TO PORT` | changer de port |
+| EULA non acceptée | accepter l'EULA |
+| dépendance manquante ou de mauvaise version (Fabric, Quilt, Forge, NeoForge) | chercher la dépendance sur Modrinth, ou désactiver le mod |
+| mod prévu pour une autre version de Minecraft | désactiver le mod |
+| mod nommé dans le rapport (mixin, `-- MOD x --`, `Mod File:`) | revenir à sa version d'avant s'il vient d'être mis à jour, ou le désactiver |
+| même mod installé deux fois | désactiver l'un des fichiers |
+| mod pour un autre chargeur (Fabric sur Forge, mod sur Paper…) | désactiver le fichier |
+| serveur bloqué (watchdog) | diagnostic du lag |
+| monde illisible | restaurer une sauvegarde |
+
+- Sources lues : le rapport de `crash-reports/` du dernier lancement, la fin de la console (ou de `logs/latest.log`), les métadonnées des mods (`fabric.mod.json`, `quilt.mod.json`, `mods.toml`, `neoforge.mods.toml`, `plugin.yml`).
+- Rien n'est fait sans clic : chaque correctif demande confirmation et garde le rôle de l'opération (désactiver un mod : Admin).
+- 3 plantages identiques à la suite : le redémarrage automatique est suspendu. Un démarrage à la main remet le compteur à zéro, comme une exécution de plus de 30 minutes.
+- Diagnostic visible par tous les rôles, sans les chemins de l'hôte. Rapport brut : codes Admin.
+- Cause non reconnue : la ligne d'erreur la plus parlante est citée.
+
 ## Ressources et diagnostic du lag
 
 Les valeurs sont rapportées à ce que le serveur peut utiliser (ses cœurs autorisés et son `-Xmx`), pas à toute la machine.
@@ -287,7 +338,7 @@ mcsm --remote salon logs survie -f
 |---|---|
 | Lecture | voir les serveurs, la console, les ressources, les propriétés, les mods, les sauvegardes, le planning, les joueurs ; lire les fichiers |
 | Opérateur | Lecture, plus démarrer, arrêter, redémarrer, tuer, commandes console, actions sur les joueurs, faire des sauvegardes, lancer une tâche planifiée |
-| Admin | tout : créer, configurer, mods, fichiers, Java, restaurer, supprimer ou épingler des sauvegardes, modifier le planning, supprimer des serveurs |
+| Admin | tout : créer, configurer, mods, fichiers, Java, restaurer, supprimer ou épingler des sauvegardes, modifier le planning, supprimer des serveurs, lire le journal des actions |
 
 L'hôte vérifie le rôle à chaque requête. Un changement de rôle ou une révocation s'applique tout de suite aux sessions ouvertes.
 
@@ -302,6 +353,36 @@ L'hôte vérifie le rôle à chaque requête. Un changement de rôle ou une rév
 - Les arguments JVM qui lancent du code ou ouvrent des ports, et les chemins Java qui ne sont pas des JVM détectées, sont refusés aux clients distants et à Claude.
 - Les connexions sont notées dans `remote-access.log` (Paramètres, ou `mcsm host status`).
 - Un code Admin peut installer des mods, qui exécutent du code sur l'hôte : ne le donne qu'à des appareils de confiance.
+
+## Journal des actions
+
+Page **📜 Journal** sur le PC, **Journal des actions** sur Android (codes Admin), `mcsm log` en ligne de commande.
+
+- Une ligne par action qui change quelque chose : démarrer, arrêter, commande console, propriétés, mods, fichiers, sauvegardes, planning, codes d'accès, paramètres…
+- Origine : ce PC, ligne de commande, Claude, planning, ou accès distant avec le nom du code, son rôle et l'adresse IP.
+- Aussi : connexions distantes, codes refusés, actions refusées faute de rôle.
+- Pas noté : les consultations (listes, console, lecture de fichiers).
+- Jamais écrit : le contenu des fichiers, les valeurs des réglages sensibles (mots de passe, jetons, webhooks), les arguments des commandes console (seul le premier mot est gardé).
+- Gardé 90 jours, 10 Mo au plus. Filtres par serveur et par origine.
+- Lecture à distance réservée aux codes Admin. Hôtes antérieurs à 1.6 : pas de journal.
+
+```bash
+mcsm log                                   # 50 dernières actions
+mcsm log --server survie --since 7d        # 30m, 12h, 7d
+mcsm log --origin remote --limit 200       # local, cli, claude, schedule, remote
+```
+
+## Dupliquer un serveur
+
+Onglet **Configuration** → **Dupliquer…** (PC et Android, codes Admin), ou `mcsm duplicate <serveur> "<nom>" [--fresh-world]`.
+
+- Copie sur le même PC, pour tester une mise à jour ou un mod sans toucher à l'original.
+- Possible même si le serveur tourne : `save-off` et `save-all flush` avant la copie, `save-on` après (comme une sauvegarde).
+- **Copier le monde** (par défaut) ou monde neuf : la copie génère alors un monde à son premier démarrage, avec la même graine si `server.properties` en fixe une.
+- La copie arrive arrêtée, sur le premier port libre, sous le nom choisi (« (2) » ajouté s'il est pris). Planning et redémarrage automatique sont coupés. Java, mémoire et arguments JVM sont gardés.
+- Copiés : mods, configuration, bibliothèques et binaires (rien à retélécharger). Non copiés : identifiants Hytale (nouvelle connexion à faire), journaux, rapports de plantage, sauvegardes.
+- Refusée si un lien symbolique est dans le dossier, ou s'il resterait moins de 2 Gio libres.
+- Sur Btrfs ou XFS, les fichiers partagent leurs blocs : la copie d'un gros monde est presque instantanée.
 
 ## Copier un serveur sur un autre PC
 
@@ -375,6 +456,10 @@ mcsm list
 mcsm start|stop|restart <serveur>
 mcsm cmd <serveur> say Bonjour
 mcsm logs <serveur> -f
+mcsm log [--server <serveur>] [--since 7d]
+mcsm duplicate <serveur> "<nom>" [--fresh-world]
+mcsm crash <serveur> [--report]
+mcsm world list|new|use|import|export|delete <serveur> …
 mcsm backup …  /  mcsm schedule …  /  mcsm host …  /  mcsm remote …
 mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
 mcsm headless                   # hôte sans fenêtre (systemctl --user enable --now mcsm-headless)
@@ -397,6 +482,7 @@ mcsm headless                   # hôte sans fenêtre (systemctl --user enable -
 | Hôtes appairés | `~/.config/mcsm/remotes.toml` (mode 600) |
 | Certificat TLS de l'hôte | `~/.config/mcsm/remote/` |
 | Journal des connexions distantes | `~/.local/share/mcsm/remote-access.log` |
+| Journal des actions | `~/.local/share/mcsm/actions.jsonl` (mode 600) |
 | JDK installés par MCSM | `~/.local/share/mcsm/java/<version>/` |
 | Socket | `$XDG_RUNTIME_DIR/mcsm.sock` |
 

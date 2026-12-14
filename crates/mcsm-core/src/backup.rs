@@ -56,6 +56,12 @@ fn skipped(rel: &Path) -> bool {
         || crate::fsutil::is_temporary(rel)
 }
 
+/// Dossier gardé par les sauvegardes comme par les copies (duplication, migration) ? Un monde
+/// ne doit jamais porter un nom que l'une d'elles ignore.
+pub(crate) fn always_kept(rel: &Path) -> bool {
+    !skipped(rel) && migratable(rel)
+}
+
 /// Une migration conserve aussi les binaires et dépendances. Même filtre à la réception :
 /// ne jamais importer une identité, un verrou ou les restes d'une opération interrompue.
 pub(crate) fn migratable(rel: &Path) -> bool {
@@ -128,7 +134,7 @@ impl Migration<'_> {
 
 /// Les archives (`.jar`, `.zip`) sont déjà compressées : les recompresser coûte du temps
 /// sans rien gagner.
-fn compression_for(path: &Path) -> zip::CompressionMethod {
+pub(crate) fn compression_for(path: &Path) -> zip::CompressionMethod {
     let packed = path.extension().and_then(|x| x.to_str()).is_some_and(|x| {
         ["jar", "zip", "gz", "png", "ogg"]
             .iter()
@@ -199,9 +205,16 @@ fn append_dir(
                 Err(_) if entry.file_name() == "session.lock" => continue,
                 result => result.at(&path)?,
             };
+            // Droits notés : un fichier privé le reste et un script reste exécutable à la
+            // restauration.
+            let mode = {
+                use std::os::unix::fs::PermissionsExt as _;
+                src.metadata().at(&path)?.permissions().mode() & 0o777
+            };
             let options = SimpleFileOptions::default()
                 .large_file(true)
-                .compression_method(compression_for(&path));
+                .compression_method(compression_for(&path))
+                .unix_permissions(mode);
             zip.start_file(rel.to_string_lossy(), options)?;
             if let Some(transfer) = migration.as_deref_mut() {
                 let size = src.metadata().at(&path)?.len();

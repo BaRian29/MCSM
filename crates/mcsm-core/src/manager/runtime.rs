@@ -36,6 +36,12 @@ pub(super) struct Runtime {
     pub(super) backup_after_stop: bool,
     pub(super) stop_deadline: Option<Instant>,
     pub(super) started_at: Option<Instant>,
+    /// Heure du dernier lancement : seul un rapport de plantage écrit depuis le concerne.
+    pub(super) launched_at: Option<std::time::SystemTime>,
+    /// Durée de la dernière exécution, connue à l'arrêt.
+    pub(super) last_uptime: Option<std::time::Duration>,
+    /// Empreinte du dernier plantage et nombre de plantages identiques à la suite.
+    pub(super) crash_streak: Option<(String, u32)>,
     pub(super) restarts: u32,
     /// URL d'autorisation Hytale en attente (`/auth login device`).
     pub(super) auth_url: Option<String>,
@@ -65,6 +71,9 @@ impl Default for Runtime {
             backup_after_stop: false,
             stop_deadline: None,
             started_at: None,
+            launched_at: None,
+            last_uptime: None,
+            crash_streak: None,
             restarts: 0,
             auth_url: None,
             auth_status: hytale::AuthStatus::Unknown,
@@ -271,8 +280,12 @@ pub(super) fn poll_exit(rt: &Mutex<Runtime>) -> Option<bool> {
     guard.login_requested = None;
     guard.auth_url = None;
     guard.auth_file = None;
+    guard.last_uptime = guard.started_at.map(|t| t.elapsed());
     guard.started_at = None;
     let clean = guard.stop_requested || code == Some(0);
+    if clean {
+        guard.crash_streak = None;
+    }
     guard.state = if clean {
         RunState::Stopped
     } else {

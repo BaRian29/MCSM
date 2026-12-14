@@ -3,6 +3,9 @@
 use mcsm_core::{tr, trf};
 use std::time::Duration;
 
+pub mod world;
+
+use mcsm_core::audit::{self, Entry, Origin};
 use mcsm_core::backup::BackupInfo;
 use mcsm_core::control::{Client, Request};
 use mcsm_core::manager::ScheduleView;
@@ -45,7 +48,7 @@ impl Target {
                 Err(e) if req.needs_host() => return Err(e.into()),
                 Err(_) => {
                     let manager = Manager::open(paths.clone())?;
-                    control::handle(&manager, req.clone())?
+                    control::handle_from(&manager, req.clone(), Origin::Cli)?
                 }
             },
             Self::Remote(link) => link.call_dedicated(req)?,
@@ -222,6 +225,139 @@ pub fn logs(target: &Target, server: &str, follow: bool) -> anyhow::Result<()> {
     }
 }
 
+/// `mcsm crash <serveur> [--report]`
+///
+/// # Errors
+/// Serveur inconnu, aucun rapport (`--report`), erreur de connexion.
+pub fn crash(target: &Target, server: &str, report: bool) -> anyhow::Result<()> {
+    if report {
+        let value = target.call(&Request::CrashReport {
+            server: server.to_owned(),
+            file: None,
+        })?;
+        let text = value
+            .get("report")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        for line in text.lines() {
+            println!("{}", terminal_safe(line));
+        }
+        return Ok(());
+    }
+    let value = target.call(&Request::CrashDiagnosis {
+        server: server.to_owned(),
+    })?;
+    let diagnosis: mcsm_core::crash::Diagnosis = serde_json::from_value(value)?;
+    println!("{}", terminal_safe(&diagnosis.headline()));
+    for cause in diagnosis.causes.iter().skip(1) {
+        println!(
+            "  · {} — {}",
+            terminal_safe(&cause.title),
+            terminal_safe(&cause.detail)
+        );
+    }
+    for cause in &diagnosis.causes {
+        for fix in &cause.fixes {
+            println!("  → {}", terminal_safe(&mcsm_core::crash::fix_label(fix)));
+        }
+    }
+    if let Some(name) = &diagnosis.report {
+        println!(
+            "{}",
+            trf!(
+                "Rapport : crash-reports/{name} (`mcsm crash {server} --report`)",
+                "Report: crash-reports/{name} (`mcsm crash {server} --report`)"
+            )
+        );
+    }
+    Ok(())
+}
+
+/// `mcsm duplicate <serveur> <nom> [--fresh-world]`
+///
+/// # Errors
+/// Serveur inconnu, place insuffisante, code sans le rôle Admin…
+pub fn duplicate(
+    target: &Target,
+    server: &str,
+    name: &str,
+    fresh_world: bool,
+) -> anyhow::Result<()> {
+    let value = target.call(&Request::DuplicateServer {
+        server: server.to_owned(),
+        name: name.to_owned(),
+        fresh_world,
+    })?;
+    let copy: ServerSummary = serde_json::from_value(value)?;
+    let port = copy.port.map_or_else(|| "—".to_owned(), |p| p.to_string());
+    println!(
+        "{}",
+        terminal_safe(&trf!(
+            "Copie créée : « {} » ({}) — port {port}, arrêtée, planning coupé",
+            "Copy created: “{}” ({}) — port {port}, stopped, schedule off",
+            copy.name,
+            copy.id.0
+        ))
+    );
+    Ok(())
+}
+
+/// `mcsm log [--server] [--since 7d] [--origin] [--limit]` : les plus récentes en dernier.
+///
+/// # Errors
+/// Durée illisible, erreur de connexion ou code sans le rôle Admin.
+pub fn action_log(
+    target: &Target,
+    server: Option<String>,
+    since: Option<&str>,
+    origin: Option<String>,
+    limit: usize,
+) -> anyhow::Result<()> {
+    let since = since
+        .map(|text| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+            parse_age(text).map(|secs| now.saturating_sub(secs))
+        })
+        .transpose()?;
+    let value = target.call(&Request::ActionLog {
+        server,
+        origin,
+        since,
+        offset: 0,
+        limit: Some(limit),
+    })?;
+    let entries: Vec<audit::Entry> = serde_json::from_value(value)?;
+    if entries.is_empty() {
+        println!("{}", tr!("Aucune action notée.", "No action logged."));
+    }
+    for entry in entries.iter().rev() {
+        println!("{}", terminal_safe(&audit::line(entry)));
+    }
+    Ok(())
+}
+
+/// Durée « 30m », « 12h », « 7d » en secondes.
+fn parse_age(text: &str) -> anyhow::Result<i64> {
+    let text = text.trim();
+    let cut = text.char_indices().last().map_or(0, |(i, _)| i);
+    let (number, unit) = text.split_at(cut);
+    let factor = match unit {
+        "m" => 60,
+        "h" => 3600,
+        "d" | "j" => 86_400,
+        _ => 0,
+    };
+    match number.parse::<i64>() {
+        Ok(n) if factor > 0 && n >= 0 => Ok(n.saturating_mul(factor)),
+        _ => Err(anyhow::anyhow!(trf!(
+            "durée illisible : {text} (exemples : 30m, 12h, 7d)",
+            "unreadable duration: {text} (examples: 30m, 12h, 7d)"
+        ))),
+    }
+}
+
 /// `mcsm remote pair <adresse> <code> [--name]`
 ///
 /// # Errors
@@ -389,12 +525,11 @@ pub fn remote_transfer(paths: &Paths, t: &Transfer) -> anyhow::Result<()> {
 /// Fichier de profils illisible.
 pub fn remote_forget(paths: &Paths, name: &str) -> anyhow::Result<()> {
     let mut profiles = Profiles::load(paths)?;
-    let before = profiles.hosts.len();
-    profiles.hosts.retain(|p| p.name != name);
+    let known = profiles.remove(name);
     profiles.save(paths)?;
     println!(
         "{}",
-        if profiles.hosts.len() < before {
+        if known {
             tr!("Hôte oublié.", "Host forgotten.")
         } else {
             tr!("Hôte inconnu.", "Unknown host.")
@@ -419,16 +554,19 @@ pub fn parse_role(text: &str) -> anyhow::Result<Role> {
     }
 }
 
+/// Note dans le journal des actions un réglage de l'accès distant fait en ligne de commande.
+fn note(paths: &Paths, op: &str, detail: &str) {
+    audit::record(paths, &Entry::now(Origin::Cli, op, None, detail));
+}
+
 /// `mcsm host code --label <nom> --role <rôle>` : ajoute un code (affiché une seule fois).
 ///
 /// # Errors
 /// Configuration illisible ou libellé vide.
 pub fn host_code(paths: &Paths, label: &str, role: Role) -> anyhow::Result<()> {
     let manager = Manager::open(paths.clone())?;
-    let mut settings = manager.global().remote;
-    let code = settings.add_code(label, role)?;
-    settings.enabled = true;
-    manager.update_global(|g| g.remote = settings)?;
+    let code = manager.add_access_code(label, role, true)?;
+    note(paths, "new_code", &format!("{label} ({})", role.label()));
     let identity = Identity::load_or_create(paths)?;
     println!(
         "{}",
@@ -490,14 +628,23 @@ pub fn host_codes(paths: &Paths) -> anyhow::Result<()> {
 /// Configuration illisible.
 pub fn host_revoke(paths: &Paths, id: Option<&str>) -> anyhow::Result<()> {
     let manager = Manager::open(paths.clone())?;
-    let mut settings = manager.global().remote;
-    let done = if let Some(id) = id {
-        settings.revoke(id)
-    } else {
-        settings.revoke_all();
-        true
-    };
-    manager.update_global(|g| g.remote = settings)?;
+    // Sous le verrou de `config.toml`, sur la configuration relue.
+    let mut done = false;
+    manager.update_global(|g| {
+        done = if let Some(id) = id {
+            g.remote.revoke(id)
+        } else {
+            g.remote.revoke_all();
+            true
+        };
+    })?;
+    if done {
+        note(
+            paths,
+            "revoke_code",
+            id.unwrap_or_else(|| tr!("tous", "all")),
+        );
+    }
     println!(
         "{}",
         if done {
@@ -522,6 +669,7 @@ pub fn host_revoke(paths: &Paths, id: Option<&str>) -> anyhow::Result<()> {
 pub fn host_role(paths: &Paths, id: &str, role: Role) -> anyhow::Result<()> {
     let manager = Manager::open(paths.clone())?;
     manager.update_global(|g| g.remote.set_role(id, role))?;
+    note(paths, "set_code_role", &format!("{id} → {}", role.label()));
     host_codes(paths)
 }
 
@@ -537,6 +685,8 @@ pub fn host_toggle(paths: &Paths, enabled: bool, bind: Option<&str>) -> anyhow::
             b.clone_into(&mut g.remote.bind);
         }
     })?;
+    let bind = bind.map(|b| format!(", bind={b}")).unwrap_or_default();
+    note(paths, "host_settings", &format!("enabled={enabled}{bind}"));
     host_status(paths)
 }
 
@@ -660,6 +810,16 @@ fn confirm(question: &str) -> anyhow::Result<bool> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn log_ages_are_read_in_minutes_hours_and_days() {
+        assert_eq!(super::parse_age("30m").unwrap(), 1800);
+        assert_eq!(super::parse_age("12h").unwrap(), 43_200);
+        assert_eq!(super::parse_age("7d").unwrap(), 604_800);
+        for bad in ["", "7", "d", "-1d", "7w", "1é"] {
+            assert!(super::parse_age(bad).is_err(), "{bad}");
+        }
+    }
     use super::*;
 
     #[test]
