@@ -51,17 +51,20 @@ jobs:
             target
           key: apk-${{ hashFiles('Cargo.lock') }}
 
+      # La vraie clé ne sert que sur master : une autre branche (celle d'une PR Dependabot
+      # corrigée par Claude, par exemple) compile du code pas encore relu, dont les build.rs
+      # pourraient lire la clé dans l'environnement. Ailleurs, l'APK est signé par une clé jetable.
       - name: Clé de signature
         env:
-          KEYSTORE_B64: ${{ secrets.MCSM_KEYSTORE_B64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.MCSM_KEYSTORE_PASSWORD }}
+          KEYSTORE_B64: ${{ github.ref == 'refs/heads/master' && secrets.MCSM_KEYSTORE_B64 || '' }}
+          KEYSTORE_PASSWORD: ${{ github.ref == 'refs/heads/master' && secrets.MCSM_KEYSTORE_PASSWORD || '' }}
         run: |
           ks="$RUNNER_TEMP/release.jks"
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > "$ks"
             pass="$KEYSTORE_PASSWORD"
           else
-            echo "::warning::Pas de secret MCSM_KEYSTORE_B64 : APK signé avec une clé jetable."
+            echo "::warning::Pas de secret MCSM_KEYSTORE_B64 (ou branche autre que master) : APK signé avec une clé jetable."
             pass="$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32)"
             keytool -genkeypair -keystore "$ks" -storetype PKCS12 -alias mcsm \
               -storepass "$pass" -keypass "$pass" -keyalg RSA -keysize 4096 \

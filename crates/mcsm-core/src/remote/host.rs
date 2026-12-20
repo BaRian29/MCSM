@@ -31,6 +31,8 @@ type Table = Mutex<(usize, HashMap<IpAddr, usize>)>;
 #[derive(Debug, Default)]
 pub struct Limits {
     failures: Mutex<HashMap<IpAddr, Strikes>>,
+    /// Refus notés au journal des actions par code, dans l'heure en cours.
+    refusals: Mutex<HashMap<String, (u32, Instant)>>,
     /// Nouvelles connexions par adresse dans la minute en cours.
     rate: Mutex<HashMap<IpAddr, (u32, Instant)>>,
     /// Dernier nettoyage des deux tables ci-dessus (au plus une fois par seconde).
@@ -67,7 +69,23 @@ const MAX_CONNECTIONS_PER_MINUTE: u32 = 20;
 /// nombreux préfixes IPv6 ne peut pas faire grossir la mémoire ni ralentir l'acceptation.
 const MAX_TRACKED: usize = 50_000;
 
+/// Refus d'un même code notés au journal des actions, par heure.
+const REFUSALS_LOGGED: u32 = 20;
+
 impl Limits {
+    /// Faut-il noter ce refus du code `code` au journal des actions ?
+    fn log_refusal(&self, code: &str) -> bool {
+        let mut table = lock(&self.refusals);
+        table.retain(|_, (_, since)| since.elapsed() < Duration::from_hours(1));
+        let (count, _) = table
+            .entry(code.to_owned())
+            .or_insert_with(|| (0, Instant::now()));
+        *count = count.saturating_add(1);
+        let logged = *count <= REFUSALS_LOGGED;
+        drop(table);
+        logged
+    }
+
     /// Nettoyage des entrées périmées, au plus une fois par seconde : le parcourir à chaque
     /// connexion coûterait cher avec des tables pleines.
     fn prune(&self) {
@@ -344,9 +362,7 @@ fn refused_command(command: &str, role: Role) -> Option<&'static str> {
             "a console command fits on a single line, without control characters"
         ))
     } else if role != Role::Admin
-        && command
-            .trim()
-            .trim_start_matches('/')
+        && crate::manager::console_command(command)
             .to_ascii_lowercase()
             .starts_with("auth")
     {
@@ -705,8 +721,9 @@ impl Drop for Slot {
 const AUTH_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Garde d'authentification : coupe le socket si la session n'est pas authentifiée avant
-/// `deadline` (compté comme un échec d'authentification). Lâcher la valeur renvoyée (authentification réussie ou fin de session) arrête
-/// aussitôt la garde, qui ne retient donc pas la connexion au-delà de la session.
+/// `deadline` (compté comme un échec d'authentification). Envoyer `()` sur la valeur renvoyée
+/// (ligne d'authentification reçue) lève la garde ; la lâcher sans cela (fin de session)
+/// l'arrête aussi, et compte un échec si la connexion a duré plus d'un cinquième du délai.
 /// `None` si la garde ne peut pas être posée (la connexion est alors refusée).
 fn auth_deadline(
     tcp: &TcpStream,
@@ -720,28 +737,37 @@ fn auth_deadline(
     std::thread::Builder::new()
         .name("mcsm-auth-deadline".into())
         .spawn(move || {
-            if matches!(
-                armed.recv_timeout(deadline),
-                Err(mpsc::RecvTimeoutError::Timeout)
-            ) {
-                // Compté comme un échec : à force, l'adresse est bloquée dès l'acceptation.
-                let blocked = limits.record_failure(ip);
-                if let Some(journal) = &journal {
-                    journal.refused(
-                        ip,
-                        None,
-                        tr!(
-                            "délai d'authentification dépassé",
-                            "authentication deadline exceeded"
-                        ),
-                    );
-                    if let Some(d) = blocked {
-                        journal.blocked(ip, d);
+            let opened = Instant::now();
+            let reason = match armed.recv_timeout(deadline) {
+                // Ligne d'authentification reçue : `authenticate` juge (et compte) le code.
+                Ok(()) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => tr!(
+                    "délai d'authentification dépassé",
+                    "authentication deadline exceeded"
+                ),
+                // Fermée vite (vérification d'empreinte) : pas un échec. Fermée tard, juste
+                // avant le délai, elle compte : sinon quelques adresses occuperaient toutes
+                // les places « en attente » sans jamais être bloquées.
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if opened.elapsed() < deadline.checked_div(5).unwrap_or_default() {
+                        return;
                     }
+                    tr!(
+                        "connexion fermée sans authentification",
+                        "connection closed without authenticating"
+                    )
                 }
-                // Ignoré volontairement : le client a pu fermer la connexion de lui-même.
-                let _ = watch.shutdown(Shutdown::Both);
+            };
+            // Compté comme un échec : à force, l'adresse est bloquée dès l'acceptation.
+            let blocked = limits.record_failure(ip);
+            if let Some(journal) = &journal {
+                journal.refused(ip, None, reason);
+                if let Some(d) = blocked {
+                    journal.blocked(ip, d);
+                }
             }
+            // Ignoré volontairement : le client a pu fermer la connexion de lui-même.
+            let _ = watch.shutdown(Shutdown::Both);
         })
         .ok()?;
     Some(disarm)
@@ -765,9 +791,14 @@ fn authenticate(
     settings: &HostSettings,
     limits: &Limits,
     journal: &Journal,
+    deadline: &mpsc::Sender<()>,
 ) -> Option<Grant> {
-    // Pas de ligne d'authentification (simple vérification d'empreinte) : pas un échec.
+    // Pas de ligne d'authentification (simple vérification d'empreinte) : pas un échec, sauf
+    // si elle a traîné (voir `auth_deadline`).
     let auth_line = read_line(stream, MAX_AUTH_LINE)?;
+    // Ligne reçue : la garde est levée, le code est jugé (et compté s'il est faux) ici.
+    // Ignoré volontairement : la garde a pu déjà couper la connexion.
+    let _ = deadline.send(());
     if limits.locked_out(ip) {
         // Au mieux : le refus vaut avec ou sans message (le client a pu déjà partir).
         let _ = send_line(
@@ -848,7 +879,7 @@ fn session(
     if send_line(&mut stream, &hello).is_err() {
         return;
     }
-    let Some(grant) = authenticate(&mut stream, ip, &settings, &limits, &journal) else {
+    let Some(grant) = authenticate(&mut stream, ip, &settings, &limits, &journal, &deadline) else {
         return;
     };
     if !admit(&mut stream, &settings, &grant, ip, &journal) {
@@ -904,7 +935,7 @@ fn session(
             let _ = send_line(&mut stream, &json!({"ok": false, "error": admin_refusal()}));
             return;
         }
-        let response = answer(&m, &current, &grant, ip, &line, &mut online);
+        let response = answer(&m, &current, &grant, ip, &line, &mut online, &limits);
         drop(m);
         if send_line(&mut stream, &response).is_err() {
             return;
@@ -921,6 +952,7 @@ fn answer(
     ip: IpAddr,
     line: &str,
     online: &mut Pace,
+    limits: &Limits,
 ) -> Value {
     let origin = || crate::audit::Origin::Remote {
         code: Some(grant.label.clone()),
@@ -928,7 +960,12 @@ fn answer(
         ip: ip.to_string(),
     };
     // Refus noté dans le journal des actions, avec l'opération demandée.
+    // Au plus `REFUSALS_LOGGED` par code et par heure : sinon un code Lecture qui répète une
+    // opération refusée pousserait hors du journal (plafonné) tout l'historique réel.
     let refused = |req: &Request, why: &str| {
+        if !limits.log_refusal(&grant.id) {
+            return;
+        }
         if let Some(d) = crate::audit::describe_on(m, req) {
             let refusal: crate::Result<()> = Err(crate::Error::Invalid(why.to_owned()));
             crate::audit::record(m.paths(), &d.entry(origin(), &refusal));
@@ -1092,6 +1129,23 @@ mod tests {
     use std::io::Write as _;
 
     use crate::remote::{Client, Profile, Session, verifier_of};
+
+    #[test]
+    fn operators_cannot_reach_hytale_auth_through_spaces_or_slashes() {
+        for command in [
+            "auth logout",
+            "/auth logout",
+            "/ auth logout",
+            " // AUTH status",
+        ] {
+            assert!(
+                refused_command(command, Role::Operator).is_some(),
+                "{command}"
+            );
+            assert!(refused_command(command, Role::Admin).is_none(), "{command}");
+        }
+        assert!(refused_command("say authors", Role::Operator).is_none());
+    }
 
     /// Adresse d'un client de test.
     const LOCAL: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
@@ -1283,6 +1337,31 @@ mod tests {
     }
 
     #[test]
+    fn repeated_refusals_cannot_flush_the_action_log() {
+        let (_root, m, _) = crate::manager::tests::test_server();
+        let viewer = Grant {
+            id: "c1".into(),
+            label: "téléphone".into(),
+            role: Role::Viewer,
+        };
+        let settings = HostSettings::default();
+        let limits = Limits::default();
+        let mut pace = Pace::new(1000, Duration::from_mins(1));
+        let delete = r#"{"op":"delete_server","server":"test"}"#;
+        for _ in 0..100 {
+            assert_eq!(
+                answer(&m, &settings, &viewer, LOCAL, delete, &mut pace, &limits)["ok"],
+                false
+            );
+        }
+        let logged = crate::audit::read(m.paths(), &crate::audit::Query::default())
+            .iter()
+            .filter(|e| e.op == "delete_server")
+            .count();
+        assert_eq!(logged, usize::try_from(REFUSALS_LOGGED).unwrap());
+    }
+
+    #[test]
     fn mod_update_checks_share_the_online_service_budget() {
         let (_root, manager, _) = crate::manager::tests::test_server();
         let viewer = Grant {
@@ -1294,12 +1373,28 @@ mod tests {
         let mut pace = Pace::new(0, Duration::from_secs(60));
         let check = r#"{"op":"content_updates","server":"test"}"#;
         assert_eq!(
-            answer(&manager, &settings, &viewer, LOCAL, check, &mut pace),
+            answer(
+                &manager,
+                &settings,
+                &viewer,
+                LOCAL,
+                check,
+                &mut pace,
+                &Limits::default()
+            ),
             too_many_requests()
         );
         let history = r#"{"op":"player_history","server":"test"}"#;
         assert_eq!(
-            answer(&manager, &settings, &viewer, LOCAL, history, &mut pace)["ok"],
+            answer(
+                &manager,
+                &settings,
+                &viewer,
+                LOCAL,
+                history,
+                &mut pace,
+                &Limits::default()
+            )["ok"],
             true
         );
     }
@@ -1408,7 +1503,15 @@ mod tests {
             },
         ] {
             let line = serde_json::to_string(&req).unwrap();
-            let reply = answer(&m, &settings, &grant, LOCAL, &line, &mut pace);
+            let reply = answer(
+                &m,
+                &settings,
+                &grant,
+                LOCAL,
+                &line,
+                &mut pace,
+                &Limits::default(),
+            );
             assert_eq!(reply["ok"], true);
             let visible = reply["data"].to_string();
             assert!(visible.contains("motd") && visible.contains("ok"));
@@ -1499,6 +1602,51 @@ mod tests {
         let mut got = [0_u8; 3];
         quick.read_exact(&mut got).expect("toujours connecté");
         assert_eq!(&got, b"ok\n");
+    }
+
+    #[test]
+    fn closing_before_the_deadline_without_authenticating_counts_as_a_failure() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("écoute");
+        let addr = listener.local_addr().expect("adresse");
+        let test_ip: IpAddr = "192.0.2.78".parse().expect("ip");
+        let limits = Arc::new(Limits::default());
+        let count = || lock(&limits.failures).get(&test_ip).map_or(0, |s| s.count);
+        let guard_for = |limits: &Arc<Limits>| {
+            let _client = TcpStream::connect(addr).expect("connexion");
+            let (server_side, _) = listener.accept().expect("accept");
+            auth_deadline(
+                &server_side,
+                test_ip,
+                Duration::from_millis(1000),
+                Arc::clone(limits),
+                None,
+            )
+            .expect("garde")
+        };
+        // Sinon, des connexions fermées juste avant le délai occupent toutes les places
+        // « en attente » sans jamais bloquer l'adresse.
+        let guard = guard_for(&limits);
+        std::thread::sleep(Duration::from_millis(500));
+        drop(guard);
+        assert!(wait_until(|| count() == 1), "fermeture tardive non comptée");
+        // Une ligne d'authentification reçue à temps lève la garde : rien de compté ici
+        // (le code lui-même est jugé, et compté s'il est faux, par `authenticate`).
+        let guard = guard_for(&limits);
+        std::thread::sleep(Duration::from_millis(500));
+        guard.send(()).expect("garde active");
+        drop(guard);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(count(), 1);
+    }
+
+    fn wait_until(what: impl Fn() -> bool) -> bool {
+        (0..50).any(|_| {
+            let ok = what();
+            if !ok {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            ok
+        })
     }
 
     #[test]

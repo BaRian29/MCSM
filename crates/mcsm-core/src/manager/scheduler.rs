@@ -75,6 +75,8 @@ struct Slot {
     next: Option<Timestamp>,
     /// Exécution (ou compte à rebours) en cours.
     armed: bool,
+    /// Tâche active quand l'échéance a été calculée : réactivée, elle repart de maintenant.
+    enabled: bool,
 }
 
 /// État du planificateur.
@@ -135,6 +137,7 @@ impl Slot {
             action: task.action.clone(),
             next,
             armed: false,
+            enabled: task.enabled,
         }
     }
 }
@@ -225,7 +228,19 @@ impl Manager {
             .collect();
         s.slots.retain(|k, slot| present.contains(k) || slot.armed);
         for (id, tasks, hytale) in &servers {
-            for task in tasks.iter().filter(|t| t.enabled) {
+            for task in tasks {
+                if !task.enabled {
+                    // Désactivée : une fois réactivée, elle repartira de ce moment-là au lieu
+                    // de partir aussitôt sur une échéance passée (sans avertissement).
+                    let key = (id.clone(), task.id.clone());
+                    if s.slots
+                        .get(&key)
+                        .is_none_or(|slot| slot.enabled && !slot.armed)
+                    {
+                        s.slots.insert(key, Slot::new(task, None));
+                    }
+                    continue;
+                }
                 if let Some(run) = self.plan_task(&mut s, id, task, *hytale, now, tz) {
                     runs.push(run);
                 }
@@ -248,9 +263,9 @@ impl Manager {
         let key = (id.clone(), task.id.clone());
         match s.slots.get(&key) {
             Some(slot) if slot.armed => return None,
-            Some(slot) if slot.when == task.when && slot.action == task.action => {}
+            Some(slot) if slot.when == task.when && slot.action == task.action && slot.enabled => {}
             Some(_) => {
-                // Modifiée : prochaine échéance à partir de maintenant.
+                // Modifiée ou réactivée : prochaine échéance à partir de maintenant.
                 s.slots
                     .insert(key.clone(), Slot::new(task, task.when.next_after(now, tz)));
             }
@@ -799,6 +814,38 @@ mod tests {
         let next = m.plan(at("2026-12-13T03:50"), &tz());
         assert_eq!(next.len(), 1);
         assert_eq!(next[0].due, at("2026-12-13T04:00"));
+    }
+
+    #[test]
+    fn re_enabled_task_waits_for_its_next_due_time() {
+        let (root, m, _dir) = test_server();
+        let mut restart = task("", "04:00", Action::Restart);
+        m.set_schedule("test", vec![restart.clone()]).unwrap();
+        assert_eq!(m.plan(at("2026-12-10T03:30"), &tz()), []);
+        // Désactivée à 3 h 40, réactivée à 4 h 05 : pas de redémarrage immédiat sans
+        // avertissement, ni d'échéance « manquée ».
+        restart.id = "t1".into();
+        restart.enabled = false;
+        m.set_schedule("test", vec![restart.clone()]).unwrap();
+        assert_eq!(m.plan(at("2026-12-10T03:40"), &tz()), []);
+        assert_eq!(m.plan(at("2026-12-10T03:50"), &tz()), []);
+        restart.enabled = true;
+        m.set_schedule("test", vec![restart.clone()]).unwrap();
+        assert_eq!(m.plan(at("2026-12-10T04:05"), &tz()), []);
+        assert_eq!(history(&m), []);
+        let next = m.plan(at("2026-12-11T03:46"), &tz());
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].due, at("2026-12-11T04:00"));
+        // Même chose quand MCSM redémarre pendant que la tâche est désactivée.
+        restart.enabled = false;
+        m.set_schedule("test", vec![restart.clone()]).unwrap();
+        drop(m);
+        let reopened = Manager::load(crate::paths::Paths::rooted(root.path())).unwrap();
+        assert_eq!(reopened.plan(at("2026-12-13T12:00"), &tz()), []);
+        restart.enabled = true;
+        reopened.set_schedule("test", vec![restart]).unwrap();
+        assert_eq!(reopened.plan(at("2026-12-13T12:01"), &tz()), []);
+        assert_eq!(reopened.schedule("test").unwrap().history, []);
     }
 
     #[test]

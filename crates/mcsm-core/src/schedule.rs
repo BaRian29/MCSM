@@ -237,7 +237,7 @@ pub fn validate(tasks: &mut [Task]) -> Result<()> {
             }
         }
         if let Action::Command { command } = &mut task.action {
-            *command = command.trim().trim_start_matches('/').to_owned();
+            *command = crate::manager::console_command(command).to_owned();
             check_command(command)?;
         }
     }
@@ -439,6 +439,18 @@ mod tests {
                 daily("04:00", &[]),
                 Action::Command {
                     command: "auth login device".into(),
+                },
+            ),
+            (
+                daily("04:00", &[]),
+                Action::Command {
+                    command: "/ auth logout".into(),
+                },
+            ),
+            (
+                daily("04:00", &[]),
+                Action::Command {
+                    command: "// AUTH logout".into(),
                 },
             ),
             (

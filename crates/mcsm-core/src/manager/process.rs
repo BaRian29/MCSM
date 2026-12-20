@@ -153,6 +153,11 @@ impl Manager {
 
     fn launch(&self, key: &str, manual: bool) -> Result<()> {
         let (id, entry) = self.entry(key)?;
+        // Avant les vérifications du port et du dossier, qui verraient ce serveur-ci comme
+        // un autre programme.
+        if lock(&self.runtime(&id)).state.is_alive() {
+            return Err(Error::AlreadyRunning(entry.config.name));
+        }
         if !is_hytale(&entry) && !eula_accepted(&entry.dir) {
             return Err(Error::Invalid(trf!(
                 "l'EULA Minecraft n'est pas acceptée pour « {} » (https://aka.ms/MinecraftEULA) — accepte-la dans Configuration",
@@ -301,10 +306,24 @@ impl Manager {
                 manager.backup_on_stop(&id, &rt);
             }
             if restart && auto && !hold {
+                let crashed_run = lock(&rt).launched_at;
                 std::thread::sleep(AUTO_RESTART_DELAY);
                 // Pas de relance pendant une sauvegarde ou une restauration du même serveur.
                 while manager.backup_running(&id) {
                     std::thread::sleep(Duration::from_secs(1));
+                }
+                // Entre-temps, l'utilisateur a pu couper la relance automatique, ou démarrer
+                // (puis arrêter) le serveur lui-même : sa décision l'emporte.
+                let still_wanted = manager
+                    .entry(&id.0)
+                    .is_ok_and(|(_, e)| e.config.auto_restart);
+                let untouched = {
+                    let g = lock(&rt);
+                    matches!(g.state, crate::model::RunState::Crashed { .. })
+                        && g.launched_at == crashed_run
+                };
+                if !(still_wanted && untouched) {
+                    return;
                 }
                 lock(&rt).push(
                     Stream::Mcsm,
@@ -425,7 +444,7 @@ impl Manager {
     /// Serveur inconnu ou non démarré.
     pub fn send_command(&self, key: &str, command: &str) -> Result<()> {
         let (id, entry) = self.entry(key)?;
-        let command = command.trim().trim_start_matches('/');
+        let command = console_command(command);
         // Une seule ligne : un retour à la ligne glisserait une seconde commande (par exemple
         // `auth login device`) derrière une commande permise.
         if let Some(bad) = command.chars().find(|c| is_forbidden_in_command(*c)) {
@@ -546,6 +565,15 @@ fn tail(file: &std::path::Path, max: u64) -> Result<String> {
         .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
+/// Commande telle que la console la reçoit : sans espaces autour ni `/` en tête (même
+/// `/ auth` ou `//auth`), pour que les vérifications (`auth` réservé…) voient la même chose.
+#[must_use]
+pub fn console_command(command: &str) -> &str {
+    command
+        .trim()
+        .trim_start_matches(|c: char| c == '/' || c.is_whitespace())
+}
+
 /// Caractère refusé dans une commande console : contrôles (dont `\r`, `\n`) et séparateurs
 /// de ligne Unicode.
 #[must_use]
@@ -556,6 +584,79 @@ pub fn is_forbidden_in_command(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manager::Settings;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    /// Faux Java : note son lancement, se dit prêt, puis attend `stop` (ou plante après
+    /// `crash_after` secondes).
+    fn scripted_server(m: &Manager, dir: &std::path::Path, crash_after: Option<f32>, auto: bool) {
+        let java = dir.join("fake-java.sh");
+        let body = crash_after.map_or_else(
+            || "while read l; do [ \"$l\" = stop ] && exit 0; done".to_owned(),
+            |s| format!("sleep {s}; exit 1"),
+        );
+        std::fs::write(
+            &java,
+            format!("#!/bin/sh\necho x >> launches\necho 'Done (0.1s)! For help, type \"help\"'\n{body}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("eula.txt"), "eula=true\n").unwrap();
+        std::fs::write(dir.join("server.properties"), "server-port=25993\n").unwrap();
+        let config = m.detail("test").unwrap().config;
+        m.update_settings(
+            "test",
+            Settings {
+                memory: config.memory,
+                java_path: Some(java),
+                jvm_args: Vec::new(),
+                auto_restart: auto,
+            },
+        )
+        .unwrap();
+    }
+
+    fn launches(dir: &std::path::Path) -> usize {
+        std::fs::read_to_string(dir.join("launches")).map_or(0, |t| t.lines().count())
+    }
+
+    #[test]
+    fn starting_a_running_server_says_it_is_already_running() {
+        let (_root, m, dir) = super::super::tests::test_server();
+        scripted_server(&m, &dir, None, false);
+        m.start("test").unwrap();
+        // Avant : « un programme (PID …) tourne déjà dans le dossier… : kill PID » visait le
+        // serveur que MCSM fait lui-même tourner.
+        let again = m.start("test");
+        assert!(matches!(again, Err(Error::AlreadyRunning(_))), "{again:?}");
+        m.kill("test").unwrap();
+    }
+
+    #[test]
+    fn auto_restart_turned_off_during_the_delay_is_respected() {
+        let (_root, m, dir) = super::super::tests::test_server();
+        scripted_server(&m, &dir, Some(0.3), true);
+        m.start("test").unwrap();
+        // Une sauvegarde retient la relance automatique pendant qu'on la désactive.
+        lock(&m.backups_running).insert(ServerId::from("test"));
+        let crashed = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            matches!(
+                m.detail("test").unwrap().summary.state,
+                RunState::Crashed { .. }
+            )
+        });
+        assert!(crashed);
+        std::thread::sleep(AUTO_RESTART_DELAY + Duration::from_millis(300));
+        scripted_server(&m, &dir, Some(0.3), false);
+        lock(&m.backups_running).remove(&ServerId::from("test"));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(
+            launches(&dir),
+            1,
+            "relancé alors que l'utilisateur a coupé la relance"
+        );
+    }
 
     #[test]
     fn late_console_output_is_visible_but_cannot_reconnect_a_player_after_exit() {

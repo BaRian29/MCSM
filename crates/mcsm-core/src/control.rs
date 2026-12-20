@@ -635,6 +635,15 @@ impl Request {
             Self::SetProperties { properties, .. } => {
                 properties.values().map(String::as_str).collect()
             }
+            Self::UpdateSettings {
+                java_path,
+                jvm_args,
+                ..
+            } => java_path
+                .iter()
+                .filter_map(|p| p.to_str())
+                .chain(jvm_args.iter().flatten().map(String::as_str))
+                .collect(),
             Self::ListServers
             | Self::ServerInfo { .. }
             | Self::StartServer { .. }
@@ -650,7 +659,6 @@ impl Request {
             | Self::ImportExisting { .. }
             | Self::AcceptEula { .. }
             | Self::GetProperties { .. }
-            | Self::UpdateSettings { .. }
             | Self::PlayerHistory { .. }
             | Self::PlayerOverview { .. }
             | Self::PlayerAction { .. }
@@ -1663,6 +1671,24 @@ mod tests {
         assert!(!list.is_file_op() && !list.needs_host());
         assert_eq!(list.written_texts(), Vec::<&str>::new());
         assert!(Request::StartServer { server: "s".into() }.needs_host());
+    }
+
+    #[test]
+    fn jvm_args_and_java_path_count_as_written_texts() {
+        // Sinon, en mode masqué, Claude recopierait `-Dbot.token=••••••` lu dans server_info
+        // et le masque remplacerait le vrai secret.
+        let settings = Request::UpdateSettings {
+            server: "s".into(),
+            min_memory_mb: None,
+            max_memory_mb: None,
+            java_path: Some("/opt/java/bin/java".into()),
+            jvm_args: Some(vec!["-Dbot.token=xyz".into(), "-Xss2M".into()]),
+            auto_restart: None,
+        };
+        assert_eq!(
+            settings.written_texts(),
+            ["/opt/java/bin/java", "-Dbot.token=xyz", "-Xss2M"]
+        );
     }
 
     #[test]

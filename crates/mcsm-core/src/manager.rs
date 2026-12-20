@@ -43,7 +43,7 @@ mod transfer;
 mod uploads;
 mod worlds;
 
-pub use process::is_forbidden_in_command;
+pub use process::{console_command, is_forbidden_in_command};
 pub use scheduler::{Entry as ScheduleEntry, Outcome as ScheduleOutcome, ScheduleView, TaskView};
 
 use runtime::Runtime;
