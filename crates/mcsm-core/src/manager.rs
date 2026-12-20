@@ -588,6 +588,96 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn server_ids_survive_the_removal_of_a_same_named_server() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(root.path());
+        let folder = |parent: &str| {
+            let dir = root.path().join(parent).join("server");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("server.jar"), []).unwrap();
+            dir
+        };
+        let (a, b) = (folder("a"), folder("b"));
+        let m = Manager::load(paths.clone()).unwrap();
+        assert_eq!(m.import_existing(&a, Some("A")).unwrap().id.0, "server");
+        assert_eq!(m.import_existing(&b, Some("B")).unwrap().id.0, "server-2");
+        std::fs::create_dir_all(paths.backups_dir.join("server")).unwrap();
+        std::fs::create_dir_all(paths.backups_dir.join("server-2")).unwrap();
+        m.delete("server", false).unwrap();
+        drop(m);
+        // Avant : B devenait « server » au redémarrage et voyait (restaurait, effaçait par
+        // rotation) les sauvegardes de A.
+        let m = Manager::load(paths.clone()).unwrap();
+        assert_eq!(m.detail("B").unwrap().summary.id.0, "server-2");
+        // Un nouveau serveur du même nom ne reprend pas non plus l'identifiant de A, dont
+        // les sauvegardes sont toujours là.
+        let c = folder("c");
+        let fresh = m.import_existing(&c, Some("C")).unwrap().id;
+        assert!(
+            !["server", "server-2"].contains(&fresh.0.as_str()),
+            "{fresh:?}"
+        );
+        drop(m);
+        let m = Manager::load(paths).unwrap();
+        assert_eq!(m.detail("B").unwrap().summary.id.0, "server-2");
+        assert_eq!(m.detail("C").unwrap().summary.id, fresh);
+    }
+
+    #[test]
+    fn upgraded_servers_keep_their_id_and_settings_keep_it_noted() {
+        let (root, m, dir) = test_server();
+        drop(m);
+        // `mcsm.toml` d'une version précédente : pas d'identifiant noté.
+        let file = dir.join(crate::registry::CONFIG_FILE);
+        let old = std::fs::read_to_string(&file)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.starts_with("id"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&file, old).unwrap();
+        let m = Manager::load(Paths::rooted(root.path())).unwrap();
+        assert_eq!(m.detail("test").unwrap().summary.id.0, "test");
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("id = \"test\"")
+        );
+        // Un réglage réécrit `mcsm.toml` sans perdre l'identifiant.
+        let config = m.detail("test").unwrap().config;
+        m.update_settings(
+            "test",
+            Settings {
+                memory: config.memory,
+                java_path: None,
+                jvm_args: Vec::new(),
+                auto_restart: true,
+            },
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.contains("id = \"test\"") && text.contains("auto_restart = true"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_copied_mcsm_toml_does_not_bring_its_id() {
+        let (root, m, dir) = test_server();
+        let copy = root.path().join("ailleurs/test");
+        std::fs::create_dir_all(&copy).unwrap();
+        for file in ["server.jar", crate::registry::CONFIG_FILE] {
+            std::fs::copy(dir.join(file), copy.join(file)).unwrap();
+        }
+        assert_ne!(
+            m.import_existing(&copy, Some("Copie")).unwrap().id.0,
+            "test"
+        );
+        assert_eq!(m.detail("test").unwrap().summary.id.0, "test");
+    }
+
+    #[test]
     fn changing_properties_keeps_a_private_server_properties_private() {
         use std::os::unix::fs::PermissionsExt as _;
         let (_root, m, dir) = test_server();
