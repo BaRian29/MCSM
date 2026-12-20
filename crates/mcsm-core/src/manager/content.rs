@@ -780,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn rollback_survives_server_id_reassignment() {
+    fn rollback_survives_the_removal_of_a_same_named_server() {
         let (root, manager, _server) = test_server();
         let other = root.path().join("imported/test");
         std::fs::create_dir_all(other.join("mods")).unwrap();
@@ -791,9 +791,12 @@ mod tests {
         fake_update_on(&manager, &second.id.0, b"one", b"two").unwrap();
         manager.delete("test", true).unwrap();
         let manager = Manager::load(manager.paths.clone()).unwrap();
-        assert_eq!(manager.entry("test").unwrap().0, ServerId::from("test"));
-        assert!(manager.content("test").unwrap()[0].can_rollback);
-        manager.rollback_content("test", "example.jar").unwrap();
+        // L'identifiant est noté : il ne passe plus à « test » après la suppression.
+        assert_eq!(manager.entry(&second.id.0).unwrap().0, second.id);
+        assert!(manager.content(&second.id.0).unwrap()[0].can_rollback);
+        manager
+            .rollback_content(&second.id.0, "example.jar")
+            .unwrap();
         assert_eq!(
             std::fs::read(other.join("mods/example.jar")).unwrap(),
             b"one"

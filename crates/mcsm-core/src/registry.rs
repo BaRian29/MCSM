@@ -108,13 +108,67 @@ pub fn load_config(dir: &Path) -> Result<ServerConfig> {
     toml::from_str(&text).map_err(|source| Error::TomlDe { path: file, source })
 }
 
-/// Écrit `mcsm.toml` dans un dossier serveur.
+/// Écrit `mcsm.toml` dans un dossier serveur (en gardant son identifiant, voir [`Identity`]).
 ///
 /// # Errors
 /// Erreur d'écriture.
 pub fn save_config(dir: &Path, config: &ServerConfig) -> Result<()> {
+    let mut table = toml::Table::try_from(config)?;
+    if let Some(identity) = read_identity(dir) {
+        identity.write_into(&mut table);
+    }
+    write_table(dir, &table)
+}
+
+fn write_table(dir: &Path, table: &toml::Table) -> Result<()> {
     let file = dir.join(CONFIG_FILE);
-    crate::fsutil::write_atomic(&file, toml::to_string_pretty(config)?.as_bytes(), 0o644)
+    crate::fsutil::write_atomic(&file, toml::to_string_pretty(table)?.as_bytes(), 0o644)
+}
+
+/// Identifiant d'un serveur, enregistré dans son `mcsm.toml` avec le dossier pour lequel il
+/// a été attribué. Sans lui, l'identifiant dépendrait de l'ordre du scan : après la
+/// suppression d'un serveur, un autre du même nom de dossier hériterait de ses sauvegardes
+/// (`backups/<id>`). Un `mcsm.toml` copié ailleurs (duplication, copie à la main, autre
+/// PC) porte un autre dossier : son identifiant est ignoré.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Identity {
+    id: String,
+    id_dir: PathBuf,
+}
+
+impl Identity {
+    fn write_into(&self, table: &mut toml::Table) {
+        if let Some(dir) = self.id_dir.to_str() {
+            table.insert("id".into(), self.id.clone().into());
+            table.insert("id_dir".into(), dir.into());
+        }
+    }
+}
+
+fn read_identity(dir: &Path) -> Option<Identity> {
+    let text = std::fs::read_to_string(dir.join(CONFIG_FILE)).ok()?;
+    toml::from_str(&text).ok()
+}
+
+/// Note l'identifiant dans `mcsm.toml` (au mieux : un dossier importé en lecture seule
+/// garde l'ancien comportement).
+fn remember_identity(dir: &Path, id: &ServerId) {
+    let identity = Identity {
+        id: id.0.clone(),
+        id_dir: dir.to_path_buf(),
+    };
+    if read_identity(dir).as_ref() == Some(&identity) {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(dir.join(CONFIG_FILE)) else {
+        return;
+    };
+    let Ok(mut table) = toml::from_str::<toml::Table>(&text) else {
+        return;
+    };
+    identity.write_into(&mut table);
+    // Ignoré volontairement : sans identifiant noté, le scan suivant le recalcule.
+    let _ = write_table(dir, &table);
 }
 
 /// Un serveur enregistré.
@@ -128,12 +182,19 @@ pub struct Entry {
 #[derive(Debug, Default)]
 pub struct Registry {
     entries: BTreeMap<ServerId, Entry>,
+    /// Dossier des sauvegardes : un nouveau serveur ne reprend pas l'identifiant d'un serveur
+    /// supprimé dont les sauvegardes sont encore là (vide : pas de vérification).
+    backups_dir: PathBuf,
     /// Réservés avant une installation ou un changement de port, jusqu'à la publication.
     pub(crate) pending_ports: HashSet<u16>,
 }
 
 impl Registry {
     /// Scanne `servers_dir` et les dossiers importés.
+    ///
+    /// Les serveurs qui ont déjà un identifiant noté le retrouvent d'abord ; les autres
+    /// (premier lancement de cette version) reçoivent l'identifiant calculé comme avant,
+    /// qui est alors noté.
     #[must_use]
     pub fn scan(paths: &Paths, global: &GlobalConfig) -> (Self, Vec<String>) {
         let managed = std::fs::read_dir(&paths.servers_dir)
@@ -142,21 +203,42 @@ impl Registry {
             .flatten()
             .map(|e| e.path())
             .filter(|p| p.join(CONFIG_FILE).is_file());
-        let mut registry = Self::default();
+        let mut found = Vec::new();
         let warnings = managed
             .chain(global.imported.iter().cloned())
             .filter_map(|dir| match load_config(&dir) {
                 Ok(config) => {
-                    registry.insert(dir, config);
+                    found.push((dir, config));
                     None
                 }
                 Err(e) => Some(e.to_string()),
             })
             .collect();
+        let mut registry = Self::default();
+        let mut rest = Vec::new();
+        for (dir, config) in found {
+            match read_identity(&dir).filter(|i| i.id_dir == dir) {
+                Some(identity)
+                    if !registry.entries.contains_key(identity.id.as_str())
+                        && !registry.entries.values().any(|e| e.dir == dir) =>
+                {
+                    registry
+                        .entries
+                        .insert(ServerId(identity.id), Entry { dir, config });
+                }
+                _ => rest.push((dir, config)),
+            }
+        }
+        for (dir, config) in rest {
+            registry.insert(dir, config);
+        }
+        registry.backups_dir.clone_from(&paths.backups_dir);
         (registry, warnings)
     }
 
-    /// Ajoute un serveur ; l'identifiant est dérivé du nom du dossier.
+    /// Ajoute un serveur. Identifiant : celui noté dans son `mcsm.toml` pour ce dossier,
+    /// sinon dérivé du nom du dossier (sans reprendre un identifiant dont les sauvegardes
+    /// existent), puis noté.
     pub fn insert(&mut self, dir: PathBuf, config: ServerConfig) -> ServerId {
         if let Some((id, _)) = self.entries.iter().find(|(_, e)| e.dir == dir) {
             let id = id.clone();
@@ -165,16 +247,27 @@ impl Registry {
             }
             return id;
         }
+        let noted = read_identity(&dir)
+            .filter(|i| i.id_dir == dir && !self.entries.contains_key(i.id.as_str()))
+            .map(|i| ServerId(i.id));
+        let id = noted.unwrap_or_else(|| self.fresh_id(&dir, &config));
+        remember_identity(&dir, &id);
+        self.entries.insert(id.clone(), Entry { dir, config });
+        id
+    }
+
+    fn fresh_id(&self, dir: &Path, config: &ServerConfig) -> ServerId {
         let base = dir
             .file_name()
             .map_or_else(|| slugify(&config.name), |n| slugify(&n.to_string_lossy()));
-        let id = std::iter::once(base.clone())
+        let leftover = |id: &ServerId| {
+            !self.backups_dir.as_os_str().is_empty() && self.backups_dir.join(&id.0).exists()
+        };
+        std::iter::once(base.clone())
             .chain((2_u32..10_000).map(|i| format!("{base}-{i}")))
             .map(ServerId)
-            .find(|id| !self.entries.contains_key(id))
-            .unwrap_or(ServerId(base));
-        self.entries.insert(id.clone(), Entry { dir, config });
-        id
+            .find(|id| !self.entries.contains_key(id) && !leftover(id))
+            .unwrap_or(ServerId(base))
     }
 
     /// Retire un serveur du registre.
