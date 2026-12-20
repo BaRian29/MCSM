@@ -149,6 +149,14 @@ const DEVICE_LABELS: [&str; 7] = [
     "or go to:",
 ];
 
+/// Ligne écrite par un joueur (préfixe `[Chat]`, `[PlayerChatEvent]`…).
+fn is_chat(line: &str) -> bool {
+    log_message(line)
+        .0
+        .iter()
+        .any(|t| t.to_ascii_lowercase().contains("chat"))
+}
+
 /// Lien d'autorisation **affiché par le serveur** (`Or visit: https://…?user_code=…`).
 ///
 /// Une ligne de chat (`[Chat] Bob: Or visit: https://…`) porte le nom du joueur devant le
@@ -156,9 +164,9 @@ const DEVICE_LABELS: [&str; 7] = [
 /// après une demande de connexion.
 #[must_use]
 pub fn server_device_url(line: &str) -> Option<&str> {
-    let (tags, message) = log_message(line);
+    let (_, message) = log_message(line);
     // Ligne de chat (`[Chat] Visit: https://…` d'un joueur nommé « Visit ») : jamais retenue.
-    if tags.iter().any(|t| t.to_ascii_lowercase().contains("chat")) {
+    if is_chat(line) {
         return None;
     }
     let url = device_url(message)?;
@@ -170,6 +178,10 @@ pub fn server_device_url(line: &str) -> Option<&str> {
 /// Classe une ligne de log du serveur selon ce qu'elle dit de l'authentification.
 #[must_use]
 pub fn auth_signal(line: &str) -> Option<AuthSignal<'_>> {
+    // Un joueur qui tape « Authentication successful » ne doit rien changer.
+    if is_chat(line) {
+        return None;
+    }
     if let Some(url) = server_device_url(line) {
         return Some(AuthSignal::DeviceUrl(url));
     }
@@ -442,12 +454,27 @@ pub fn ensure_downloader(cache_dir: &Path, step: &dyn Fn(&str)) -> Result<PathBu
             ))
         })?;
     let mut entry = archive.by_index(index)?;
-    let mut out = std::fs::File::create(&binary).at(&binary)?;
-    std::io::copy(&mut entry, &mut out).at(&binary)?;
-    drop(out);
-    make_executable(&binary)?;
+    install_executable(&mut entry, &binary)?;
     crate::fsutil::remove_leftover(&archive_path);
     Ok(binary)
+}
+
+/// Écrit un exécutable sous un nom temporaire puis le renomme : une copie interrompue
+/// (disque plein, archive abîmée) ne laisse pas un binaire tronqué, réutilisé ensuite tel quel.
+fn install_executable(source: &mut dyn Read, binary: &Path) -> Result<()> {
+    let part = binary.with_extension("part");
+    let written = (|| {
+        let mut out = std::fs::File::create(&part).at(&part)?;
+        std::io::copy(source, &mut out).at(&part)?;
+        out.sync_all().at(&part)?;
+        drop(out);
+        make_executable(&part)?;
+        std::fs::rename(&part, binary).at(binary)
+    })();
+    if written.is_err() {
+        crate::fsutil::remove_leftover(&part);
+    }
+    written
 }
 
 #[cfg(unix)]
@@ -799,6 +826,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn interrupted_downloader_copy_leaves_no_binary() {
+        struct Broken(usize);
+        impl Read for Broken {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.0 == 0 {
+                    return Err(std::io::Error::other("archive abîmée"));
+                }
+                self.0 -= 1;
+                buf[0] = b'x';
+                Ok(1)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("hytale-downloader-linux-amd64");
+        assert!(install_executable(&mut Broken(10), &binary).is_err());
+        assert!(
+            !binary.exists(),
+            "un binaire tronqué serait réutilisé à chaque création"
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        install_executable(&mut &b"#!/bin/sh\n"[..], &binary).unwrap();
+        assert_eq!(std::fs::read(&binary).unwrap(), b"#!/bin/sh\n");
+    }
+
+    #[test]
     fn finds_device_url() {
         assert_eq!(
             device_url("Or visit: https://accounts.hytale.com/device?user_code=ABCD-1234"),
@@ -857,6 +909,15 @@ mod tests {
             "[PlayerChatEvent] Open: https://accounts.hytale.com/device?user_code=EVIL",
         ] {
             assert_eq!(server_device_url(chat), None, "{chat}");
+            assert_eq!(auth_signal(chat), None, "{chat}");
+        }
+        // Un joueur qui tape ce que le serveur écrirait ne change pas l'état de connexion.
+        for chat in [
+            "[2026/11/23 12:52:07   INFO]    [Chat] Bob: Authentication successful!",
+            "[Chat] Bob: Credentials saved using: Encrypted",
+            "[Chat] Bob: credentials stored in memory only",
+            "[PlayerChatEvent] Bob: No server tokens configured",
+        ] {
             assert_eq!(auth_signal(chat), None, "{chat}");
         }
         assert_eq!(user_code("https://x/?user_code=\u{1b}[m"), None);

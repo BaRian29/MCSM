@@ -55,9 +55,7 @@ pub fn device_link(ui: &mut egui::Ui, url: &str) {
 /// La commande touche-t-elle au compte Hytale du serveur (`auth …`) ?
 #[must_use]
 pub fn is_auth_command(command: &str) -> bool {
-    command
-        .trim()
-        .trim_start_matches('/')
+    mcsm_core::manager::console_command(command)
         .to_ascii_lowercase()
         .starts_with("auth")
 }
