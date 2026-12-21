@@ -15,7 +15,19 @@ use crate::model::{BackupPolicy, RestoreScope, RunState, ServerId};
 
 /// Espace libre minimal pour lancer une sauvegarde.
 pub const MIN_FREE_FOR_BACKUP: u64 = 2 * 1024 * 1024 * 1024;
-/// Attente après `save-all flush`, le temps que le monde soit écrit.
+/// Attente au plus, après `save-all flush`, que le serveur annonce le monde enregistré.
+#[cfg(not(test))]
+const SAVE_FLUSH_MAX: Duration = Duration::from_mins(1);
+#[cfg(test)]
+const SAVE_FLUSH_MAX: Duration = Duration::from_millis(1500);
+/// Attente au plus qu'un serveur finisse de démarrer ou de s'arrêter avant une sauvegarde.
+#[cfg(not(test))]
+const STEADY_MAX: Duration = Duration::from_mins(5);
+#[cfg(test)]
+const STEADY_MAX: Duration = Duration::from_secs(3);
+/// Dossiers liés cités au plus dans un avertissement.
+const LINKS_SHOWN: usize = 5;
+/// Attente quand le serveur n'annonce rien de connu (Horizon).
 #[cfg(not(test))]
 const SAVE_FLUSH_WAIT: Duration = Duration::from_secs(5);
 #[cfg(test)]
@@ -190,10 +202,11 @@ impl Manager {
         let _busy = ServerGuard::take(&self.backups_running, &id)?;
         let dest = self.backup_dir(&id);
         std::fs::create_dir_all(&dest).at(&dest)?;
-        if crate::metrics::disk_free(&dest).is_some_and(|free| free < MIN_FREE_FOR_BACKUP) {
-            return Err(Error::Invalid(
-                tr!("moins de 2 Gio libres : sauvegarde refusée (libère de la place ou supprime d'anciennes sauvegardes)", "less than 2 GiB free: backup refused (free some space or delete old backups)").into(),
-            ));
+        self.wait_steady(&id, &entry, step)?;
+        let survey = backup::survey(&entry.dir, &dest)?;
+        ensure_room(crate::metrics::disk_free(&dest), survey.bytes)?;
+        if !survey.links.is_empty() {
+            self.warn_skipped_links(&id, &survey.links, step);
         }
         let live = self.pause_saving(key, &id, &entry, step);
         step(tr!("Compression", "Compressing"));
@@ -232,6 +245,7 @@ impl Manager {
                 "Sauvegarde du monde en cours (save-all)",
                 "Saving the world (save-all)"
             ));
+            let since = self.read_runtime(id, super::runtime::Runtime::last_seq);
             // Serveur arrêté entre-temps : la copie reste cohérente, il suffit de le signaler.
             let flushed = self
                 .send_command(key, "save-off")
@@ -241,10 +255,76 @@ impl Manager {
                     "⚠ save-all non envoyé ({e}) : copie sans vidage préalable",
                     "⚠ save-all not sent ({e}): copying without flushing first"
                 ));
+            } else if matches!(entry.config.flavor, crate::model::Flavor::Horizon { .. }) {
+                std::thread::sleep(SAVE_FLUSH_WAIT);
+            } else if !self.wait_saved(id, since) {
+                step(tr!(
+                    "⚠ le serveur n'a pas confirmé l'enregistrement du monde : copie quand même",
+                    "⚠ the server did not confirm that the world was saved: copying anyway"
+                ));
             }
-            std::thread::sleep(SAVE_FLUSH_WAIT);
         }
         live
+    }
+
+    /// Attend que le serveur annonce l'écriture du monde (« Saved the game ») après la ligne
+    /// `since` de la console. Faux si rien n'est venu à temps.
+    fn wait_saved(&self, id: &ServerId, since: u64) -> bool {
+        let started = std::time::Instant::now();
+        loop {
+            // Fin de ligne exacte, après l'en-tête du journal : un joueur qui écrit la même
+            // phrase dans le chat n'est pas pris pour le serveur.
+            let saved = self.read_runtime(id, |rt| {
+                rt.logs(since, usize::MAX).iter().any(|l| {
+                    l.text.ends_with("]: Saved the game") || l.text.ends_with("]: Saved the world")
+                })
+            });
+            if saved || self.state(id) != RunState::Running {
+                return true;
+            }
+            if started.elapsed() >= SAVE_FLUSH_MAX {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Attend qu'un serveur qui démarre ou s'arrête ait fini (voir [`Self::ensure_steady`]).
+    fn wait_steady(
+        &self,
+        id: &ServerId,
+        entry: &crate::registry::Entry,
+        step: &dyn Fn(&str),
+    ) -> Result<()> {
+        let started = std::time::Instant::now();
+        while self.ensure_steady(id, entry).is_err() && started.elapsed() < STEADY_MAX {
+            step(tr!(
+                "En attente : le serveur démarre ou s'arrête",
+                "Waiting: the server is starting or stopping"
+            ));
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        self.ensure_steady(id, entry)
+    }
+
+    /// Prévient, dans la tâche et dans la console, que des dossiers rangés ailleurs par un lien
+    /// ne sont pas dans la sauvegarde.
+    fn warn_skipped_links(&self, id: &ServerId, links: &[PathBuf], step: &dyn Fn(&str)) {
+        let mut names: Vec<String> = links
+            .iter()
+            .take(LINKS_SHOWN)
+            .map(|l| l.display().to_string())
+            .collect();
+        if links.len() > LINKS_SHOWN {
+            names.push("…".into());
+        }
+        let text = trf!(
+            "⚠ Liens vers un autre emplacement, absents de la sauvegarde : {}. Sauvegarde ces dossiers à part.",
+            "⚠ Links to another location, not in the backup: {}. Back these folders up separately.",
+            names.join(", ")
+        );
+        step(&text);
+        lock(&self.runtime(id)).push(crate::model::Stream::Mcsm, text);
     }
 
     /// Refuse une copie à chaud pendant un démarrage ou un arrêt : le serveur charge ou
@@ -374,7 +454,7 @@ impl Manager {
         let frozen = ServerGuard::take(&self.restoring, id)?;
         // Le second test couvre un serveur lancé par une autre instance de MCSM (interface
         // ouverte pendant un `mcsm backup restore`) ou resté actif après un arrêt brutal.
-        if self.state(id).is_alive() || super::process::process_running_in(&entry.dir).is_some() {
+        if self.state(id).is_alive() || super::process::any_process_in(&entry.dir).is_some() {
             return Err(Error::Invalid(trf!(
                 "arrête « {} » avant de restaurer, transférer ou mettre à jour le serveur",
                 "stop “{}” before restoring, transferring or updating the server",
@@ -407,11 +487,11 @@ impl Manager {
             RestoreScope::All => None,
             RestoreScope::World => Some(world_dirs(&entry)?),
         };
-        if crate::metrics::disk_free(&dest).is_some_and(|free| free < MIN_FREE_FOR_BACKUP) {
-            return Err(Error::Invalid(
-                tr!("moins de 2 Gio libres : restauration refusée (la copie de l'état actuel n'aurait pas la place)", "less than 2 GiB free: restore refused (there is no room to copy the current state first)").into(),
-            ));
-        }
+        // La copie de l'état actuel doit tenir, elle aussi.
+        ensure_room(
+            crate::metrics::disk_free(&dest),
+            backup::survey(&entry.dir, &dest)?.bytes,
+        )?;
         step(tr!("Copie de l'état actuel", "Copying the current state"));
         let safety = backup::create_tagged(&entry.dir, &dest, &id.0, true)?;
         // Libérer la place avant de calculer le budget d'extraction. La nouvelle copie
@@ -498,22 +578,33 @@ impl Manager {
         if let Some(keep) = keep {
             check_rotation(keep)?;
         }
-        let (id, mut entry) = self.entry(key)?;
+        let (id, _) = self.entry(key)?;
         self.ensure_not_restoring(&id)?;
-        if let Some(keep) = keep {
-            entry.config.backup.keep = keep;
-        }
-        if let Some(on_stop) = on_stop {
-            entry.config.backup.on_stop = on_stop;
-        }
-        let policy = entry.config.backup;
-        crate::registry::save_config(&entry.dir, &entry.config)?;
-        if let Some(e) = lock(&self.registry).get_mut(&id) {
-            e.config = entry.config;
-        }
+        let config = self.edit_config(&id, |config| {
+            if let Some(keep) = keep {
+                config.backup.keep = keep;
+            }
+            if let Some(on_stop) = on_stop {
+                config.backup.on_stop = on_stop;
+            }
+            Ok(())
+        })?;
         self.notify();
-        Ok(policy)
+        Ok(config.backup)
     }
+}
+
+/// Refuse une sauvegarde qui laisserait moins de 2 Gio libres. `needed` est la taille des
+/// fichiers à copier : un monde est déjà compressé, l'archive fait presque la même taille.
+fn ensure_room(free: Option<u64>, needed: u64) -> Result<()> {
+    if free.is_some_and(|free| free.saturating_sub(needed) < MIN_FREE_FOR_BACKUP) {
+        return Err(Error::Invalid(trf!(
+            "place insuffisante : la sauvegarde demande jusqu'à {} et doit laisser 2 Gio libres (libère de la place ou supprime d'anciennes sauvegardes)",
+            "not enough space: the backup needs up to {} and must leave 2 GiB free (free some space or delete old backups)",
+            crate::http::human_bytes(needed)
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn check_rotation(keep: u32) -> Result<()> {
@@ -681,6 +772,60 @@ pub(super) mod tests {
         let text = read(&dir, crate::horizon::SETTINGS_FILE).unwrap();
         let settings = crate::horizon::read_settings_file(&text).unwrap();
         assert_eq!(settings["engine"]["path"], "", "{text}");
+    }
+
+    #[test]
+    fn a_full_restore_keeps_a_world_stored_on_another_disk() {
+        let (root, m, dir) = test_server();
+        let real = root.path().join("disk2");
+        write(&real, "world/level.dat", "precious");
+        write(&real, "region/r.mca", "far");
+        std::os::unix::fs::symlink(real.join("world"), dir.join("world")).unwrap();
+        write(&dir, "other/level.dat", "o");
+        std::os::unix::fs::symlink(real.join("region"), dir.join("other/region")).unwrap();
+        write(&dir, "server.properties", "motd=a\n");
+        let steps = std::cell::RefCell::new(Vec::new());
+        let file = m
+            .backup("test", &|s| steps.borrow_mut().push(s.to_owned()))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        let name = file.file_name().unwrap().to_str().unwrap();
+        m.restore_backup("test", name, RestoreScope::All, &no_steps)
+            .unwrap();
+        assert_eq!(read(&dir, "world/level.dat").as_deref(), Some("precious"));
+        assert_eq!(read(&dir, "other/region/r.mca").as_deref(), Some("far"));
+        // La sauvegarde prévient qu'elle ne contient pas ces dossiers.
+        let steps = steps.borrow().join("\n");
+        assert!(steps.contains("world"), "{steps}");
+        assert!(steps.contains("other/region"), "{steps}");
+    }
+
+    #[test]
+    fn a_backup_that_cannot_fit_is_refused_before_writing_anything() {
+        let (_root, m, dir) = test_server();
+        let huge = std::fs::File::create(dir.join("huge.dat")).unwrap();
+        // Fichier creux : aucun disque de test n'a 8 Tio libres.
+        huge.set_len(8 << 40).unwrap();
+        let result = m.backup("test", &|step| {
+            assert!(!step.contains("Compress"), "copie lancée sans place");
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_backup_waits_for_the_server_to_finish_starting() {
+        let (_root, m, _dir) = test_server();
+        let id = ServerId::from("test");
+        lock(&m.runtime(&id)).state = RunState::Starting;
+        std::thread::scope(|scope| {
+            let backup = scope.spawn(|| m.backup("test", &no_steps));
+            std::thread::sleep(Duration::from_millis(400));
+            let early = m.backups("test").unwrap().len();
+            lock(&m.runtime(&id)).state = RunState::Stopped;
+            backup.join().unwrap().unwrap();
+            assert_eq!(early, 0, "copie faite pendant le démarrage");
+        });
+        assert_eq!(m.backups("test").unwrap().len(), 1);
     }
 
     #[test]

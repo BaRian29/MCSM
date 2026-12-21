@@ -311,6 +311,25 @@ fn create_with_official_tool(
     )
 }
 
+/// EULA acceptée, nom et port : écrits avant d'enregistrer le serveur.
+fn write_first_files(dir: &Path, name: &str, spec: &CreateSpec) -> Result<()> {
+    if spec.accept_eula {
+        let eula = dir.join("eula.txt");
+        std::fs::write(
+            &eula,
+            "# Acceptée via MCSM — https://aka.ms/MinecraftEULA\neula=true\n",
+        )
+        .at(&eula)?;
+    }
+    let mut props = Properties::default();
+    props.set("motd", name);
+    if let Some(port) = spec.port {
+        props.set("server-port", &port.to_string());
+    }
+    let props_path = dir.join("server.properties");
+    std::fs::write(&props_path, props.render()).at(&props_path)
+}
+
 /// Crée un serveur complet dans `servers_dir`. Renvoie son dossier et sa configuration.
 ///
 /// # Errors
@@ -357,7 +376,8 @@ pub fn create(
     ));
     let mc = mojang::version(&spec.mc_version)?;
     let dir = reserve_dir(servers_dir, &slugify(name))?;
-    let result = populate(&dir, &mc, javas, spec, step);
+    let result = populate(&dir, &mc, javas, spec, step)
+        .and_then(|ok| write_first_files(&dir, name, spec).map(|()| ok));
     let (flavor, launch) = match result {
         Ok(ok) => ok,
         Err(e) => {
@@ -365,21 +385,6 @@ pub fn create(
             return Err(e);
         }
     };
-    if spec.accept_eula {
-        let eula = dir.join("eula.txt");
-        std::fs::write(
-            &eula,
-            "# Acceptée via MCSM — https://aka.ms/MinecraftEULA\neula=true\n",
-        )
-        .at(&eula)?;
-    }
-    let mut props = Properties::default();
-    props.set("motd", name);
-    if let Some(port) = spec.port {
-        props.set("server-port", &port.to_string());
-    }
-    let props_path = dir.join("server.properties");
-    std::fs::write(&props_path, props.render()).at(&props_path)?;
     let config = ServerConfig {
         name: name.to_owned(),
         mc_version: mc.id.clone(),

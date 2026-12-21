@@ -108,9 +108,12 @@ fn policy(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         if draft != current {
             ui.horizontal(|ui| {
                 if ui.add(theme::primary(tr!("Enregistrer", "Save"))).clicked() {
-                    let r = app.target.set_backup_policy(&s.id.0, draft);
-                    app.report(tr!("Réglages enregistrés", "Settings saved"), r);
-                    app.server_view.invalidate();
+                    let id = s.id.0.clone();
+                    app.act(
+                        tr!("Réglages enregistrés", "Settings saved"),
+                        move |t| t.set_backup_policy(&id, draft),
+                        |app, _| app.server_view.detail = super::Refresh::default(),
+                    );
                     draft = current;
                     app.server_view.backup_policy = None;
                 }
@@ -232,16 +235,16 @@ fn list(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             }
         });
     if let Some((file, pinned)) = pin {
-        let r = app.target.pin_backup(&s.id.0, &file, pinned);
-        app.report(
+        let id = s.id.0.clone();
+        app.act(
             if pinned {
                 tr!("Sauvegarde épinglée", "Backup pinned")
             } else {
                 tr!("Sauvegarde désépinglée", "Backup unpinned")
             },
-            r,
+            move |t| t.pin_backup(&id, &file, pinned),
+            |app, _| app.server_view.backups = super::Refresh::default(),
         );
-        app.server_view.backups = super::Refresh::default();
     }
 }
 
@@ -354,10 +357,13 @@ fn delete_dialog(app: &mut App, ctx: &egui::Context, s: &ServerSummary) {
         });
     match decision {
         Some(true) => {
-            let r = app.target.delete_backup(&s.id.0, &file);
             app.server_view.confirm_delete_backup = None;
-            app.report(tr!("Sauvegarde supprimée", "Backup deleted"), r);
-            app.server_view.backups = super::Refresh::default();
+            let id = s.id.0.clone();
+            app.act(
+                tr!("Sauvegarde supprimée", "Backup deleted"),
+                move |t| t.delete_backup(&id, &file),
+                |app, _| app.server_view.backups = super::Refresh::default(),
+            );
         }
         Some(false) => app.server_view.confirm_delete_backup = None,
         None if !open => app.server_view.confirm_delete_backup = None,

@@ -29,7 +29,7 @@ jobs:
   check:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Délai de publication des dépendances
         run: bash .github/tests/dependency-cooldown.sh
@@ -45,7 +45,7 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -66,7 +66,7 @@ jobs:
   msrv:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Compiler avec la version minimale déclarée
         run: |
           version=$(yq -oy -r '.workspace.package.rust-version' Cargo.toml)
@@ -87,10 +87,32 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      # Lancer les contrôles de master après la fusion (voir plus bas).
+      actions: write
     steps:
+      # Lu par git seulement : aucun code de la pull request n'est exécuté ici.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Dependabot n'annonce que les dépendances directes. Cargo.lock peut aussi changer des
+      # dépendances indirectes : mêmes règles pour elles, avec le script de la branche de base.
+      - name: Versions de Cargo.lock
+        id: lock
+        env:
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git show "$BASE_SHA:.github/scripts/claude_fix_guard.py" > "$RUNNER_TEMP/guard.py"
+          BASE=$(git merge-base "$BASE_SHA" "$HEAD")
+          export BASE
+          python3 -I "$RUNNER_TEMP/guard.py" --lock-only
+
       - name: Type de mise à jour
         id: meta
-        uses: dependabot/fetch-metadata@v3
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -109,19 +131,31 @@ jobs:
           echo "fusion automatique : $safe"
 
       - name: Fusion (corrective, ou mineure d'une version ≥ 1.0)
-        if: steps.decide.outputs.safe == 'true'
+        if: steps.decide.outputs.safe == 'true' && steps.lock.outputs.safe == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: gh pr merge "$PR" --match-head-commit "$HEAD_SHA" --squash --delete-branch
 
+      # Une fusion faite avec GITHUB_TOKEN ne déclenche pas les workflows « push » de master :
+      # sans cela, l'archive Linux, l'APK et l'audit ne seraient pas refaits.
+      - name: Contrôles de master
+        if: steps.decide.outputs.safe == 'true' && steps.lock.outputs.safe == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          for workflow in linux.yml android.yml audit.yml; do
+            gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$BASE_REF"
+          done
+
       - name: "À relire : majeure ou crate 0.x"
-        if: steps.decide.outputs.safe != 'true'
+        if: steps.decide.outputs.safe != 'true' || steps.lock.outputs.safe != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.html_url }}
-          NOTE: "Mise à jour majeure (ou d'une crate 0.x) : les tests passent, mais elle n'est pas fusionnée automatiquement. À relire avant de fusionner."
+          NOTE: "Mise à jour majeure (ou d'une crate 0.x, y compris indirecte) : les tests passent, mais elle n'est pas fusionnée automatiquement. À relire avant de fusionner."
         # Un seul commentaire, même si Dependabot relance la pull request.
         run: |
           if ! gh pr view "$PR" --json comments --jq '.comments[].body' | grep -qF "$NOTE"; then
@@ -157,7 +191,7 @@ jobs:
       actions: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.ref }}
 
@@ -169,7 +203,7 @@ jobs:
           rustup default stable
           cargo fetch --locked
 
-      - uses: anthropics/claude-code-action@v1
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           allowed_bots: "dependabot[bot]"
@@ -226,7 +260,7 @@ jobs:
       guard: ${{ steps.guard.outputs.safe }}
       verdict: ${{ steps.review.outputs.structured_output }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
@@ -249,7 +283,7 @@ jobs:
       - name: Relecture de sécurité
         id: review
         if: steps.guard.outputs.safe == 'true'
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
@@ -286,6 +320,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: write
     steps:
       - name: Fusion de la correction relue
         if: >-
@@ -296,6 +331,19 @@ jobs:
           PR: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: gh pr merge "$PR" --match-head-commit "$HEAD_SHA" --squash --delete-branch
+
+      # Comme pour automerge : la fusion ne déclenche pas les workflows de master.
+      - name: Contrôles de master
+        if: >-
+          needs.claude-review.outputs.guard == 'true'
+          && fromJSON(needs.claude-review.outputs.verdict || '{}').safe == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          for workflow in linux.yml android.yml audit.yml; do
+            gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$BASE_REF"
+          done
 
       - name: "À relire : correction de Claude refusée"
         if: >-

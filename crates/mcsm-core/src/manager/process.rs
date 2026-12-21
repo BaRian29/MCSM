@@ -19,6 +19,9 @@ const AUTO_RESTART_DELAY: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const AUTO_RESTART_DELAY: Duration = Duration::from_millis(100);
 
+/// Intervalle entre deux vérifications d'une opération sur les fichiers en cours.
+const FILES_POLL: Duration = Duration::from_millis(200);
+
 /// Longueur maximale d'une ligne de console gardée : un serveur (ou un mod) qui écrit des
 /// centaines de Mio sans retour à la ligne ne doit pas faire exploser la mémoire de MCSM.
 const MAX_LINE: usize = 32 * 1024;
@@ -52,9 +55,39 @@ fn read_capped(
     }
 }
 
-/// Processus (hors MCSM) dont le dossier de travail est `dir` : un serveur lancé par une
-/// instance de MCSM arrêtée brutalement, que cette instance-ci ne connaît pas.
+/// Processus d'un serveur de jeu : Java, Horizon, ou un script à la place de Java (`-Xmx…`,
+/// `-jar`). Un terminal ou un éditeur ouvert dans le dossier n'en est pas un.
+fn is_game_server(proc_dir: &std::path::Path) -> bool {
+    let named = std::fs::read_link(proc_dir.join("exe"))
+        .ok()
+        .and_then(|exe| {
+            exe.file_name()
+                .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        })
+        .is_some_and(|name| name.starts_with("java") || name.starts_with("horizon"));
+    named
+        || std::fs::read(proc_dir.join("cmdline")).is_ok_and(|line| {
+            line.split(|b| *b == 0)
+                .any(|arg| arg == b"-jar" || arg.starts_with(b"-Xmx"))
+        })
+}
+
+/// Serveur de jeu dont le dossier de travail est `dir` : lancé par une instance de MCSM arrêtée
+/// brutalement (ou à la main), que cette instance-ci ne connaît pas.
 pub(super) fn process_running_in(dir: &std::path::Path) -> Option<u32> {
+    find_process_in(dir, is_game_server)
+}
+
+/// N'importe quel programme dont le dossier de travail est `dir` : avant de remplacer les
+/// fichiers, même un terminal ou un éditeur compte.
+pub(super) fn any_process_in(dir: &std::path::Path) -> Option<u32> {
+    find_process_in(dir, |_| true)
+}
+
+fn find_process_in(
+    dir: &std::path::Path,
+    accept: impl Fn(&std::path::Path) -> bool,
+) -> Option<u32> {
     let dir = dir.canonicalize().ok()?;
     let me = std::process::id();
     std::fs::read_dir("/proc")
@@ -64,14 +97,8 @@ pub(super) fn process_running_in(dir: &std::path::Path) -> Option<u32> {
         .filter(|pid| *pid != me)
         .find(|pid| {
             let proc_dir = std::path::Path::new("/proc").join(pid.to_string());
-            let is_mcsm = std::fs::read_link(proc_dir.join("exe"))
-                .ok()
-                .and_then(|exe| {
-                    exe.file_name()
-                        .map(|n| n.to_string_lossy().starts_with("mcsm"))
-                })
-                .unwrap_or(false);
-            !is_mcsm && std::fs::read_link(proc_dir.join("cwd")).is_ok_and(|cwd| cwd == dir)
+            std::fs::read_link(proc_dir.join("cwd")).is_ok_and(|cwd| cwd == dir)
+                && accept(&proc_dir)
         })
 }
 
@@ -151,6 +178,30 @@ impl Manager {
         self.launch(key, true)
     }
 
+    /// Attend la fin d'une sauvegarde (ou d'une autre opération sur les fichiers) du serveur.
+    fn wait_files_free(&self, id: &ServerId) {
+        while self.backup_running(id) {
+            std::thread::sleep(FILES_POLL);
+        }
+    }
+
+    /// Démarre un serveur dès que ses fichiers sont libres : une sauvegarde en cours retarde le
+    /// démarrage au lieu de le faire échouer (redémarrage, tâche planifiée).
+    ///
+    /// # Errors
+    /// Voir [`Self::start`].
+    pub(super) fn start_when_free(&self, key: &str) -> Result<()> {
+        let (id, _) = self.entry(key)?;
+        loop {
+            self.wait_files_free(&id);
+            let result = self.start(key);
+            // Une autre opération a pu commencer juste avant le lancement : attendre encore.
+            if result.is_ok() || !self.backup_running(&id) {
+                return result;
+            }
+        }
+    }
+
     fn launch(&self, key: &str, manual: bool) -> Result<()> {
         let (id, entry) = self.entry(key)?;
         // Avant les vérifications du port et du dossier, qui verraient ce serveur-ci comme
@@ -214,6 +265,7 @@ impl Manager {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         guard.stdin = child.stdin.take();
+        guard.mark_launch();
         guard.push(Stream::Mcsm, banner);
         for message in revoked {
             guard.push(Stream::Mcsm, message);
@@ -309,9 +361,7 @@ impl Manager {
                 let crashed_run = lock(&rt).launched_at;
                 std::thread::sleep(AUTO_RESTART_DELAY);
                 // Pas de relance pendant une sauvegarde ou une restauration du même serveur.
-                while manager.backup_running(&id) {
-                    std::thread::sleep(Duration::from_secs(1));
-                }
+                manager.wait_files_free(&id);
                 // Entre-temps, l'utilisateur a pu couper la relance automatique, ou démarrer
                 // (puis arrêter) le serveur lui-même : sa décision l'emporte.
                 let still_wanted = manager
@@ -419,12 +469,20 @@ impl Manager {
         }
     }
 
-    /// Arrête puis redémarre (bloquant).
+    /// Arrête puis redémarre (bloquant). Une sauvegarde en cours se termine d'abord, serveur
+    /// toujours en marche : arrêté avant, il ne pourrait pas redémarrer et resterait éteint.
     ///
     /// # Errors
     /// Voir [`Self::stop`] et [`Self::start`].
     pub fn restart(&self, key: &str) -> Result<()> {
         let (id, entry) = self.entry(key)?;
+        if self.state(&id).is_alive() {
+            self.wait_files_free(&id);
+            if self.state(&id) == RunState::Stopped {
+                // Arrêté à la main pendant l'attente : cette décision l'emporte.
+                return Err(Error::NotRunning(entry.config.name));
+            }
+        }
         if self.state(&id).is_alive() {
             self.request_stop(key, false)?;
             if !self.wait_stopped(&id, STOP_GRACE.saturating_add(Duration::from_secs(5))) {
@@ -435,7 +493,7 @@ impl Manager {
                 )));
             }
         }
-        self.start(key)
+        self.start_when_free(key)
     }
 
     /// Envoie une commande à la console.
@@ -517,7 +575,31 @@ impl Manager {
         Ok(lines)
     }
 
-    /// Arrête proprement tous les serveurs (fermeture de l'application).
+    /// Une sauvegarde, une installation ou une autre tâche est-elle en cours ?
+    #[must_use]
+    pub fn has_pending_work(&self) -> bool {
+        !lock(&self.backups_running).is_empty()
+            || !lock(&self.content_writes).is_empty()
+            || self
+                .jobs()
+                .iter()
+                .any(|j| matches!(j.status, super::JobStatus::Running { .. }))
+    }
+
+    /// Attend la fin des tâches en cours, `timeout` au plus. Vrai s'il n'en reste aucune.
+    pub fn wait_pending_work(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now().checked_add(timeout);
+        while self.has_pending_work() {
+            if deadline.is_none_or(|d| Instant::now() >= d) {
+                return false;
+            }
+            std::thread::sleep(FILES_POLL);
+        }
+        true
+    }
+
+    /// Arrête proprement tous les serveurs (fermeture de l'application), puis laisse finir les
+    /// sauvegardes et les tâches en cours (`timeout` au plus pour chaque étape).
     pub fn shutdown_all(&self, timeout: Duration) {
         let alive: Vec<ServerId> = lock(&self.registry)
             .iter()
@@ -534,6 +616,8 @@ impl Manager {
                 let _ = self.kill(&id.0);
             }
         }
+        // Délai dépassé : MCSM quitte quand même, l'archive partielle est effacée plus tard.
+        let _ = self.wait_pending_work(timeout);
     }
 
     /// Nombre de serveurs en cours d'exécution.
@@ -630,6 +714,115 @@ mod tests {
         let again = m.start("test");
         assert!(matches!(again, Err(Error::AlreadyRunning(_))), "{again:?}");
         m.kill("test").unwrap();
+    }
+
+    /// Remplace le script du faux Java (voir [`scripted_server`]).
+    fn script(dir: &std::path::Path, body: &str) {
+        std::fs::write(
+            dir.join("fake-java.sh"),
+            format!("#!/bin/sh\necho x >> launches\necho 'Done (0.1s)! For help, type \"help\"'\n{body}\n"),
+        )
+        .unwrap();
+    }
+
+    fn eventually(what: &str, mut ok: impl FnMut() -> bool) {
+        assert!(
+            (0..200).any(|_| {
+                std::thread::sleep(Duration::from_millis(25));
+                ok()
+            }),
+            "{what}"
+        );
+    }
+
+    #[test]
+    fn a_restart_during_a_backup_waits_for_it_before_stopping_the_server() {
+        let (_root, m, dir) = super::super::tests::test_server();
+        scripted_server(&m, &dir, None, false);
+        let id = ServerId::from("test");
+        m.start("test").unwrap();
+        eventually("démarré", || m.state(&id) == RunState::Running);
+        lock(&m.backups_running).insert(id.clone());
+        std::thread::scope(|scope| {
+            let restart = scope.spawn(|| m.restart("test"));
+            std::thread::sleep(Duration::from_millis(700));
+            let during = m.state(&id);
+            lock(&m.backups_running).remove(&id);
+            // Avant : arrêté tout de suite, puis démarrage refusé ; il restait éteint.
+            let result = restart.join().unwrap();
+            assert_eq!(during, RunState::Running);
+            result.unwrap();
+        });
+        eventually("redémarré", || m.state(&id) == RunState::Running);
+        assert_eq!(launches(&dir), 2);
+        m.kill("test").unwrap();
+    }
+
+    #[test]
+    fn a_backup_waits_until_the_server_says_the_world_is_saved() {
+        let (_root, m, dir) = super::super::tests::test_server();
+        scripted_server(&m, &dir, None, false);
+        script(
+            &dir,
+            "while read l; do case \"$l\" in stop) exit 0;; 'save-all flush') sleep 0.6; echo ok > flushed; echo '[12:00:00] [Server thread/INFO]: Saved the game';; esac; done",
+        );
+        m.start("test").unwrap();
+        eventually("démarré", || {
+            m.state(&ServerId::from("test")) == RunState::Running
+        });
+        let zip = m.backup("test", &|_| {}).unwrap();
+        m.kill("test").unwrap();
+        let archive = zip::ZipArchive::new(std::fs::File::open(zip).unwrap()).unwrap();
+        assert!(archive.index_for_name("flushed").is_some());
+    }
+
+    #[test]
+    fn closing_waits_for_a_running_backup() {
+        let (_root, m, _dir) = super::super::tests::test_server();
+        let id = ServerId::from("test");
+        lock(&m.backups_running).insert(id.clone());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(500));
+                lock(&m.backups_running).remove(&id);
+            });
+            m.shutdown_all(Duration::from_secs(5));
+            assert!(!m.backup_running(&id), "fermé pendant la sauvegarde");
+        });
+    }
+
+    #[test]
+    fn a_shell_opened_in_the_server_folder_does_not_prevent_starting() {
+        let (_root, m, dir) = super::super::tests::test_server();
+        scripted_server(&m, &dir, None, false);
+        let mut shell = Command::new("sleep")
+            .arg("20")
+            .current_dir(&dir)
+            .spawn()
+            .unwrap();
+        let started = m.start("test");
+        shell.kill().unwrap();
+        shell.wait().unwrap();
+        started.unwrap();
+        m.kill("test").unwrap();
+    }
+
+    #[test]
+    fn a_server_left_running_by_another_mcsm_still_prevents_starting() {
+        let (_root, m, dir) = super::super::tests::test_server();
+        scripted_server(&m, &dir, None, false);
+        let mut orphan = Command::new(dir.join("fake-java.sh"))
+            .args(["-Xmx64M", "-jar", "server.jar", "nogui"])
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let started = m.start("test");
+        orphan.kill().unwrap();
+        orphan.wait().unwrap();
+        assert!(started.is_err());
     }
 
     #[test]

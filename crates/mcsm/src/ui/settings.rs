@@ -263,7 +263,21 @@ fn claude_card(app: &mut App, ui: &mut egui::Ui) {
         });
         if global != before {
             let changed = mcsm_core::audit::changed_keys(&before, &global);
-            let r = app.manager.update_global(|g| *g = global);
+            // Un champ à la fois : un code d'accès créé ailleurs au même moment n'est pas effacé.
+            let r = app.manager.update_global(|g| {
+                if global.claude_model != before.claude_model {
+                    g.claude_model.clone_from(&global.claude_model);
+                }
+                if global.claude_file_access != before.claude_file_access {
+                    g.claude_file_access = global.claude_file_access;
+                }
+                if global.claude_console_access != before.claude_console_access {
+                    g.claude_console_access = global.claude_console_access;
+                }
+                if global.claude_config_access != before.claude_config_access {
+                    g.claude_config_access = global.claude_config_access;
+                }
+            });
             let entry = mcsm_core::audit::Entry::now(
                 mcsm_core::audit::Origin::Local,
                 "global_settings",

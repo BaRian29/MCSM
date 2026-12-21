@@ -80,14 +80,9 @@ impl Host {
     }
 
     /// Requête dont seul le succès compte. Les opérations longues (installation, sauvegarde,
-    /// redémarrage) passent par une connexion dédiée pour ne pas bloquer la console.
-    fn run(&self, req: &Request, long: bool) -> Result<(), String> {
-        if long {
-            self.shared.call_dedicated(req).map(drop)
-        } else {
-            self.shared.call(req).map(drop)
-        }
-        .map_err(|e| e.to_string())
+    /// redémarrage) passent d'elles-mêmes par une connexion dédiée (voir `Request::is_long`).
+    fn run(&self, req: &Request) -> Result<(), String> {
+        self.shared.call(req).map(drop).map_err(|e| e.to_string())
     }
 
     /// Droits accordés et fonctions proposées par l'hôte.
@@ -169,21 +164,9 @@ impl Ops<'_> {
 
     /// Envoie `req` en arrière-plan ; `ok` est affiché en cas de succès.
     pub fn send(&mut self, req: Request, ok: &str, refresh: Refresh) {
-        let long = matches!(
-            req,
-            Request::CreateServer(_)
-                | Request::ImportModpack { .. }
-                | Request::InstallContent { .. }
-                | Request::Backup { .. }
-                | Request::RestoreBackup { .. }
-                | Request::RestartServer { .. }
-                | Request::UpdateHytale { .. }
-                | Request::InstallJava { .. }
-                | Request::DuplicateServer { .. }
-        );
         let (host, ok) = (self.host.clone(), ok.to_owned());
         self.actions.push(Action {
-            task: Task::spawn(self.ctx, move || host.run(&req, long).map(|()| ok)),
+            task: Task::spawn(self.ctx, move || host.run(&req).map(|()| ok)),
             refresh,
         });
     }

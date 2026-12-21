@@ -38,7 +38,7 @@ const TOP_THREADS: usize = 40;
 const JCMD_EVERY: Duration = Duration::from_secs(10);
 /// Intervalle minimal entre deux vidages de threads (`jcmd Thread.print` marque une courte
 /// pause de la JVM) : uniquement quand de nouveaux threads ont un nom noyau tronqué.
-const NAMES_EVERY: Duration = Duration::from_secs(60);
+const NAMES_EVERY: Duration = Duration::from_mins(1);
 /// Nouvel essai après un vidage échoué (JVM encore en démarrage, jcmd absent…).
 const NAMES_RETRY: Duration = Duration::from_secs(15);
 

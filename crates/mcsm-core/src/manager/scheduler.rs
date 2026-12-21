@@ -83,6 +83,8 @@ struct Slot {
 #[derive(Debug, Default)]
 pub(super) struct Scheduler {
     persisted: Option<Persisted>,
+    /// Contenu écrit en dernier : le fichier n'est réécrit que s'il change.
+    saved: Vec<u8>,
     slots: HashMap<(ServerId, String), Slot>,
     /// Tâches lancées à la main, en cours.
     manual: HashSet<(ServerId, String)>,
@@ -164,12 +166,22 @@ impl Manager {
         })
     }
 
-    fn save_schedule_state(&self, s: &Scheduler) {
+    fn save_schedule_state(&self, s: &mut Scheduler) {
         if let Some(p) = &s.persisted
             && let Ok(json) = serde_json::to_vec_pretty(p)
-        {
+            && json != s.saved
             // Au pire, l'historique récent est perdu : le planning lui-même est dans mcsm.toml.
-            let _ = crate::fsutil::write_atomic(&self.schedule_file(), &json, 0o600);
+            && crate::fsutil::write_atomic(&self.schedule_file(), &json, 0o600).is_ok()
+        {
+            s.saved = json;
+        }
+    }
+
+    /// Serveur retiré : un futur serveur du même nom n'hérite pas de son historique.
+    pub(super) fn forget_schedule(&self, id: &ServerId) {
+        let mut s = lock(&self.scheduler);
+        if self.persisted(&mut s).servers.remove(&id.0).is_some() {
+            self.save_schedule_state(&mut s);
         }
     }
 
@@ -246,7 +258,7 @@ impl Manager {
                 }
             }
         }
-        self.save_schedule_state(&s);
+        self.save_schedule_state(&mut s);
         drop(s);
         runs
     }
@@ -451,7 +463,9 @@ impl Manager {
                     Outcome::Skipped,
                     tr!("déjà démarré", "already running").into(),
                 )),
-                Action::Start => self.start(key).map(|()| (Outcome::Done, String::new())),
+                Action::Start => self
+                    .start_when_free(key)
+                    .map(|()| (Outcome::Done, String::new())),
                 Action::Backup => {
                     let title = trf!("Sauvegarde planifiée de {key}", "Scheduled backup of {key}");
                     self.tracked(title, |step| self.backup(key, step))
@@ -532,7 +546,7 @@ impl Manager {
                 local: local(now, &tz),
             },
         );
-        self.save_schedule_state(&s);
+        self.save_schedule_state(&mut s);
         drop(s);
         self.notify();
     }
@@ -600,9 +614,22 @@ impl Manager {
     ///
     /// # Errors
     /// Tâche invalide ou écriture de `mcsm.toml` impossible.
-    pub fn set_schedule(&self, key: &str, mut tasks: Vec<Task>) -> Result<Vec<Task>> {
+    pub fn set_schedule(&self, key: &str, tasks: Vec<Task>) -> Result<Vec<Task>> {
+        self.replace_schedule(key, tasks, None)
+    }
+
+    /// Comme [`Self::set_schedule`], mais seulement si le planning est encore `expected`.
+    ///
+    /// # Errors
+    /// Planning modifié entre-temps, ou erreur de [`Self::set_schedule`].
+    pub fn replace_schedule(
+        &self,
+        key: &str,
+        mut tasks: Vec<Task>,
+        expected: Option<&[Task]>,
+    ) -> Result<Vec<Task>> {
         schedule::validate(&mut tasks)?;
-        let (id, mut entry) = self.entry(key)?;
+        let (id, entry) = self.entry(key)?;
         self.ensure_not_restoring(&id)?;
         // Une tâche nouvelle ou modifiée repart de zéro, même si elle reprend l'identifiant
         // d'une tâche supprimée : elle n'hérite pas de sa dernière exécution.
@@ -618,23 +645,27 @@ impl Manager {
             .filter(|t| !unchanged(t))
             .map(|t| t.id.clone())
             .collect();
-        entry.config.schedule.clone_from(&tasks);
-        crate::registry::save_config(&entry.dir, &entry.config)?;
+        self.edit_config(&id, |config| {
+            if expected.is_some_and(|e| e != config.schedule) {
+                return Err(Error::Invalid(
+                    tr!(
+                        "le planning a changé entre-temps : recommence avec la nouvelle version",
+                        "the schedule has changed in the meantime: try again with the new version"
+                    )
+                    .into(),
+                ));
+            }
+            config.schedule.clone_from(&tasks);
+            Ok(())
+        })?;
         {
             // Oubliée, sa dernière exécution sera « maintenant » au prochain examen du planning.
             let mut s = lock(&self.scheduler);
-            let log = self
-                .persisted(&mut s)
-                .servers
-                .entry(id.0.clone())
-                .or_default();
+            let log = self.persisted(&mut s).servers.entry(id.0).or_default();
             log.last
                 .retain(|task, _| tasks.iter().any(|t| &t.id == task) && !fresh.contains(task));
-            self.save_schedule_state(&s);
+            self.save_schedule_state(&mut s);
             drop(s);
-        }
-        if let Some(e) = lock(&self.registry).get_mut(&id) {
-            e.config = entry.config;
         }
         self.notify();
         Ok(tasks)
@@ -1059,5 +1090,71 @@ action = { kind = "command", command = "say a\nop Griefer" }
         );
         assert_eq!(view.tasks[1].next, None);
         assert_ne!(view.timezone, "");
+    }
+
+    /// Deux appareils ajoutent chacun une tâche à partir du même planning : la première tâche
+    /// était effacée en silence.
+    #[test]
+    fn a_schedule_changed_elsewhere_is_not_overwritten() {
+        let (_root, m, _) = test_server();
+        let phone = vec![task("", "04:00", Action::Backup)];
+        let send = |tasks: Vec<Task>, expected: Vec<Task>| {
+            crate::control::handle(
+                &m,
+                crate::control::Request::SetSchedule {
+                    server: "test".into(),
+                    tasks,
+                    expected: Some(expected),
+                },
+            )
+        };
+        send(phone, Vec::new()).unwrap();
+        assert!(send(vec![task("", "05:00", Action::Stop)], Vec::new()).is_err());
+        let now: Vec<Task> = m
+            .schedule("test")
+            .unwrap()
+            .tasks
+            .into_iter()
+            .map(|t| t.task)
+            .collect();
+        assert_eq!(now.len(), 1);
+        assert_eq!(now[0].action, Action::Backup);
+        send(Vec::new(), now).unwrap();
+    }
+
+    #[test]
+    fn a_new_server_does_not_inherit_the_history_of_a_deleted_one() {
+        let (_root, m, _) = test_server();
+        m.set_schedule("test", vec![task("", "04:00", Action::Backup)])
+            .unwrap();
+        let id = ServerId("test".into());
+        m.plan(Timestamp::now(), &TimeZone::UTC);
+        assert!(
+            m.persisted(&mut lock(&m.scheduler))
+                .servers
+                .contains_key("test")
+        );
+        m.delete(&id.0, false).unwrap();
+        assert!(
+            !m.persisted(&mut lock(&m.scheduler))
+                .servers
+                .contains_key("test")
+        );
+    }
+
+    #[test]
+    fn the_schedule_file_is_only_rewritten_when_it_changes() {
+        let (_root, m, _) = test_server();
+        m.set_schedule("test", vec![task("", "04:00", Action::Backup)])
+            .unwrap();
+        let now = Timestamp::now();
+        m.plan(now, &TimeZone::UTC);
+        // Une réécriture remettrait le contenu : le fichier modifié ici doit rester tel quel.
+        std::fs::write(m.schedule_file(), "témoin").unwrap();
+        m.plan(now, &TimeZone::UTC);
+        assert_eq!(
+            std::fs::read_to_string(m.schedule_file()).unwrap(),
+            "témoin"
+        );
     }
 }

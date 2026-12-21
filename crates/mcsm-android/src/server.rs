@@ -1477,7 +1477,10 @@ fn installed_row(
         ui.label(theme::muted(size(item.size_bytes)));
         let mut enabled = item.enabled;
         if ui
-            .add_enabled(admin, egui::Checkbox::new(&mut enabled, "actif"))
+            .add_enabled(
+                admin,
+                egui::Checkbox::new(&mut enabled, tr!("actif", "active")),
+            )
             .changed()
         {
             act = Some(ContentAct::Toggle {

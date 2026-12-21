@@ -291,6 +291,15 @@ explain what to change, or that they can allow it in Settings → Configuration.
     )
 }
 
+/// Un message qui commence par `-` serait pris pour une option de `claude`.
+fn as_argument(prompt: &str) -> std::borrow::Cow<'_, str> {
+    if prompt.starts_with('-') {
+        format!(" {prompt}").into()
+    } else {
+        prompt.into()
+    }
+}
+
 /// Lance `claude -p` et diffuse ses événements ; `wake` est appelé à chaque événement.
 ///
 /// # Errors
@@ -304,7 +313,7 @@ pub fn spawn(
     let system = system_prompt(opts);
     let mut cmd = Command::new(&opts.binary);
     cmd.arg("-p")
-        .arg(prompt)
+        .arg(&*as_argument(prompt))
         .args(["--output-format", "stream-json", "--verbose"])
         .arg("--mcp-config")
         .arg(&opts.mcp_config)
@@ -405,16 +414,30 @@ pub fn register_mcp(
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    Ok(if out.status.success() {
-        format!("✔ {}", text.trim())
+    if out.status.success() {
+        Ok(format!("✔ {}", text.trim()))
     } else {
-        format!("✖ {}", text.trim())
-    })
+        Err(std::io::Error::other(text.trim().to_owned()))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_starting_with_a_dash_is_not_an_option() {
+        assert_eq!(as_argument("--help me"), " --help me");
+        assert_eq!(as_argument("aide-moi"), "aide-moi");
+    }
+
+    #[test]
+    fn a_failed_registration_is_reported_as_a_failure() {
+        let no = Path::new("/bin/false");
+        assert!(register_mcp(no, Path::new("mcsm"), None, true).is_err());
+        let yes = Path::new("/bin/true");
+        assert!(register_mcp(yes, Path::new("mcsm"), None, true).is_ok());
+    }
 
     #[test]
     fn parses_stream_json() {

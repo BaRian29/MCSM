@@ -10,7 +10,6 @@ use super::{Manager, Runtime, ServerMetrics, lock};
 use crate::error::{Error, Result};
 use crate::metrics;
 use crate::model::{CpuAllocation, Stream};
-use crate::registry;
 use crate::topology;
 
 /// La date et la mesure disparaissent ensemble quand le serveur est retiré.
@@ -64,7 +63,7 @@ impl Manager {
                 .find(|(id, _)| {
                     storage
                         .get(*id)
-                        .is_none_or(|sample| sample.at.elapsed() > Duration::from_secs(120))
+                        .is_none_or(|sample| sample.at.elapsed() > Duration::from_mins(2))
                 })
                 .map(|(id, entry)| (id.clone(), entry.dir.clone()))
         };
@@ -166,11 +165,10 @@ impl Manager {
         }
         let (id, mut entry) = self.entry(key)?;
         self.ensure_not_restoring(&id)?;
-        entry.config.cpu = cpu;
-        registry::save_config(&entry.dir, &entry.config)?;
-        if let Some(e) = lock(&self.registry).get_mut(&id) {
-            e.config.cpu = entry.config.cpu.clone();
-        }
+        entry.config = self.edit_config(&id, |config| {
+            config.cpu = cpu;
+            Ok(())
+        })?;
         if let Some(pid) = self
             .read_runtime(&id, Runtime::pid)
             .map(|pid| measured_pid(&entry.config, pid))

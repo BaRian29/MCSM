@@ -4,7 +4,7 @@ use super::{Manager, is_hytale, lock};
 use crate::error::{Error, IoContext, Result};
 use crate::hytale;
 use crate::model::{HytaleAuth, Launch, ServerConfig, ServerId, Stream};
-use crate::registry::{self, Entry};
+use crate::registry::Entry;
 use crate::{tr, trf};
 
 impl Manager {
@@ -61,35 +61,34 @@ impl Manager {
         // Même exclusion que lors de la mise à jour, prise avant de lire les options.
         let id = lock(&self.registry).resolve(key)?.0.clone();
         let frozen = super::storage::ServerGuard::take(&self.restoring, &id)?;
-        let (_, mut entry) = self.hytale_entry(&id.0)?;
+        self.hytale_entry(&id.0)?;
         let reservation = new_port
             .map(|p| self.reserve_port(p, Some(&id)))
             .transpose()?;
-        if let Launch::Hytale {
-            port,
-            auth,
-            backup_minutes,
-            ..
-        } = &mut entry.config.launch
-        {
-            if let Some(p) = new_port {
-                *port = p;
+        let config = self.edit_config(&id, |config| {
+            if let Launch::Hytale {
+                port,
+                auth,
+                backup_minutes,
+                ..
+            } = &mut config.launch
+            {
+                if let Some(p) = new_port {
+                    *port = p;
+                }
+                if let Some(a) = new_auth {
+                    *auth = a;
+                }
+                if let Some(minutes) = new_backup {
+                    *backup_minutes = Some(minutes).filter(|m| *m > 0);
+                }
             }
-            if let Some(a) = new_auth {
-                *auth = a;
-            }
-            if let Some(minutes) = new_backup {
-                *backup_minutes = Some(minutes).filter(|m| *m > 0);
-            }
-        }
-        registry::save_config(&entry.dir, &entry.config)?;
-        if let Some(e) = lock(&self.registry).get_mut(&id) {
-            e.config = entry.config.clone();
-        }
+            Ok(())
+        })?;
         drop(reservation);
         drop(frozen);
         self.notify();
-        Ok(entry.config)
+        Ok(config)
     }
 
     /// Met à jour un serveur Hytale arrêté (téléchargeur officiel, configs conservées).

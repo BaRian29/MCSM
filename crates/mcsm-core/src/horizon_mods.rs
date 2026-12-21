@@ -32,7 +32,7 @@ const MAX_FILE: u64 = 64 * 1024 * 1024;
 /// Taille maximale du `horizon-mod.toml` d'un paquet.
 const MAX_MANIFEST: u64 = 64 * 1024;
 /// Index gardé en mémoire.
-const INDEX_CACHE: Duration = Duration::from_secs(3600);
+const INDEX_CACHE: Duration = Duration::from_hours(1);
 /// Dossier des mods dans un serveur Horizon.
 pub const DIR: &str = "horizon-mods";
 /// Mods activés (`mod.<id>:true`), à côté du dossier.

@@ -667,13 +667,57 @@ const MANAGED_TOML: [(&str, &str, &str); 6] = [
 ];
 
 /// `server.toml` avec les réglages gérés par MCSM, quoi qu'il contienne.
-#[must_use]
-pub fn with_managed_settings(text: &str) -> String {
-    MANAGED_TOML
+///
+/// Les lignes sont d'abord modifiées sur place (commentaires gardés), puis le résultat est
+/// relu : le TOML permet d'écrire la même clé autrement (`["engine"]`, `engine.path`, texte sur
+/// plusieurs lignes qui imite une section). Si une valeur imposée n'y est pas, le fichier est
+/// réécrit en entier à partir de ses valeurs.
+///
+/// # Errors
+/// `server.toml` illisible.
+pub fn with_managed_settings(text: &str) -> Result<String> {
+    let edited = MANAGED_TOML
         .iter()
         .fold(text.to_owned(), |t, (section, key, value)| {
             set_toml_value(&t, section, key, value)
+        });
+    let managed = managed_values()?;
+    let applied = toml::from_str::<toml::Table>(&edited).is_ok_and(|table| {
+        managed.iter().all(|(section, keys)| {
+            keys.as_table()
+                .into_iter()
+                .flatten()
+                .all(|(key, value)| table.get(section).and_then(|s| s.get(key)) == Some(value))
         })
+    });
+    if applied {
+        return Ok(edited);
+    }
+    let mut table: toml::Table = toml::from_str(text).map_err(|e| {
+        Error::Invalid(trf!(
+            "server.toml illisible : {e}",
+            "unreadable server.toml: {e}"
+        ))
+    })?;
+    for (section, keys) in managed {
+        match (table.get_mut(&section), keys) {
+            (Some(toml::Value::Table(current)), toml::Value::Table(keys)) => current.extend(keys),
+            (_, keys) => {
+                table.insert(section, keys);
+            }
+        }
+    }
+    Ok(toml::to_string_pretty(&table)?)
+}
+
+/// [`MANAGED_TOML`] sous forme de table : section, clé, valeur.
+fn managed_values() -> Result<toml::Table> {
+    let text = MANAGED_TOML
+        .iter()
+        .fold(String::new(), |t, (section, key, value)| {
+            set_toml_value(&t, section, key, value)
+        });
+    toml::from_str(&text).map_err(|e| Error::Invalid(e.to_string()))
 }
 
 /// Applique les réglages gérés par MCSM au `server.toml` d'un dossier.
@@ -682,7 +726,7 @@ pub fn with_managed_settings(text: &str) -> String {
 /// Lecture ou écriture impossible.
 pub fn apply_managed_settings(dir: &Path) -> Result<()> {
     let text = crate::manager::read_config_file(dir, SETTINGS_FILE)?;
-    crate::manager::write_config_file(dir, SETTINGS_FILE, &with_managed_settings(&text))
+    crate::manager::write_config_file(dir, SETTINGS_FILE, &with_managed_settings(&text)?)
 }
 
 /// Remplace `key = …` dans `[section]` (la ligne entière), ou l'ajoute.

@@ -16,6 +16,9 @@ use std::time::Duration;
 /// Formulaire de configuration en cours d'édition.
 pub(super) struct ConfigForm {
     props: Vec<(String, String)>,
+    /// Propriétés et réglages lus sur l'hôte : seules les différences sont enregistrées.
+    loaded_props: Vec<(String, String)>,
+    loaded_settings: Settings,
     filter: String,
     min_mb: u32,
     max_mb: u32,
@@ -29,10 +32,44 @@ pub(super) struct ConfigForm {
     javas: Vec<mcsm_core::java::JavaInstall>,
 }
 
+impl ConfigForm {
+    /// Propriétés modifiées ici. Renvoyer les autres annulerait un changement fait ailleurs
+    /// (téléphone, Claude, monde actif) depuis l'ouverture de l'onglet.
+    fn changed_props(&self) -> Vec<(String, String)> {
+        self.props
+            .iter()
+            .filter(|p| !self.loaded_props.contains(p))
+            .cloned()
+            .collect()
+    }
+
+    fn settings(&self) -> mcsm_core::Result<Settings> {
+        let memory = Memory::new(self.min_mb, self.max_mb).map_err(mcsm_core::Error::Invalid)?;
+        Ok(Settings {
+            memory,
+            java_path: self.java.clone(),
+            jvm_args: self
+                .jvm_args
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
+            auto_restart: self.auto_restart,
+        })
+    }
+}
+
 fn load_form(target: &Target, id: &str) -> mcsm_core::Result<ConfigForm> {
     let detail = target.detail(id)?;
+    let props = target.properties(id).unwrap_or_default();
     Ok(ConfigForm {
-        props: target.properties(id).unwrap_or_default(),
+        loaded_props: props.clone(),
+        props,
+        loaded_settings: Settings {
+            memory: detail.config.memory,
+            java_path: detail.config.java_path.clone(),
+            jvm_args: detail.config.jvm_args.clone(),
+            auto_restart: detail.config.auto_restart,
+        },
         filter: String::new(),
         min_mb: detail.config.memory.min_mb(),
         max_mb: detail.config.memory.max_mb(),
@@ -450,6 +487,23 @@ enum ConfigAction {
     UpdateHorizon { rollback: bool },
 }
 
+/// Une fois enregistrées, les valeurs du formulaire deviennent la référence des suivantes.
+fn after_save(
+    s: &ServerSummary,
+    accept: impl FnOnce(&mut ConfigForm) + 'static,
+) -> impl FnOnce(&mut App, bool) + 'static {
+    let server = s.id.clone();
+    move |app, ok| {
+        app.server_view.detail = Refresh::default();
+        if ok
+            && app.server_view.for_server.as_ref() == Some(&server)
+            && let Some(form) = app.server_view.config.value.as_mut()
+        {
+            accept(form);
+        }
+    }
+}
+
 fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
     let id = s.id.0.as_str();
     match action {
@@ -466,44 +520,43 @@ fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
             ));
         }
         ConfigAction::AcceptEula => {
-            let r = app.target.accept_eula(id);
-            app.server_view.detail = Refresh::default();
-            app.report(tr!("EULA acceptée", "EULA accepted"), r);
+            let id = id.to_owned();
+            app.act(
+                tr!("EULA acceptée", "EULA accepted"),
+                move |t| t.accept_eula(&id),
+                |app, _| app.server_view.detail = Refresh::default(),
+            );
         }
         ConfigAction::SaveSettings => {
             let Some(form) = app.server_view.config.value.as_ref() else {
                 return;
             };
-            let result = Memory::new(form.min_mb, form.max_mb)
-                .map_err(mcsm_core::Error::Invalid)
-                .and_then(|memory| {
-                    app.target.update_settings(
-                        id,
-                        Settings {
-                            memory,
-                            java_path: form.java.clone(),
-                            jvm_args: form
-                                .jvm_args
-                                .split_whitespace()
-                                .map(str::to_owned)
-                                .collect(),
-                            auto_restart: form.auto_restart,
-                        },
-                    )
-                });
-            app.server_view.detail = Refresh::default();
-            app.report(tr!("Lancement enregistré", "Launch settings saved"), result);
+            let before = form.loaded_settings.clone();
+            let settings = match form.settings() {
+                Ok(settings) => settings,
+                Err(e) => return app.toast_error(e.to_string()),
+            };
+            let (server, saved) = (s.id.clone(), settings.clone());
+            app.act(
+                tr!("Lancement enregistré", "Launch settings saved"),
+                move |t| t.update_settings(&server.0, &before, settings),
+                after_save(s, move |form| form.loaded_settings = saved),
+            );
         }
         ConfigAction::SaveProperties => {
-            let props = app
-                .server_view
-                .config
-                .value
-                .as_ref()
-                .map(|f| f.props.clone())
-                .unwrap_or_default();
-            let r = app.target.set_properties(id, &props);
-            app.report(tr!("Propriétés enregistrées", "Properties saved"), r);
+            let Some(form) = app.server_view.config.value.as_ref() else {
+                return;
+            };
+            let changes = form.changed_props();
+            if changes.is_empty() {
+                return app.toast(tr!("Aucune modification", "No change"));
+            }
+            let (server, saved) = (s.id.clone(), form.props.clone());
+            app.act(
+                tr!("Propriétés enregistrées", "Properties saved"),
+                move |t| t.set_properties(&server.0, &changes),
+                after_save(s, move |form| form.loaded_props = saved),
+            );
         }
         ConfigAction::Reload => app.server_view.config = Refresh::default(),
         ConfigAction::AskDelete => app.server_view.confirm_delete = Some(false),
@@ -522,6 +575,50 @@ fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Enregistrer une propriété renvoyait toutes les autres : le monde choisi entre-temps
+    /// (`level-name`) revenait à l'ancien.
+    #[test]
+    fn saving_properties_only_sends_what_was_changed_here() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = std::sync::Arc::new(
+            mcsm_core::Manager::open(mcsm_core::Paths::rooted(root.path())).unwrap(),
+        );
+        let dir = root.path().join("srv");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("server.jar"), b"").unwrap();
+        std::fs::write(
+            dir.join("server.properties"),
+            "level-name=world\nmotd=salut\nmax-players=20\n",
+        )
+        .unwrap();
+        let id = manager.import_existing(&dir, Some("srv")).unwrap().id.0;
+        let target = Target::Local(std::sync::Arc::clone(&manager));
+        let mut form = load_form(&target, &id).unwrap();
+        // Le téléphone change le monde et l'auto-redémarrage pendant que l'onglet est ouvert.
+        manager
+            .set_properties(&id, &[("level-name".into(), "aventure".into())])
+            .unwrap();
+        let mut elsewhere = form.loaded_settings.clone();
+        elsewhere.auto_restart = !elsewhere.auto_restart;
+        manager.update_settings(&id, elsewhere.clone()).unwrap();
+        for (key, value) in &mut form.props {
+            if key == "motd" {
+                "bonjour".clone_into(value);
+            }
+        }
+        form.max_mb = form.max_mb.saturating_add(512);
+        target.set_properties(&id, &form.changed_props()).unwrap();
+        target
+            .update_settings(&id, &form.loaded_settings, form.settings().unwrap())
+            .unwrap();
+        let text = std::fs::read_to_string(dir.join("server.properties")).unwrap();
+        assert!(text.contains("motd=bonjour"), "{text}");
+        assert!(text.contains("level-name=aventure"), "{text}");
+        let config = manager.detail(&id).unwrap().config;
+        assert_eq!(config.auto_restart, elsewhere.auto_restart);
+        assert_eq!(config.memory.max_mb(), form.max_mb);
+    }
 
     #[test]
     fn pending_config_form_does_not_display_a_read_error() {

@@ -21,15 +21,25 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/cache@v6
+      # Dernière version publiée : le cache change avec elle, au lieu de garder l'ancienne.
+      - name: Version de cargo-audit
+        id: version
+        run: |
+          version=$(curl -fsSL --retry 3 https://index.crates.io/ca/rg/cargo-audit \
+            | jq -rs 'map(select((.yanked | not) and (.vers | test("^[0-9.]+$")))) | last.vers')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-audit
-          key: cargo-audit-${{ runner.os }}
+          key: cargo-audit-${{ runner.os }}-${{ steps.version.outputs.version }}
 
       - name: cargo-audit
-        run: command -v cargo-audit || cargo install cargo-audit --locked
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: command -v cargo-audit || cargo install cargo-audit --version "$VERSION" --locked
 
       - name: Failles connues
         run: cargo audit

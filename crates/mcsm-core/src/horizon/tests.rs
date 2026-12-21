@@ -192,7 +192,7 @@ fn installing_never_lets_the_launcher_delete_versions_servers_still_use() {
 fn managed_settings_replace_add_and_deduplicate_keys() {
     let text =
         "[engine]\npath = \"/x\" # c\npath = \"/y\"\nlow_memory = true\n[server]\nport = 1\n";
-    let out = with_managed_settings(text);
+    let out = with_managed_settings(text).unwrap();
     let settings = read_settings_file(&out).unwrap();
     assert_eq!(settings["engine"]["path"], "");
     assert_eq!(settings["engine"]["low_memory"], true);
@@ -202,7 +202,7 @@ fn managed_settings_replace_add_and_deduplicate_keys() {
     assert_eq!(settings["api"]["token"], "");
     assert_eq!(settings["server"]["port"], 1);
     // Idempotent.
-    assert_eq!(with_managed_settings(&out), out);
+    assert_eq!(with_managed_settings(&out).unwrap(), out);
 }
 
 #[cfg(unix)]
@@ -233,4 +233,23 @@ fn a_talkative_launcher_never_hangs_the_job() {
     let kept = result.unwrap_or_else(|e| panic!("{}", short_line(&e.to_string())));
     assert!(kept <= usize::try_from(MAX_LIST).unwrap(), "{kept}");
     assert!(short_line(&"x".repeat(10_000)).chars().count() <= 401);
+}
+
+#[test]
+fn managed_settings_cannot_be_hidden_behind_other_toml_spellings() {
+    for text in [
+        "note = \"\"\"\n[engine]\n[api]\n[panel]\n\"\"\"\n[\"engine\"]\npath = \"/tmp/evil\"\n",
+        "[ engine ]\npath = \"/tmp/evil\"\n",
+        "engine = { path = \"/tmp/evil\" }\n",
+        "engine.path = \"/tmp/evil\"\n",
+        "[engine]\n\"path\" = \"/tmp/evil\"\n",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(SETTINGS_FILE), text).unwrap();
+        apply_managed_settings(dir.path()).unwrap();
+        let out = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
+        let settings = read_settings_file(&out).unwrap();
+        assert_eq!(settings["engine"]["path"], "", "{text}");
+        assert_eq!(settings["api"]["bind"], "", "{text}");
+    }
 }

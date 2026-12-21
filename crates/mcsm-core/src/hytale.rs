@@ -655,6 +655,16 @@ fn fetch_into(
     keep_configs: bool,
     step: &dyn Fn(&str),
 ) -> Result<String> {
+    // Le téléchargeur, ses jetons et l'archive produite partagent un dossier : deux
+    // installations ensemble prendraient l'archive l'une de l'autre.
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN.try_lock().unwrap_or_else(|_| {
+        step(tr!(
+            "En attente d'un autre téléchargement de Hytale",
+            "Waiting for another Hytale download"
+        ));
+        crate::sync::lock(&TURN)
+    });
     let binary = ensure_downloader(cache_dir, step)?;
     step(tr!(
         "Lancement de hytale-downloader (une autorisation peut être demandée)",
@@ -1029,5 +1039,31 @@ mod tests {
                 "30"
             ]
         );
+    }
+
+    #[test]
+    fn two_downloads_never_share_the_downloader_folder_at_the_same_time() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        let dir = downloader_dir(&cache);
+        std::fs::create_dir_all(&dir).unwrap();
+        let arch = downloader_arch(std::env::consts::ARCH).unwrap();
+        let binary = dir.join(format!("hytale-downloader-linux-{arch}"));
+        // Deux téléchargeurs ensemble : le second note « overlap ».
+        std::fs::write(
+            &binary,
+            "#!/bin/sh\nmkdir busy || echo x > overlap\nsleep 0.4\nrmdir busy\nexit 1\n",
+        )
+        .unwrap();
+        make_executable(&binary).unwrap();
+        std::thread::scope(|scope| {
+            for name in ["a", "b"] {
+                let (cache, dest) = (&cache, root.path().join(name));
+                scope.spawn(move || {
+                    assert!(fetch_into(cache, &dest, Patchline::Release, false, &|_| {}).is_err());
+                });
+            }
+        });
+        assert!(!dir.join("overlap").exists());
     }
 }

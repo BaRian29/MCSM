@@ -602,9 +602,9 @@ mod tests {
             utf8: true,
         };
         assert!(save(&call, "test", &unchanged).is_ok());
-        let disk = disk.lock().unwrap();
-        assert_eq!(disk["notes.txt"], "motd=moi");
-        assert_eq!(disk["server.properties"], "motd=moi");
+        let written = disk.lock().unwrap().clone();
+        assert_eq!(written["notes.txt"], "motd=moi");
+        assert_eq!(written["server.properties"], "motd=moi");
     }
 
     #[test]

@@ -214,6 +214,10 @@ fn import(
             name,
         })?
     } else {
+        // Avant l'envoi, qui peut durer : l'hôte refuserait ce nom seulement à la fin.
+        if let Some(name) = &name {
+            mcsm_core::manager::checked_world_name(name)?;
+        }
         let zipped;
         let file = if source.is_dir() {
             zipped = tempfile_zip(source)?;

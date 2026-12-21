@@ -210,8 +210,10 @@ impl Manager {
     fn forget_abandoned_uploads(&self, dir: &std::path::Path) {
         let _ = self;
         for item in fs::read_dir(dir).into_iter().flatten().flatten() {
-            let old = item
-                .metadata()
+            // La description (`.json`) n'est écrite qu'au début : l'âge d'un envoi est celui de
+            // son dernier morceau reçu.
+            let old = fs::metadata(item.path().with_extension("part"))
+                .or_else(|_| item.metadata())
                 .and_then(|m| m.modified())
                 .ok()
                 .and_then(|t| t.elapsed().ok())
@@ -222,7 +224,8 @@ impl Manager {
         }
     }
 
-    /// Importe le monde d'un envoi terminé, puis efface l'envoi.
+    /// Importe le monde d'un envoi terminé, puis efface l'envoi. Un refus qui ne tient pas au
+    /// fichier (nom invalide, serveur occupé) garde l'envoi : il suffit de redemander l'import.
     ///
     /// # Errors
     /// Celles de l'envoi et de l'import.
@@ -234,6 +237,15 @@ impl Manager {
         step: &dyn Fn(&str),
     ) -> Result<super::worlds::WorldInfo> {
         let zip = self.finished_upload(id)?;
+        if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
+            super::worlds::checked_name(name)?;
+        }
+        let (server, _) = self.entry(key)?;
+        self.ensure_not_restoring(&server)?;
+        drop(super::storage::ServerGuard::take(
+            &self.content_writes,
+            &server,
+        )?);
         let result = self.import_world_zip(key, &zip, name, None, step);
         self.forget_upload(id);
         result

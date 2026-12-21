@@ -60,6 +60,21 @@ check false '[{"updateType":"version-update:semver-major","prevVersion":"1.2.3"}
 check false '[{"updateType":"version-update:semver-minor","prevVersion":""}]'
 check false '[]'
 
+# Les dépendances indirectes (Cargo.lock) suivent les mêmes règles, avec le script de la base, et
+# la fusion relance les workflows de master, que GITHUB_TOKEN ne déclenche pas.
+if ! yq -o=json '.jobs' "$workflow" | jq -e '
+    .automerge as $a |
+    ($a.steps[] | select(.id == "lock") | .run |
+        contains("git show \"$BASE_SHA:.github/scripts/claude_fix_guard.py\"") and contains("--lock-only")) and
+    ([$a.steps[] | select(.run // "" | test("gh (pr merge|workflow run)")) | .if] |
+        length == 2 and all(. == "steps.decide.outputs.safe == '"'"'true'"'"' && steps.lock.outputs.safe == '"'"'true'"'"'")) and
+    ([.automerge, .["claude-merge"]] | all(.permissions.actions == "write" and
+        ([.steps[] | select(.run // "" | contains("gh workflow run"))] | length == 1)))
+' >/dev/null; then
+    echo "Fusion : Cargo.lock contrôlé, puis workflows de master relancés." >&2
+    exit 1
+fi
+
 # Simuler gh pour contrôler les arguments sans toucher à une vraie pull request.
 gh() { echo "$*"; }
 export -f gh

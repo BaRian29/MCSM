@@ -1,13 +1,16 @@
 [Unit]
 Description=MCSM — hôte headless des serveurs Minecraft
-After=network-online.target
 
 [Service]
 ExecStart=/usr/bin/mcsm headless
+# Relancé après un plantage de MCSM (pas après un arrêt demandé).
+Restart=on-failure
+RestartSec=5
 # SIGINT à tout le groupe : chaque JVM Minecraft sauvegarde proprement avant de quitter.
 KillMode=control-group
 KillSignal=SIGINT
-TimeoutStopSec=90
+# 60 s au plus pour les serveurs, puis 60 s pour les sauvegardes et tâches en cours.
+TimeoutStopSec=150
 # Durcissement : aucun gain de privilèges (setuid…), fichiers créés privés par défaut.
 NoNewPrivileges=yes
 UMask=0077

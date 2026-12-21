@@ -410,7 +410,6 @@ fn a_crash_fix_is_sent_only_after_confirmation_and_only_with_the_right_role() {
             file: "sodium.jar".into(),
             enabled: false,
         };
-        drop(render);
         let actions = actions.into_inner();
         let sent = actions
             .iter()

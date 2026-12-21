@@ -215,12 +215,15 @@ fn card(
                     .add_enabled(admin && stopped, egui::Button::new(tr!("Utiliser", "Use")))
                     .clicked()
             {
-                let r = app.target.call(Request::SwitchWorld {
+                let request = Request::SwitchWorld {
                     server: s.id.0.clone(),
                     name: world.name.clone(),
-                });
-                app.report(tr!("Monde changé", "World switched"), r);
-                app.server_view.worlds.list = Refresh::default();
+                };
+                app.act(
+                    tr!("Monde changé", "World switched"),
+                    move |t| t.call(request).map(drop),
+                    |app, _| app.server_view.worlds.list = Refresh::default(),
+                );
             }
             if ui
                 .add_enabled(admin, egui::Button::new(tr!("Exporter…", "Export…")))
@@ -409,21 +412,21 @@ fn new_dialog(app: &mut App, ctx: &egui::Context, s: &ServerSummary) {
         Some(true) => {
             if let Some(form) = app.server_view.worlds.new.take() {
                 let seed = form.seed.trim();
-                let r = app.target.call(Request::CreateWorld {
+                let request = Request::CreateWorld {
                     server: s.id.0.clone(),
                     name: form.name.trim().to_owned(),
                     seed: (!seed.is_empty()).then(|| seed.to_owned()),
                     level_type: Some(form.level_type),
                     structures: Some(form.structures),
-                });
-                app.report(
+                };
+                app.act(
                     tr!(
                         "Nouveau monde prêt : il sera généré au démarrage",
                         "New world ready: it will be generated on start"
                     ),
-                    r,
+                    move |t| t.call(request).map(drop),
+                    |app, _| app.server_view.worlds.list = Refresh::default(),
                 );
-                app.server_view.worlds.list = Refresh::default();
             }
         }
         Some(false) => app.server_view.worlds.new = None,

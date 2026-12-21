@@ -430,7 +430,11 @@ fn mojang_profile(name: &str) -> Result<(String, String)> {
         "https://api.mojang.com/users/profiles/minecraft/{}",
         crate::http::urlencode(name)
     );
-    let profile: Profile = crate::http::get_json(&url).map_err(|_| unknown())?;
+    let profile: Profile = crate::http::get_json(&url).map_err(|e| match e {
+        // Panne de réseau ou de Mojang : le dire, au lieu d'accuser le nom.
+        Error::Http { ref message, .. } if !message.contains("404") => e,
+        _ => unknown(),
+    })?;
     let hex = profile.id.to_ascii_lowercase();
     let dashed = match (
         hex.get(0..8),
