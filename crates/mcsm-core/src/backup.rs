@@ -1,6 +1,5 @@
 //! Sauvegardes zip des serveurs (mondes + configuration, sans les bibliothèques).
 
-use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -9,6 +8,8 @@ use zip::write::SimpleFileOptions;
 use crate::archive::{self, Extracted, Limits};
 use crate::error::{Error, IoContext, Result};
 use crate::{tr, trf};
+
+mod pack;
 
 /// Suffixe des copies faites automatiquement juste avant une restauration.
 const PRE_RESTORE: &str = "-pre-restore";
@@ -147,6 +148,15 @@ pub(crate) fn compression_for(path: &Path) -> zip::CompressionMethod {
     }
 }
 
+/// Fichiers de région (`.mca`, `.mcr`, `.mcc`) : leurs chunks sont déjà compressés, seul le
+/// remplissage entre eux se réduit. Le niveau le plus rapide y suffit.
+fn level_for(path: &Path) -> Option<i64> {
+    path.extension()
+        .and_then(|x| x.to_str())
+        .is_some_and(|x| ["mca", "mcr", "mcc"].contains(&x))
+        .then_some(1)
+}
+
 /// Une sauvegarde existante.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupInfo {
@@ -212,9 +222,9 @@ fn unless_vanished<T>(result: std::io::Result<T>, strict: bool) -> std::io::Resu
     }
 }
 
-/// Parcourt et compresse au fil de l'eau, sans garder la liste de tous les chemins.
+/// Parcourt et ajoute au fil de l'eau, sans garder la liste de tous les chemins.
 fn append_dir(
-    zip: &mut zip::ZipWriter<std::io::BufWriter<&mut std::fs::File>>,
+    zip: &mut pack::Packer<'_>,
     root: &Path,
     dir: &Path,
     dest_dir: &Path,
@@ -250,7 +260,7 @@ fn append_dir(
                 .ok_or_else(|| Error::UnsafePath(rel.display().to_string()))?;
             if kind.is_dir() {
                 transfer.reserve(0)?;
-                zip.add_directory(name, SimpleFileOptions::default())?;
+                zip.add_directory(name)?;
             }
         }
         if kind.is_dir() {
@@ -258,38 +268,49 @@ fn append_dir(
         } else if kind.is_file() {
             // Le verrou du monde peut être inaccessible. Pour les données en revanche,
             // ne jamais annoncer une sauvegarde réussie avec des fichiers vides.
-            let mut src = match std::fs::File::open(&path) {
+            let src = match std::fs::File::open(&path) {
                 Err(_) if entry.file_name() == "session.lock" => continue,
                 result => match unless_vanished(result, strict).at(&path)? {
                     Some(src) => src,
                     None => continue,
                 },
             };
-            // Droits notés : un fichier privé le reste et un script reste exécutable à la
-            // restauration.
-            let mode = {
-                use std::os::unix::fs::PermissionsExt as _;
-                src.metadata().at(&path)?.permissions().mode() & 0o777
-            };
-            let options = SimpleFileOptions::default()
-                .large_file(true)
-                .compression_method(compression_for(&path))
-                .unix_permissions(mode);
-            zip.start_file(rel.to_string_lossy(), options)?;
-            if let Some(transfer) = migration.as_deref_mut() {
-                let size = src.metadata().at(&path)?.len();
-                transfer.reserve(size)?;
-                if std::io::copy(&mut src.take(size.saturating_add(1)), zip).at(&path)? != size {
-                    return Err(Error::Invalid(trf!(
-                        "fichier modifié pendant le transfert : {}",
-                        "file changed during transfer: {}",
-                        rel.display()
-                    )));
-                }
-            } else {
-                std::io::copy(&mut src, zip).at(&path)?;
-            }
+            append_file(zip, rel, &path, src, migration.as_deref_mut())?;
         }
+    }
+    Ok(())
+}
+
+fn append_file(
+    zip: &mut pack::Packer<'_>,
+    rel: &Path,
+    path: &Path,
+    src: std::fs::File,
+    migration: Option<&mut Migration<'_>>,
+) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let meta = src.metadata().at(path)?;
+    let size = meta.len();
+    // Droits notés : un fichier privé le reste et un script reste exécutable à la
+    // restauration.
+    let options = SimpleFileOptions::default()
+        .large_file(true)
+        .compression_method(compression_for(path))
+        .compression_level(level_for(path))
+        .unix_permissions(meta.permissions().mode() & 0o777);
+    let name = rel.to_string_lossy();
+    let Some(transfer) = migration else {
+        zip.add_file(&name, options, path, src, (size, u64::MAX))?;
+        return Ok(());
+    };
+    transfer.reserve(size)?;
+    let limit = size.saturating_add(1);
+    if zip.add_file(&name, options, path, src, (size, limit))? != size {
+        return Err(Error::Invalid(trf!(
+            "fichier modifié pendant le transfert : {}",
+            "file changed during transfer: {}",
+            rel.display()
+        )));
     }
     Ok(())
 }
@@ -341,20 +362,13 @@ pub(crate) fn write_archive(
         .suffix(".mcsm-part")
         .tempfile_in(dest_dir)
         .at(dest_dir)?;
-    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(tmp.as_file_mut()));
-    if let Some(transfer) = &mut migration {
-        transfer.reserve(u64::try_from(transfer.config.len()).unwrap_or(u64::MAX))?;
-        zip.start_file(crate::registry::CONFIG_FILE, SimpleFileOptions::default())?;
-        zip.write_all(transfer.config.as_bytes()).at(dest)?;
-    }
-    append_dir(
-        &mut zip,
-        server_dir,
-        server_dir,
-        dest_dir,
-        migration.as_mut(),
-    )?;
-    zip.finish()?.flush().at(dest)?;
+    pack::write(tmp.as_file_mut(), dest, |zip| {
+        if let Some(transfer) = &mut migration {
+            transfer.reserve(u64::try_from(transfer.config.len()).unwrap_or(u64::MAX))?;
+            zip.add_bytes(crate::registry::CONFIG_FILE, transfer.config.as_bytes())?;
+        }
+        append_dir(zip, server_dir, server_dir, dest_dir, migration.as_mut())
+    })?;
     tmp.persist_noclobber(dest).map_err(|e| e.error).at(dest)?;
     Ok(())
 }
