@@ -115,7 +115,10 @@ fn newer_than(world: Option<&str>, server: &str) -> bool {
 }
 
 /// Nom de dossier valide pour un monde.
-fn checked_name(name: &str) -> Result<String> {
+///
+/// # Errors
+/// Nom vide, trop long, avec un séparateur, ou réservé.
+pub fn checked_name(name: &str) -> Result<String> {
     let name = name.trim();
     let valid = !name.is_empty()
         && name.chars().count() <= NAME_MAX
@@ -483,7 +486,10 @@ impl Manager {
         step: &dyn Fn(&str),
         fill: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<WorldInfo> {
-        let (_, entry) = self.world_server(key)?;
+        let (id, entry) = self.world_server(key)?;
+        // Ni restauration ni autre écriture dans le dossier du serveur pendant l'import.
+        let _writing = super::storage::ServerGuard::take(&self.content_writes, &id)?;
+        self.ensure_not_restoring(&id)?;
         let staging = tempfile::Builder::new()
             .prefix(".monde-")
             .suffix(".mcsm-tmp")
@@ -554,6 +560,10 @@ impl Manager {
                 "“{name}” is not a world of this server"
             )));
         }
+        // Une seule copie à la fois : l'export partage son fichier temporaire et suspend, comme
+        // une sauvegarde, l'écriture du monde.
+        let _busy = super::storage::ServerGuard::take(&self.backups_running, &id)?;
+        self.ensure_not_restoring(&id)?;
         let (_, dir) = self.snapshot_cache(key, "world-export")?;
         let tmp = tempfile::TempPath::try_from_path(dir.join("world.mcsm-tmp")).at(&dir)?;
         // Serveur en marche : le monde est d'abord écrit sur le disque, comme pour une

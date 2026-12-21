@@ -12,7 +12,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 /// Délai laissé à chaque serveur pour s'arrêter (`stop`), au-delà il est tué.
-const GRACE: Duration = Duration::from_secs(60);
+const GRACE: Duration = Duration::from_mins(1);
 
 /// Surveille les signaux d'arrêt dans un fil dédié. Échec d'installation : MCSM fonctionne
 /// comme avant (le signal par défaut termine le processus).
@@ -26,12 +26,12 @@ pub fn stop_servers_on_signal(manager: &Arc<Manager>) {
             return;
         }
         if let Some(m) = manager.upgrade() {
-            if m.running_count() > 0 {
+            if m.running_count() > 0 || m.has_pending_work() {
                 eprintln!(
                     "{}",
                     tr!(
-                        "MCSM s'arrête : arrêt propre des serveurs…",
-                        "MCSM is stopping: shutting the servers down cleanly…"
+                        "MCSM s'arrête : arrêt propre des serveurs et fin des tâches en cours…",
+                        "MCSM is stopping: shutting the servers down cleanly and finishing jobs…"
                     )
                 );
             }

@@ -30,7 +30,9 @@ impl Manager {
     /// Serveur inconnu.
     pub fn diagnose_crash(&self, key: &str) -> Result<Diagnosis> {
         let (id, entry) = self.entry(key)?;
-        let lines = self.logs(key, 0, CONSOLE_LINES)?;
+        // Seulement le dernier lancement : la console garde aussi les précédents, dont la cause
+        // a pu être corrigée depuis.
+        let lines = self.read_runtime(&id, |rt| rt.launch_logs(CONSOLE_LINES));
         let mut console: Vec<String> = lines.into_iter().map(|l| l.text).collect();
         if console.is_empty() {
             console = self.latest_log_file(key, CONSOLE_LINES).unwrap_or_default();
@@ -169,7 +171,7 @@ fn newest_report(server: &Path, launched: Option<SystemTime>) -> Option<PathBuf>
         let log = std::fs::metadata(server.join("logs/latest.log"))
             .and_then(|m| m.modified())
             .ok()?;
-        log.checked_sub(Duration::from_secs(120))
+        log.checked_sub(Duration::from_mins(2))
     })?;
     (modified >= since).then_some(path)
 }
@@ -342,5 +344,48 @@ mod tests {
         ] {
             assert!(m.crash_report("test", Some(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_console_of_an_earlier_launch_is_not_blamed() {
+        let (_root, m, dir) = test_server();
+        crashing_server(&m, &dir);
+        lock(&m.runtime(&ServerId::from("test"))).crash_streak = None;
+        let mut settings = m.detail("test").unwrap().config;
+        settings.auto_restart = false;
+        m.update_settings(
+            "test",
+            Settings {
+                memory: settings.memory,
+                java_path: settings.java_path,
+                jvm_args: Vec::new(),
+                auto_restart: false,
+            },
+        )
+        .unwrap();
+        let crash = || {
+            m.start("test").unwrap();
+            assert!((0..100).any(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                let last = m.logs("test", 0, 1).unwrap();
+                last.iter().any(|l| l.text.starts_with('🔎'))
+            }));
+        };
+        crash();
+        assert_eq!(
+            m.diagnose_crash("test").unwrap().signature().as_deref(),
+            Some("mod:sodium")
+        );
+        // Le mod est corrigé ; le lancement suivant s'arrête pour une autre raison, muette.
+        std::fs::write(
+            dir.join("fake-java.sh"),
+            "#!/bin/sh\necho 'Done (0.1s)! For help, type \"help\"'\nexit 1\n",
+        )
+        .unwrap();
+        crash();
+        assert_ne!(
+            m.diagnose_crash("test").unwrap().signature().as_deref(),
+            Some("mod:sodium")
+        );
     }
 }

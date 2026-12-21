@@ -192,7 +192,12 @@ impl Manager {
         if self.state(&id).is_alive() {
             return Err(Error::AlreadyRunning(entry.config.name));
         }
+        // Lancé par une autre instance de MCSM, ou resté actif après un arrêt brutal.
+        if super::process::process_running_in(&entry.dir).is_some() {
+            return Err(Error::AlreadyRunning(entry.config.name));
+        }
         self.forget(&id);
+        self.forget_schedule(&id);
         self.update_global(|g| g.imported.retain(|d| d != &entry.dir))?;
         if delete_files && self.is_managed_dir(&entry.dir) {
             std::fs::remove_dir_all(&entry.dir).at(&entry.dir)?;

@@ -531,3 +531,54 @@ fn an_export_never_follows_a_dimension_link_out_of_the_server() {
         );
     }
 }
+
+#[test]
+fn a_world_is_not_exported_during_a_backup() {
+    let (_root, m, _dir) = server();
+    let id = crate::model::ServerId::from("test");
+    crate::manager::lock(&m.backups_running).insert(id.clone());
+    // Avant : l'export renvoyait `save-on` au milieu de la sauvegarde.
+    assert!(m.export_world("test", "world", &|_| {}).is_err());
+    crate::manager::lock(&m.backups_running).remove(&id);
+    m.export_world("test", "world", &|_| {}).unwrap();
+}
+
+#[test]
+fn a_world_is_not_imported_during_a_restore() {
+    let (root, m, dir) = server();
+    let zip = root.path().join("monde.zip");
+    zip_of(&zip, &[("level.dat", &level_dat("m", "1.21.1", 3955, 7))]);
+    let id = crate::model::ServerId::from("test");
+    crate::manager::lock(&m.restoring).insert(id.clone());
+    assert!(
+        m.import_world_file("test", &zip, Some("neuf"), &|_| {})
+            .is_err()
+    );
+    assert!(!dir.join("neuf").exists());
+    crate::manager::lock(&m.restoring).remove(&id);
+    m.import_world_file("test", &zip, Some("neuf"), &|_| {})
+        .unwrap();
+}
+
+#[test]
+fn a_received_world_survives_a_refused_import() {
+    let (root, m, dir) = server();
+    let zip = root.path().join("monde.zip");
+    zip_of(&zip, &[("level.dat", &level_dat("m", "1.21.1", 3955, 7))]);
+    let bytes = fs::read(&zip).unwrap();
+    let id = m.upload_begin(u64::try_from(bytes.len()).unwrap()).unwrap();
+    m.upload_chunk(
+        &id,
+        0,
+        &base64::engine::general_purpose::STANDARD.encode(&bytes),
+    )
+    .unwrap();
+    assert!(
+        m.import_world_upload("test", &id, Some("../x"), &|_| {})
+            .is_err()
+    );
+    m.import_world_upload("test", &id, Some("neuf"), &|_| {})
+        .unwrap();
+    assert!(dir.join("neuf/level.dat").is_file());
+    assert!(m.finished_upload(&id).is_err(), "envoi importé : effacé");
+}

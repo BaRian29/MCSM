@@ -138,7 +138,36 @@ impl CreateDialog {
 enum Submit {
     Job(Request),
     Existing(PathBuf, Option<String>),
-    Error(String),
+    Pack(Pack),
+}
+
+/// Modpack (`.mrpack`) de ce PC, envoyé à la cible (fonctionne aussi vers un hôte distant).
+struct Pack {
+    path: PathBuf,
+    name: Option<String>,
+    memory_mb: u32,
+    accept_eula: bool,
+    install_java: bool,
+}
+
+impl Pack {
+    /// Lit le fichier (bloquant).
+    fn request(self) -> mcsm_core::Result<Request> {
+        use base64::Engine as _;
+        let bytes = std::fs::read(&self.path)
+            .map_err(|e| mcsm_core::Error::Invalid(format!("{} : {e}", self.path.display())))?;
+        Ok(Request::ImportMrpackData {
+            file_name: self.path.file_name().map_or_else(
+                || "pack.mrpack".to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            name: self.name,
+            memory_mb: Some(self.memory_mb),
+            accept_eula: self.accept_eula,
+            install_java: self.install_java,
+        })
+    }
 }
 
 fn opt_name(name: &str) -> Option<String> {
@@ -204,7 +233,24 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             };
         });
     match submit {
-        Some(Submit::Error(e)) => app.toast_error(e),
+        Some(Submit::Pack(pack)) => {
+            // Lu dans le fil de l'action : un modpack peut peser plusieurs centaines de Mio.
+            app.act_long(
+                "",
+                move |t| {
+                    let request = pack.request()?;
+                    // Résultat suivi côté hôte (liste des tâches), comme les autres installations.
+                    let _ = t.call_long(request);
+                    Ok(())
+                },
+                |_, _| {},
+            );
+            app.toast(tr!(
+                "Installation lancée — progression en bas de la fenêtre",
+                "Installation started — progress at the bottom of the window"
+            ));
+            app.create = None;
+        }
         Some(Submit::Job(req)) => {
             app.target.spawn(req);
             app.toast(tr!(
@@ -801,24 +847,13 @@ fn file_form(d: &mut CreateDialog, ui: &mut egui::Ui) -> Option<Submit> {
         return None;
     }
     // Le fichier est envoyé à la cible (fonctionne aussi vers un hôte distant).
-    let path = PathBuf::from(&d.path);
-    Some(match std::fs::read(&path) {
-        Ok(bytes) => {
-            use base64::Engine as _;
-            Submit::Job(Request::ImportMrpackData {
-                file_name: path.file_name().map_or_else(
-                    || "pack.mrpack".to_owned(),
-                    |n| n.to_string_lossy().into_owned(),
-                ),
-                data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
-                name: opt_name(&d.name),
-                memory_mb: Some(d.memory_mb),
-                accept_eula: d.eula,
-                install_java: d.install_java,
-            })
-        }
-        Err(e) => Submit::Error(format!("{} : {e}", path.display())),
-    })
+    Some(Submit::Pack(Pack {
+        path: PathBuf::from(&d.path),
+        name: opt_name(&d.name),
+        memory_mb: d.memory_mb,
+        accept_eula: d.eula,
+        install_java: d.install_java,
+    }))
 }
 
 fn existing_form(d: &mut CreateDialog, game: Game, ui: &mut egui::Ui) -> Option<Submit> {

@@ -104,13 +104,81 @@ pub fn is_secret_file(path: &Path) -> bool {
             .contains(&ext.as_str())
 }
 
-/// Masque la valeur des lignes `clé = valeur` / `clé: valeur` sensibles.
+/// Suite, sur les lignes suivantes, d'une valeur secrète.
+enum Rest {
+    /// Jusqu'à la ligne qui contient ce délimiteur (chaîne TOML, liste).
+    Until(&'static str),
+    /// Tant que les lignes sont plus décalées que la clé (bloc YAML, chaîne non fermée).
+    Deeper(usize),
+    /// Valeur vide : comme `Deeper`, sauf les sous-clés, jugées sur leur propre nom.
+    Children(usize),
+}
+
+fn indent(line: &str) -> usize {
+    line.len().saturating_sub(line.trim_start().len())
+}
+
+impl Rest {
+    /// Ce qui suit une ligne dont la clé est sensible et la valeur `value`.
+    fn after(line: &str, value: &str) -> Option<Self> {
+        let value = value.trim();
+        for quotes in ["\"\"\"", "'''"] {
+            if let Some(open) = value.strip_prefix(quotes) {
+                return (!open.contains(quotes)).then_some(Self::Until(quotes));
+            }
+        }
+        if value.starts_with('[') {
+            return (!value.contains(']')).then_some(Self::Until("]"));
+        }
+        if value.is_empty() {
+            return Some(Self::Children(indent(line)));
+        }
+        let open_quote = ['"', '\'']
+            .into_iter()
+            .any(|q| value.starts_with(q) && value.matches(q).count() == 1);
+        (value.starts_with(['|', '>']) || open_quote).then(|| Self::Deeper(indent(line)))
+    }
+
+    /// `line` fait-elle partie de la valeur ? Second booléen : la valeur continue-t-elle ?
+    fn covers(&self, line: &str) -> (bool, bool) {
+        let text = line.trim();
+        match self {
+            Self::Until(end) => (true, !line.contains(end)),
+            Self::Deeper(key) => {
+                let inside = text.is_empty() || indent(line) > *key;
+                (inside, inside)
+            }
+            Self::Children(key) => {
+                let item = indent(line) == *key && text.starts_with("- ");
+                let inside = text.is_empty() || indent(line) > *key || item;
+                let sub_key = text.contains(": ") || text.ends_with(':') || text.contains(" = ");
+                (inside && !sub_key, inside)
+            }
+        }
+    }
+}
+
+/// Masque la valeur des lignes `clé = valeur` / `clé: valeur` sensibles, y compris quand elle
+/// continue sur les lignes suivantes.
 #[must_use]
 pub fn redact_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
+    let mut rest: Option<Rest> = None;
     for (index, line) in text.lines().enumerate() {
         if index != 0 {
             out.push('\n');
+        }
+        if let Some(open) = &rest {
+            let (hidden, continues) = open.covers(line);
+            if !continues {
+                rest = None;
+            }
+            if hidden {
+                if !line.trim().is_empty() {
+                    out.push_str(MASK);
+                }
+                continue;
+            }
         }
         if let Some(i) = line.find(['=', ':']) {
             let (key, value) = line.split_at(i);
@@ -119,6 +187,7 @@ pub fn redact_text(text: &str) -> String {
                 out.push_str(head);
                 out.push(' ');
                 out.push_str(MASK);
+                rest = Rest::after(line, value.get(1..).unwrap_or_default());
                 continue;
             }
         }
@@ -873,5 +942,22 @@ mod tests {
             "masquage trop lent : {:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn secrets_written_on_the_following_lines_are_masked_too() {
+        for text in [
+            "password: |\n  hunter2\n  suite2\nmotd: salut\n",
+            "db:\n  password: >-\n\n    hunter2\n  host: salut\n",
+            "password = \"\"\"\nhunter2\n\"\"\"\nmotd = \"salut\"\n",
+            "token = '''\nhunter2'''\nmotd = \"salut\"\n",
+            "password:\n  hunter2\nmotd: salut\n",
+            "tokens = [\n  \"hunter2\",\n]\nmotd = \"salut\"\n",
+            "\"password\":\n  \"hunter2\",\n\"motd\": \"salut\"\n",
+        ] {
+            let masked = redact_text(text);
+            assert!(!masked.contains("hunter2"), "{text} -> {masked}");
+            assert!(masked.contains("salut"), "{text} -> {masked}");
+        }
     }
 }

@@ -198,6 +198,10 @@ pub enum Request {
     SetSchedule {
         server: String,
         tasks: Vec<crate::schedule::Task>,
+        /// Planning lu avant la modification : refusé s'il a changé entre-temps, pour ne pas
+        /// effacer la tâche ajoutée par un autre appareil. Absent = remplacement sans contrôle.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<Vec<crate::schedule::Task>>,
     },
     /// Lance une tâche planifiée tout de suite, sans avertissement.
     RunTask {
@@ -621,6 +625,94 @@ impl Request {
             | Self::ImportWorld { .. }
             | Self::ImportWorldFile { .. }
             | Self::ExportWorld { .. }
+            | Self::ReadWorldExport { .. }
+            | Self::ReleaseWorldExport { .. } => false,
+        }
+    }
+
+    /// L'opération peut-elle durer (téléchargement, copie de fichiers, attente d'un serveur) ?
+    /// À distance, elle passe alors par sa propre connexion, sans le délai des requêtes courtes.
+    #[must_use]
+    pub const fn is_long(&self) -> bool {
+        match self {
+            Self::RestartServer { .. }
+            | Self::WaitUntilReady { .. }
+            | Self::PrepareMigration { .. }
+            | Self::CreateServer(_)
+            | Self::ImportModpack { .. }
+            | Self::ImportExisting { .. }
+            | Self::ContentUpdates { .. }
+            | Self::UpdateContent { .. }
+            | Self::UpdateAllContent { .. }
+            | Self::RollbackContent { .. }
+            | Self::InstallContent { .. }
+            | Self::Backup { .. }
+            | Self::RestoreBackup { .. }
+            | Self::DeleteServer { .. }
+            | Self::DuplicateServer { .. }
+            | Self::ImportMrpackData { .. }
+            | Self::AddContentFile { .. }
+            | Self::UpdateHytale { .. }
+            | Self::UpdateHorizon { .. }
+            | Self::InstallJava { .. }
+            | Self::DeleteWorld { .. }
+            | Self::ImportWorld { .. }
+            | Self::ImportWorldFile { .. }
+            | Self::ExportWorld { .. } => true,
+            Self::StartServer { .. }
+            | Self::StopServer { .. }
+            | Self::KillServer { .. }
+            | Self::SendCommand { .. }
+            | Self::PlayerAction { .. }
+            | Self::GetLogs { .. }
+            | Self::HytaleLogin { .. }
+            | Self::ReadMigration { .. }
+            | Self::ReleaseMigration { .. }
+            | Self::RunTask { .. }
+            | Self::ListServers
+            | Self::ServerInfo { .. }
+            | Self::ReadLogFile { .. }
+            | Self::AcceptEula { .. }
+            | Self::GetProperties { .. }
+            | Self::SetProperties { .. }
+            | Self::UpdateSettings { .. }
+            | Self::PlayerHistory { .. }
+            | Self::PlayerOverview { .. }
+            | Self::ListContent { .. }
+            | Self::SearchContent { .. }
+            | Self::SetContentEnabled { .. }
+            | Self::RemoveContent { .. }
+            | Self::ListBackups { .. }
+            | Self::DeleteBackup { .. }
+            | Self::ListSchedule { .. }
+            | Self::SetSchedule { .. }
+            | Self::PinBackup { .. }
+            | Self::SetBackupPolicy { .. }
+            | Self::ListVersions { .. }
+            | Self::SearchModpacks { .. }
+            | Self::ListJava
+            | Self::ListJobs
+            | Self::ListFiles { .. }
+            | Self::ReadFile { .. }
+            | Self::WriteFile { .. }
+            | Self::EditFile { .. }
+            | Self::DeleteFile { .. }
+            | Self::GetMetrics { .. }
+            | Self::SetCpuCores { .. }
+            | Self::CpuTopology
+            | Self::ConfigureHytale { .. }
+            | Self::ClearJobs
+            | Self::Rescan
+            | Self::WhoAmI
+            | Self::Identify { .. }
+            | Self::ActionLog { .. }
+            | Self::CrashDiagnosis { .. }
+            | Self::CrashReport { .. }
+            | Self::ListWorlds { .. }
+            | Self::CreateWorld { .. }
+            | Self::SwitchWorld { .. }
+            | Self::UploadBegin { .. }
+            | Self::UploadChunk { .. }
             | Self::ReadWorldExport { .. }
             | Self::ReleaseWorldExport { .. } => false,
         }
@@ -1108,7 +1200,11 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
             on_stop,
         } => to_value(&m.set_backup_policy(&server, keep, on_stop)?),
         Request::ListSchedule { server } => to_value(&m.schedule(&server)?),
-        Request::SetSchedule { server, tasks } => to_value(&m.set_schedule(&server, tasks)?),
+        Request::SetSchedule {
+            server,
+            tasks,
+            expected,
+        } => to_value(&m.replace_schedule(&server, tasks, expected.as_deref())?),
         Request::RunTask { server, task } => m
             .run_task_now(&server, &task)
             .map(|()| json!({"started": task})),
@@ -1594,6 +1690,28 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Le téléphone annonçait un échec après 20 s pour les actions absentes de sa liste.
+    #[test]
+    fn actions_that_can_last_are_known_as_long() {
+        for json in [
+            r#"{"op":"update_horizon","server":"s"}"#,
+            r#"{"op":"delete_world","server":"s","name":"w"}"#,
+            r#"{"op":"rollback_content","server":"s","file":"a.jar"}"#,
+            r#"{"op":"import_mrpack_data","file_name":"a.mrpack","data_b64":""}"#,
+            r#"{"op":"delete_server","server":"s","delete_files":true}"#,
+            r#"{"op":"restart_server","server":"s"}"#,
+        ] {
+            assert!(parse_request(json).unwrap().is_long(), "{json}");
+        }
+        for json in [
+            r#"{"op":"list_servers"}"#,
+            r#"{"op":"get_logs","server":"s"}"#,
+            r#"{"op":"stop_server","server":"s"}"#,
+        ] {
+            assert!(!parse_request(json).unwrap().is_long(), "{json}");
+        }
+    }
 
     #[test]
     fn short_response_is_sent_as_one_complete_json_line() {

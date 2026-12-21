@@ -82,13 +82,32 @@ impl Manager {
         self.read_runtime(id, |rt| rt.launch_port)
     }
 
-    fn used_ports(&self, registry: &Registry) -> Result<HashSet<u16>> {
+    /// Port d'un autre serveur, ou `None` avec un avertissement si ses réglages sont
+    /// illisibles : un fichier abîmé ne doit pas bloquer les autres serveurs. Le port d'un
+    /// serveur en marche reste connu par `launch_port`.
+    fn port_of_other(&self, entry: &Entry) -> Option<u16> {
+        game_port(entry)
+            .inspect_err(|e| {
+                let text = trf!(
+                    "port de « {} » inconnu, ignoré pour les autres serveurs : {e}",
+                    "port of “{}” unknown, ignored for the other servers: {e}",
+                    entry.config.name
+                );
+                let mut warnings = lock(&self.warnings);
+                if !warnings.contains(&text) {
+                    warnings.push(text);
+                }
+            })
+            .ok()
+    }
+
+    fn used_ports(&self, registry: &Registry) -> HashSet<u16> {
         let mut used = registry.pending_ports.clone();
         for (id, entry) in registry.iter() {
-            used.insert(game_port(entry)?);
+            used.extend(self.port_of_other(entry));
             used.extend(self.launch_port(id));
         }
-        Ok(used)
+        used
     }
 
     /// À l'import d'une copie, ne proposer un autre port qu'en cas de conflit. L'appelant
@@ -98,7 +117,7 @@ impl Manager {
         registry: &Registry,
         entry: &Entry,
     ) -> Result<Option<u16>> {
-        let used = self.used_ports(registry)?;
+        let used = self.used_ports(registry);
         let requested = game_port(entry)?;
         if requested != 0 && !used.contains(&requested) {
             return Ok(None);
@@ -113,13 +132,15 @@ impl Manager {
         registry: &'a Registry,
         port: u16,
         include: impl Fn(&ServerId) -> bool,
-    ) -> Result<Option<&'a str>> {
-        for (id, entry) in registry.iter() {
-            if include(id) && (self.launch_port(id) == Some(port) || game_port(entry)? == port) {
-                return Ok(Some(&entry.config.name));
-            }
-        }
-        Ok(None)
+    ) -> Option<&'a str> {
+        registry
+            .iter()
+            .find(|(id, entry)| {
+                include(id)
+                    && (self.launch_port(id) == Some(port)
+                        || self.port_of_other(entry) == Some(port))
+            })
+            .map(|(_, entry)| entry.config.name.as_str())
     }
 
     fn hold_port(
@@ -141,7 +162,7 @@ impl Manager {
 
     pub(super) fn reserve_auto_port(&self, hytale: bool) -> Result<PortReservation<'_>> {
         let registry = lock(&self.registry);
-        let port = first_free(hytale, &self.used_ports(&registry)?)?;
+        let port = first_free(hytale, &self.used_ports(&registry))?;
         self.hold_port(registry, port)
     }
 
@@ -158,7 +179,7 @@ impl Manager {
             )));
         }
         let registry = lock(&self.registry);
-        if let Some(name) = self.port_user(&registry, port, |id| Some(id) != except)? {
+        if let Some(name) = self.port_user(&registry, port, |id| Some(id) != except) {
             return Err(Error::Invalid(trf!(
                 "le port {port} est déjà utilisé par le serveur « {name} » : choisis-en un autre",
                 "port {port} is already used by server “{name}”: choose another one"
@@ -181,7 +202,7 @@ impl Manager {
         let registry = lock(&self.registry);
         if let Some(name) = self.port_user(&registry, port, |other| {
             other != id && self.state(other).is_alive()
-        })? {
+        }) {
             return Err(Error::Invalid(trf!(
                 "le port {port} est déjà utilisé par le serveur « {name} », démarré : change le port de « {} » (server-port ou options Hytale)",
                 "port {port} is already used by the running server “{name}”: change the port of “{}” (server-port or Hytale options)",
@@ -216,7 +237,7 @@ impl Manager {
         let registry = lock(&self.registry);
         if !registry.pending_ports.contains(&port)
             && self
-                .port_user(&registry, port, |other| other != id)?
+                .port_user(&registry, port, |other| other != id)
                 .is_none()
         {
             return Ok(());
@@ -319,7 +340,10 @@ mod tests {
         );
         std::fs::write(&file, text).unwrap();
         assert!(m.ensure_port_available_to_start(&id, &entry).is_err());
-        assert!(m.reserve_port(23456, None).is_err());
+        // Ses réglages illisibles ne bloquent pas les autres serveurs, mais c'est signalé.
+        drop(m.reserve_port(23456, None).unwrap());
+        drop(m.reserve_auto_port(false).unwrap());
+        assert_eq!(m.take_warnings().len(), 1);
         std::fs::write(&file, "server-port=25566\nserver-port=23456").unwrap();
         assert!(m.reserve_port(23456, None).is_err());
         assert!(m.reserve_port(25566, None).is_ok());

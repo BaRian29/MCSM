@@ -1,5 +1,6 @@
 //! Interface graphique egui.
 
+mod actions;
 mod claude_tab;
 mod create;
 mod hytale;
@@ -17,6 +18,7 @@ mod tray;
 use mcsm_core::{tr, trf};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -84,6 +86,9 @@ impl<T: Send + 'static> Remote<T> {
     }
 }
 
+/// Délai laissé à chaque serveur pour s'arrêter, puis aux tâches en cours pour finir.
+const QUIT_GRACE: Duration = Duration::from_mins(1);
+
 /// Page principale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -143,7 +148,11 @@ pub struct App {
     settings: settings::SettingsPage,
     action_log: mcsm_widgets::ActionLog,
     toasts: Vec<Toast>,
+    /// Actions en attente de la réponse d'un hôte distant.
+    actions: actions::Actions,
     quitting: bool,
+    /// Serveurs arrêtés et tâches finies (ou délai dépassé) : la fenêtre peut se fermer.
+    quit_ready: Arc<AtomicBool>,
     /// Icône de la zone de notification (`None` si le bureau n'en propose pas).
     shell: Option<Arc<tray::Shell>>,
     /// Premier lancement : la langue n'a pas encore été choisie.
@@ -191,7 +200,9 @@ impl App {
             create: None,
             migration: None,
             toasts: Vec::new(),
+            actions: actions::Actions::default(),
             quitting: false,
+            quit_ready: Arc::default(),
             shell,
             choose_language,
         };
@@ -217,30 +228,44 @@ impl App {
         self.ctx = Some(cc.egui_ctx.clone());
         self.restart_poller();
         self.quitting = false;
+        self.quit_ready = Arc::default();
         self.refresh(true);
     }
 
-    /// Quitter pour de bon (menu de l'icône) : arrêt propre des serveurs puis fermeture.
+    /// Quelque chose serait-il perdu en fermant maintenant (serveur, sauvegarde, installation) ?
+    fn busy(&self) -> bool {
+        self.manager.running_count() > 0 || self.manager.has_pending_work()
+    }
+
+    /// Quitter pour de bon (menu de l'icône) : arrêt propre des serveurs, fin des tâches en
+    /// cours, puis fermeture. Redemandé alors que seules des tâches restent, quitte tout de suite.
     fn begin_quit(&mut self, ctx: &egui::Context) {
         if let Some(shell) = &self.shell {
             shell.request_exit();
         }
-        if self.manager.running_count() > 0 {
-            if !self.quitting {
-                self.quitting = true;
-                self.toast(tr!(
+        if self.busy() && !self.quitting {
+            self.quitting = true;
+            self.toast(if self.manager.running_count() > 0 {
+                tr!(
                     "Arrêt propre des serveurs avant de quitter…",
                     "Stopping servers cleanly before quitting…"
-                ));
-                let manager = Arc::clone(&self.manager);
-                let ctx2 = ctx.clone();
-                std::thread::spawn(move || {
-                    manager.shutdown_all(Duration::from_secs(60));
-                    ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
-                });
-            }
-        } else {
+                )
+            } else {
+                tr!(
+                    "Fin des tâches en cours avant de quitter… (redemande à quitter pour ne pas attendre)",
+                    "Finishing running jobs before quitting… (quit again to skip the wait)"
+                )
+            });
+            let (manager, ready) = (Arc::clone(&self.manager), Arc::clone(&self.quit_ready));
+            let ctx2 = ctx.clone();
+            std::thread::spawn(move || {
+                manager.shutdown_all(QUIT_GRACE);
+                ready.store(true, Ordering::Release);
+                ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
+            });
+        } else if self.manager.running_count() == 0 {
             self.quitting = true;
+            self.quit_ready.store(true, Ordering::Release);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -269,10 +294,10 @@ impl App {
             // La fenêtre se ferme, MCSM reste dans la zone de notification.
             return;
         }
-        if self.quitting && self.manager.running_count() == 0 {
+        if self.quit_ready.load(Ordering::Acquire) {
             return;
         }
-        if self.manager.running_count() > 0 {
+        if self.busy() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.begin_quit(ctx);
         }
@@ -310,6 +335,7 @@ impl App {
     /// Change la cible affichée.
     fn set_target(&mut self, target: Target) {
         self.target = target;
+        self.actions.target_changed();
         self.target_error = None;
         self.servers.clear();
         self.selected = None;
@@ -620,12 +646,7 @@ impl App {
                         .any(|j| !matches!(j.status, JobStatus::Running { .. }))
                         && ui.small_button(tr!("Effacer", "Clear")).clicked()
                     {
-                        if let Err(e) = self.target.clear_jobs() {
-                            self.toast_error(trf!(
-                                "Tâches non effacées : {e}",
-                                "Jobs not cleared: {e}"
-                            ));
-                        }
+                        self.act("", Target::clear_jobs, |_, _| {});
                         self.jobs
                             .retain(|j| matches!(j.status, JobStatus::Running { .. }));
                     }
@@ -641,12 +662,16 @@ impl App {
 
     fn toasts(&mut self, ctx: &egui::Context) {
         self.toasts.retain(|t| t.until > Instant::now());
-        if self.toasts.is_empty() {
+        let waiting = self.actions.waiting();
+        if self.toasts.is_empty() && !waiting {
             return;
         }
         egui::Area::new(egui::Id::unique("mcsm-toasts"))
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -56.0))
             .show(ctx, |ui| {
+                if waiting {
+                    ui.label(RichText::new(actions::Actions::waiting_text()).color(theme::MUTED));
+                }
                 for t in &self.toasts {
                     let color = match t.kind {
                         ToastKind::Info => theme::ACCENT,
@@ -676,6 +701,7 @@ impl eframe::App for App {
             return;
         }
         self.refresh(false);
+        self.poll_actions(&ctx);
         self.top_bar(ui);
         self.bottom_bar(ui);
         match self.page {
@@ -840,7 +866,7 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
         match shell.wait_event() {
             tray::TrayEvent::Show => {}
             tray::TrayEvent::Quit => {
-                manager.shutdown_all(Duration::from_secs(60));
+                manager.shutdown_all(QUIT_GRACE);
                 break;
             }
         }

@@ -428,11 +428,20 @@ impl Link {
         }
     }
 
-    /// Requête courte. Seules les lectures sont réessayées une fois en cas de coupure.
+    /// Requête sur la connexion partagée, ou sur une connexion dédiée si elle peut durer.
+    /// Seules les lectures sont réessayées une fois en cas de coupure.
     ///
     /// # Errors
     /// Hôte injoignable ou erreur renvoyée.
     pub fn call(&self, req: &Request) -> Result<Value> {
+        if req.is_long() {
+            self.on_own_connection(req)
+        } else {
+            self.on_shared_connection(req)
+        }
+    }
+
+    fn on_shared_connection(&self, req: &Request) -> Result<Value> {
         self.check_rejected()?;
         let mut guard = lock(&self.shared);
         let result = Self::call_on(&mut guard, &self.profile, req);
@@ -501,21 +510,21 @@ impl Link {
             .map_err(|e| Error::Remote(trf!("rôle illisible : {e}", "unreadable role: {e}")))
     }
 
-    /// Requête longue sur une connexion dédiée (création, installation…).
+    /// Requête qui ne doit pas bloquer les lectures de l'interface : connexion dédiée, sauf pour
+    /// les lectures rapides.
     ///
     /// # Errors
     /// Hôte injoignable ou erreur renvoyée.
     pub fn call_dedicated(&self, req: &Request) -> Result<Value> {
-        // Morceaux d'un transfert : courts et nombreux. Une connexion par morceau dépasserait
-        // vite la limite de l'hôte (20 nouvelles connexions par minute) : connexion partagée.
-        if matches!(
-            req,
-            Request::ReadMigration { .. }
-                | Request::ReadWorldExport { .. }
-                | Request::UploadChunk { .. }
-        ) {
-            return self.call(req);
+        // Lectures rapides et morceaux d'un transfert : courts et nombreux. Une connexion à
+        // chaque fois dépasserait vite la limite de l'hôte (20 nouvelles connexions par minute).
+        if safe_to_retry(req) && !req.is_long() && !asks_online_service(req) {
+            return self.on_shared_connection(req);
         }
+        self.on_own_connection(req)
+    }
+
+    fn on_own_connection(&self, req: &Request) -> Result<Value> {
         // Même délai de connexion que pour les lectures courtes. L'installation
         // peut ensuite attendre une autorisation ou télécharger plusieurs Gio.
         self.dedicated(req, Duration::from_secs(20), Duration::from_hours(2))
@@ -558,6 +567,16 @@ const fn safe_to_retry(req: &Request) -> bool {
             | Request::GetMetrics { .. }
             | Request::CpuTopology
             | Request::WhoAmI
+    )
+}
+
+/// Lecture que l'hôte va chercher sur Internet : elle peut dépasser le délai des requêtes courtes.
+const fn asks_online_service(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::SearchContent { .. }
+            | Request::ListVersions { .. }
+            | Request::SearchModpacks { .. }
     )
 }
 

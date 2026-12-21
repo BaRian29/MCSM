@@ -629,7 +629,7 @@ fn allocation(
     let now = m
         .cpu
         .cores()
-        .map_or_else(|| "tous".to_owned(), format_cpu_list);
+        .map_or_else(|| tr!("tous", "all").to_owned(), format_cpu_list);
     section(
         ui,
         &trf!("Cœurs alloués — {now}", "Allocated cores — {now}"),

@@ -163,6 +163,55 @@ pub struct BackupInfo {
     pub pinned: bool,
 }
 
+/// Ce qu'une sauvegarde va copier.
+#[derive(Debug, Default)]
+pub(crate) struct Survey {
+    /// Taille des fichiers.
+    pub bytes: u64,
+    /// Liens symboliques (chemins relatifs) : jamais suivis, donc absents de la sauvegarde.
+    pub links: Vec<PathBuf>,
+}
+
+/// Mesure ce que [`create`] copierait de `server_dir` vers `dest_dir`.
+pub(crate) fn survey(server_dir: &Path, dest_dir: &Path) -> Result<Survey> {
+    fn visit(root: &Path, dir: &Path, dest_dir: &Path, found: &mut Survey) -> Result<()> {
+        let Some(items) = unless_vanished(std::fs::read_dir(dir), dir == root).at(dir)? else {
+            return Ok(());
+        };
+        for item in items {
+            let item = item.at(dir)?;
+            let path = item.path();
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            if skipped(rel) || path == dest_dir {
+                continue;
+            }
+            let Some(meta) = unless_vanished(item.metadata(), false).at(&path)? else {
+                continue;
+            };
+            if meta.is_dir() {
+                visit(root, &path, dest_dir, found)?;
+            } else if meta.is_file() {
+                found.bytes = found.bytes.saturating_add(meta.len());
+            } else if meta.is_symlink() {
+                found.links.push(rel.to_path_buf());
+            }
+        }
+        Ok(())
+    }
+    let mut found = Survey::default();
+    visit(server_dir, server_dir, dest_dir, &mut found)?;
+    Ok(found)
+}
+
+/// `None` si l'élément a disparu depuis la lecture du dossier : un serveur en marche supprime
+/// des fichiers temporaires pendant la copie. `strict` : son absence reste une erreur.
+fn unless_vanished<T>(result: std::io::Result<T>, strict: bool) -> std::io::Result<Option<T>> {
+    match result {
+        Err(e) if !strict && e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        other => other.map(Some),
+    }
+}
+
 /// Parcourt et compresse au fil de l'eau, sans garder la liste de tous les chemins.
 fn append_dir(
     zip: &mut zip::ZipWriter<std::io::BufWriter<&mut std::fs::File>>,
@@ -171,7 +220,13 @@ fn append_dir(
     dest_dir: &Path,
     mut migration: Option<&mut Migration<'_>>,
 ) -> Result<()> {
-    for entry in std::fs::read_dir(dir).at(dir)? {
+    // Un transfert copie un serveur figé : rien ne doit y disparaître.
+    let strict = migration.is_some();
+    let Some(entries) = unless_vanished(std::fs::read_dir(dir), strict || dir == root).at(dir)?
+    else {
+        return Ok(());
+    };
+    for entry in entries {
         let entry = entry.at(dir)?;
         let path = entry.path();
         let rel = path.strip_prefix(root).unwrap_or(&path);
@@ -184,7 +239,9 @@ fn append_dir(
             continue;
         }
         // Ne pas suivre les liens ni ouvrir les tubes nommés.
-        let kind = entry.file_type().at(&path)?;
+        let Some(kind) = unless_vanished(entry.file_type(), strict).at(&path)? else {
+            continue;
+        };
         if let Some(transfer) = migration.as_deref_mut() {
             // Ne pas produire une copie incomplète (ex. monde sur un lien symbolique).
             let name = rel
@@ -203,7 +260,10 @@ fn append_dir(
             // ne jamais annoncer une sauvegarde réussie avec des fichiers vides.
             let mut src = match std::fs::File::open(&path) {
                 Err(_) if entry.file_name() == "session.lock" => continue,
-                result => result.at(&path)?,
+                result => match unless_vanished(result, strict).at(&path)? {
+                    Some(src) => src,
+                    None => continue,
+                },
             };
             // Droits notés : un fichier privé le reste et un script reste exécutable à la
             // restauration.
@@ -563,6 +623,7 @@ pub fn restore(
         }
         names.into_iter().collect()
     };
+    keep_links(server_dir, zip, staging.path(), &targets)?;
     let replaced = temp(".replaced-")?;
     if let Err(e) = swap(server_dir, staging.path(), replaced.path(), &targets) {
         // Retour en arrière incomplet : ne jamais effacer ce qui n'a pas pu être remis.
@@ -578,6 +639,30 @@ pub fn restore(
         return Err(e);
     }
     Ok(done)
+}
+
+/// Reporte dans `staging` les liens symboliques actuels de `targets` que la sauvegarde ne
+/// remplace pas : elle ne les contient jamais, et sans eux un monde rangé sur un autre disque
+/// semblerait avoir disparu.
+fn keep_links(server_dir: &Path, zip: &Path, staging: &Path, targets: &[PathBuf]) -> Result<()> {
+    let backups = zip.parent().unwrap_or(zip);
+    for link in survey(server_dir, backups)?.links {
+        let copy = staging.join(&link);
+        if !targets.iter().any(|t| link.starts_with(t)) || copy.symlink_metadata().is_ok() {
+            continue;
+        }
+        // Son dossier est un simple fichier dans la sauvegarde : elle l'emporte.
+        if copy
+            .parent()
+            .is_some_and(|p| std::fs::create_dir_all(p).is_err())
+        {
+            continue;
+        }
+        let from = server_dir.join(&link);
+        let target = std::fs::read_link(&from).at(&from)?;
+        std::os::unix::fs::symlink(target, &copy).at(&copy)?;
+    }
+    Ok(())
 }
 
 /// Remplace chaque cible de `dir` par celle de `staging`, l'ancienne allant dans `old`. En cas
@@ -827,5 +912,36 @@ mod tests {
             compression_for(Path::new("level.dat")),
             zip::CompressionMethod::Deflated
         );
+    }
+
+    #[test]
+    fn files_that_vanish_during_the_copy_do_not_fail_the_backup() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let root = tempfile::tempdir().unwrap();
+        let server = root.path().join("server");
+        let dest = root.path().join("backups");
+        std::fs::create_dir_all(server.join("world")).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(server.join("world/level.dat"), "data").unwrap();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    let dir = server.join("world/tmp");
+                    std::fs::create_dir_all(&dir).unwrap();
+                    for i in 0..50 {
+                        std::fs::write(dir.join(format!("{i}.tmp")), "x").unwrap();
+                    }
+                    std::fs::remove_dir_all(&dir).unwrap();
+                }
+            });
+            let results: Vec<_> = (0..100)
+                .map(|i| create_archive(&server, &dest, &dest.join(format!("{i}.zip"))))
+                .collect();
+            stop.store(true, Ordering::Relaxed);
+            for result in results {
+                result.unwrap();
+            }
+        });
     }
 }

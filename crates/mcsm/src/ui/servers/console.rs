@@ -61,9 +61,14 @@ fn crash_card(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
                 app.target.spawn(req);
                 app.toast(ok);
             } else {
-                let result = app.target.call(req);
-                app.report(ok, result);
-                app.server_view.invalidate();
+                app.act(
+                    ok,
+                    move |t| t.call(req).map(drop),
+                    |app, _| {
+                        app.server_view.invalidate();
+                        app.server_view.crash.invalidate();
+                    },
+                );
             }
             app.server_view.crash.invalidate();
         }
@@ -158,10 +163,9 @@ pub(super) fn console(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             edit.request_focus();
         }
     });
-    if let Some(cmd) = to_send
-        && let Err(e) = app.target.send_command(&s.id.0, &cmd)
-    {
-        app.toast_error(e.to_string());
+    if let Some(cmd) = to_send {
+        let id = s.id.0.clone();
+        app.act("", move |t| t.send_command(&id, &cmd), |_, _| {});
     }
 }
 
@@ -227,7 +231,7 @@ mod tests {
         })));
         let mut view = ServerView::default();
         let ctx = egui::Context::default();
-        let poller = Poller::start(target.clone(), ctx.clone(), Duration::from_secs(60));
+        let poller = Poller::start(target.clone(), ctx.clone(), Duration::from_mins(1));
         let source = ServerReads::new(&target, Some(&poller), "test");
         poll_logs(&mut view, &source, &ctx);
         assert!(view.logs.is_loading());
@@ -259,7 +263,7 @@ mod tests {
         let ui = thread::spawn(move || {
             let ctx = egui::Context::default();
             let mut view = ServerView::default();
-            let poller = Poller::start(target.clone(), ctx.clone(), Duration::from_secs(60));
+            let poller = Poller::start(target.clone(), ctx.clone(), Duration::from_mins(1));
             let source = ServerReads::new(&target, Some(&poller), "test");
             poll_logs(&mut view, &source, &ctx);
             assert!(view.logs.is_loading());

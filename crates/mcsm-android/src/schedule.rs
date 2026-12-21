@@ -86,11 +86,12 @@ pub struct Tab<'a> {
     pub error: Option<&'a str>,
 }
 
-fn save(ops: &mut Ops<'_>, server: &str, tasks: Vec<Task>, ok: &str) {
+fn save(ops: &mut Ops<'_>, server: &str, view: &ScheduleView, tasks: Vec<Task>, ok: &str) {
     ops.send(
         Request::SetSchedule {
             server: server.to_owned(),
             tasks,
+            expected: Some(view.tasks.iter().map(|t| t.task.clone()).collect()),
         },
         ok,
         Refresh::Schedule,
@@ -167,6 +168,7 @@ fn task_card(
                     save(
                         ops,
                         tab.server,
+                        view,
                         rest,
                         tr!("Tâche supprimée", "Task deleted"),
                     );
@@ -210,6 +212,7 @@ fn task_card(
                     save(
                         ops,
                         tab.server,
+                        view,
                         all,
                         tr!("Planning enregistré", "Schedule saved"),
                     );
@@ -280,7 +283,13 @@ fn add_form(
         {
             let mut all: Vec<Task> = view.tasks.iter().map(|t| t.task.clone()).collect();
             all.push(state.task());
-            save(ops, tab.server, all, tr!("Tâche ajoutée", "Task added"));
+            save(
+                ops,
+                tab.server,
+                view,
+                all,
+                tr!("Tâche ajoutée", "Task added"),
+            );
             state.command.clear();
         }
     });

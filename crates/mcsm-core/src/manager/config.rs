@@ -199,13 +199,55 @@ impl Manager {
             .transpose()?;
         crate::horizon::Toolkit::new(&self.paths.data_dir).set_config(tag, &entry.dir, changes)?;
         if let Some(port) = port {
-            let mut config = entry.config.clone();
-            config.launch = crate::model::Launch::Horizon { port };
-            registry::save_config(&entry.dir, &config)?;
-            if let Some(e) = lock(&self.registry).get_mut(id) {
-                e.config = config;
-            }
+            self.edit_config(id, |config| {
+                config.launch = crate::model::Launch::Horizon { port };
+                Ok(())
+            })?;
         }
+        self.notify();
+        Ok(())
+    }
+
+    /// Modifie `mcsm.toml` à partir de sa version actuelle, une écriture à la fois : deux
+    /// réglages changés ensemble (PC, téléphone, Claude) sont gardés tous les deux.
+    pub(super) fn edit_config(
+        &self,
+        id: &crate::model::ServerId,
+        edit: impl FnOnce(&mut crate::model::ServerConfig) -> Result<()>,
+    ) -> Result<crate::model::ServerConfig> {
+        let _turn = lock(&self.config_writes);
+        let (_, mut entry) = self.entry(&id.0)?;
+        edit(&mut entry.config)?;
+        registry::save_config(&entry.dir, &entry.config)?;
+        if let Some(e) = lock(&self.registry).get_mut(id) {
+            e.config.clone_from(&entry.config);
+        }
+        Ok(entry.config)
+    }
+
+    /// Applique seulement ce qui diffère entre `before` et `after` : un autre réglage changé
+    /// ailleurs entre-temps est gardé.
+    ///
+    /// # Errors
+    /// Serveur inconnu ou erreur d'écriture.
+    pub fn change_settings(&self, key: &str, before: &Settings, after: Settings) -> Result<()> {
+        let (id, _) = self.entry(key)?;
+        self.ensure_not_restoring(&id)?;
+        self.edit_config(&id, |config| {
+            if after.memory != before.memory {
+                config.memory = after.memory;
+            }
+            if after.java_path != before.java_path {
+                config.java_path = after.java_path.filter(|p| !p.as_os_str().is_empty());
+            }
+            if after.jvm_args != before.jvm_args {
+                config.jvm_args = after.jvm_args;
+            }
+            if after.auto_restart != before.auto_restart {
+                config.auto_restart = after.auto_restart;
+            }
+            Ok(())
+        })?;
         self.notify();
         Ok(())
     }
@@ -215,16 +257,15 @@ impl Manager {
     /// # Errors
     /// Serveur inconnu ou erreur d'écriture.
     pub fn update_settings(&self, key: &str, settings: Settings) -> Result<()> {
-        let (id, mut entry) = self.entry(key)?;
+        let (id, _) = self.entry(key)?;
         self.ensure_not_restoring(&id)?;
-        entry.config.memory = settings.memory;
-        entry.config.java_path = settings.java_path.filter(|p| !p.as_os_str().is_empty());
-        entry.config.jvm_args = settings.jvm_args;
-        entry.config.auto_restart = settings.auto_restart;
-        registry::save_config(&entry.dir, &entry.config)?;
-        if let Some(e) = lock(&self.registry).get_mut(&id) {
-            e.config = entry.config;
-        }
+        self.edit_config(&id, |config| {
+            config.memory = settings.memory;
+            config.java_path = settings.java_path.filter(|p| !p.as_os_str().is_empty());
+            config.jvm_args = settings.jvm_args;
+            config.auto_restart = settings.auto_restart;
+            Ok(())
+        })?;
         self.notify();
         Ok(())
     }
@@ -294,5 +335,33 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         manager.set_properties("test", &change).unwrap();
         assert_eq!(std::fs::read_to_string(file).unwrap(), "pvp=true\n");
+    }
+
+    #[test]
+    fn settings_changed_at_the_same_time_are_all_kept() {
+        let (_root, m, _dir) = test_server();
+        let settings = m.detail("test").unwrap().config;
+        std::thread::scope(|scope| {
+            for round in 0..40u32 {
+                let (keep, on) = (round + 1, round % 2 == 0);
+                let policy = scope.spawn({
+                    let m = &m;
+                    move || m.set_backup_policy("test", Some(keep), None).unwrap()
+                });
+                m.update_settings(
+                    "test",
+                    crate::manager::Settings {
+                        memory: settings.memory,
+                        java_path: None,
+                        jvm_args: Vec::new(),
+                        auto_restart: on,
+                    },
+                )
+                .unwrap();
+                policy.join().unwrap();
+                let now = m.detail("test").unwrap().config;
+                assert_eq!((now.backup.keep, now.auto_restart), (keep, on));
+            }
+        });
     }
 }

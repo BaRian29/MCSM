@@ -94,19 +94,14 @@ pub fn auth_banner(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
 }
 
 fn login(app: &mut App, s: &ServerSummary) {
-    let r = app
-        .target
-        .call(Request::HytaleLogin {
-            server: s.id.0.clone(),
-        })
-        .map(drop);
-    app.server_view_invalidate();
-    app.report(
+    let server = s.id.0.clone();
+    app.act(
         tr!(
             "Authentification demandée — le lien va s'afficher",
             "Authentication requested — the link will appear"
         ),
-        r,
+        move |t| t.call(Request::HytaleLogin { server }).map(drop),
+        |app, _| app.server_view_invalidate(),
     );
 }
 
@@ -148,8 +143,12 @@ fn status_row(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, status: AuthS
                         .small_button(tr!("Enregistrer les identifiants", "Save credentials"))
                         .clicked()
                 {
-                    let r = app.target.send_command(&s.id.0, hytale::PERSIST_COMMAND);
-                    app.report(tr!("Enregistrement demandé", "Save requested"), r);
+                    let id = s.id.0.clone();
+                    app.act(
+                        tr!("Enregistrement demandé", "Save requested"),
+                        move |t| t.send_command(&id, hytale::PERSIST_COMMAND),
+                        |_, _| {},
+                    );
                 }
             });
         }
@@ -279,22 +278,23 @@ pub fn apply(app: &mut App, s: &ServerSummary, form: Option<&HytaleForm>, action
     match action {
         HytaleAction::Save => {
             let Some(f) = form else { return };
-            let r = app
-                .target
-                .call(Request::ConfigureHytale {
-                    server,
-                    port: Some(f.port),
-                    auth_mode: Some(f.auth),
-                    backup_minutes: Some(f.backup_minutes),
-                })
-                .map(drop);
-            app.server_view_invalidate();
-            app.report(
+            let request = Request::ConfigureHytale {
+                server,
+                port: Some(f.port),
+                auth_mode: Some(f.auth),
+                backup_minutes: Some(f.backup_minutes),
+            };
+            app.act(
                 tr!(
                     "Options Hytale enregistrées (au prochain démarrage)",
                     "Hytale options saved (applied on next start)"
                 ),
-                r,
+                move |t| t.call(request).map(drop),
+                |app, ok| {
+                    if ok {
+                        app.server_view_invalidate();
+                    }
+                },
             );
         }
         HytaleAction::Update => {
@@ -328,31 +328,32 @@ pub fn add_files_button(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
     else {
         return;
     };
-    // Lecture locale immédiate ; l'envoi (éventuellement distant) part en tâche de fond,
-    // visible dans la barre des tâches avec son éventuelle erreur.
-    let mut sent = 0_usize;
-    for path in &paths {
-        let file = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                app.target.spawn(Request::AddContentFile {
-                    server: s.id.0.clone(),
+    // Lecture puis envoi en tâche de fond, visible dans la barre des tâches.
+    let sent = paths.len();
+    for path in paths {
+        let server = s.id.0.clone();
+        app.act_long(
+            "",
+            move |t| {
+                let file = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| mcsm_core::Error::Invalid(trf!("{file} : {e}", "{file}: {e}")))?;
+                // Échec affiché par la tâche correspondante.
+                let _ = t.call_long(Request::AddContentFile {
+                    server,
                     file,
                     data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
                 });
-                sent = sent.saturating_add(1);
-            }
-            Err(e) => app.toast_error(trf!("{file} : {e}", "{file}: {e}")),
-        }
+                Ok(())
+            },
+            |app, _| app.server_view_invalidate(),
+        );
     }
-    if sent > 0 {
-        app.server_view_invalidate();
-        app.toast(trf!(
-            "{sent} fichier(s) en cours d'ajout",
-            "{sent} file(s) being added"
-        ));
-    }
+    app.toast(trf!(
+        "{sent} fichier(s) en cours d'ajout",
+        "{sent} file(s) being added"
+    ));
 }

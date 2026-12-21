@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Délai pendant lequel une URL d'autorisation est attendue après `auth login device`.
-const LOGIN_WINDOW: Duration = Duration::from_secs(120);
+const LOGIN_WINDOW: Duration = Duration::from_mins(2);
 
 use super::players::Players;
 use super::{MAX_AUTO_RESTARTS, lock};
@@ -29,6 +29,8 @@ pub(super) struct Runtime {
     pub(super) stdin: Option<ChildStdin>,
     log: ConsoleBuffer<LOG_CAPACITY>,
     next_seq: u64,
+    /// Dernière ligne écrite avant le dernier lancement : les suivantes le concernent.
+    before_launch: u64,
     pub(super) players: Players,
     pub(super) stop_requested: bool,
     /// Arrêt demandé par l'utilisateur (pas un redémarrage ni la fermeture de MCSM) : la
@@ -66,6 +68,7 @@ impl Default for Runtime {
             stdin: None,
             log: ConsoleBuffer::default(),
             next_seq: 1,
+            before_launch: 0,
             players: Players::default(),
             stop_requested: false,
             backup_after_stop: false,
@@ -102,6 +105,21 @@ impl Runtime {
             .collect();
         fresh.reverse();
         fresh
+    }
+
+    /// Numéro de la dernière ligne écrite.
+    pub(super) const fn last_seq(&self) -> u64 {
+        self.next_seq.saturating_sub(1)
+    }
+
+    /// Un nouveau lancement commence ici dans la console.
+    pub(super) const fn mark_launch(&mut self) {
+        self.before_launch = self.last_seq();
+    }
+
+    /// Dernières lignes de console du dernier lancement.
+    pub(super) fn launch_logs(&self, max: usize) -> Vec<LogLine> {
+        self.logs(self.before_launch, max)
     }
 
     pub(super) fn push(&mut self, stream: Stream, text: String) {

@@ -189,12 +189,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         allocation(ui, game, admin, m, topo, &mut resources.selection)
     }).inner;
     if let Some(cores) = apply {
-        let r = app.target.set_cpu(&s.id.0, cores);
         app.server_view.resources.selection = None;
-        app.server_view.resources.metrics = Refresh::default();
-        app.report(
+        let id = s.id.0.clone();
+        app.act(
             tr!("Cœurs alloués mis à jour", "Allocated cores updated"),
-            r,
+            move |t| t.set_cpu(&id, cores),
+            |app, _| app.server_view.resources.metrics = Refresh::default(),
         );
     }
 }
@@ -721,7 +721,7 @@ fn allocation(
                 ui.label(
                     RichText::new(trf!(
                         "actuel : {}", "current: {}",
-                        m.cpu.cores().map_or_else(|| "tous".to_owned(), format_cpu_list)
+                        m.cpu.cores().map_or_else(|| tr!("tous", "all").to_owned(), format_cpu_list)
                     ))
                     .small()
                     .color(theme::MUTED),
@@ -754,7 +754,7 @@ mod tests {
         let poller = Poller::start(
             target.clone(),
             egui::Context::default(),
-            Duration::from_secs(60),
+            Duration::from_mins(1),
         );
         let source = ServerReads::new(&target, Some(&poller), "test");
         let mut view = ResourcesView::default();

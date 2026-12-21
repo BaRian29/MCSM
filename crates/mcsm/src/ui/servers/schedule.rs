@@ -140,10 +140,15 @@ pub(super) fn schedule(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
         });
 }
 
-fn save(app: &mut App, s: &ServerSummary, tasks: Vec<Task>, ok: &str) {
-    let r = app.target.set_schedule(&s.id.0, tasks);
-    app.report(ok, r);
-    app.server_view.schedule = super::Refresh::default();
+/// `view` : le planning affiché, d'où viennent les `tasks` modifiées.
+fn save(app: &mut App, s: &ServerSummary, view: &ScheduleView, tasks: Vec<Task>, ok: &str) {
+    let seen: Vec<Task> = view.tasks.iter().map(|t| t.task.clone()).collect();
+    let id = s.id.0.clone();
+    app.act(
+        ok,
+        move |t| t.set_schedule(&id, tasks, &seen),
+        |app, _| app.server_view.schedule = super::Refresh::default(),
+    );
 }
 
 fn tasks(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, view: &ScheduleView) {
@@ -207,9 +212,12 @@ fn tasks(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, view: &ScheduleVie
                     ))
                     .clicked()
                 {
-                    let r = app.target.run_task(&s.id.0, &t.task.id);
-                    app.report(tr!("Tâche lancée", "Task started"), r);
-                    app.server_view.schedule = super::Refresh::default();
+                    let (id, task) = (s.id.0.clone(), t.task.id.clone());
+                    app.act(
+                        tr!("Tâche lancée", "Task started"),
+                        move |t| t.run_task(&id, &task),
+                        |app, _| app.server_view.schedule = super::Refresh::default(),
+                    );
                 }
                 if ui
                     .add_enabled(edit, egui::Button::new("🗑"))
@@ -228,7 +236,13 @@ fn tasks(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, view: &ScheduleVie
             }
         });
     if let Some(all) = change {
-        save(app, s, all, tr!("Planning enregistré", "Schedule saved"));
+        save(
+            app,
+            s,
+            view,
+            all,
+            tr!("Planning enregistré", "Schedule saved"),
+        );
     }
 }
 
@@ -278,7 +292,7 @@ fn add_form(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, view: &Schedule
     if add {
         let mut all: Vec<Task> = view.tasks.iter().map(|t| t.task.clone()).collect();
         all.push(form.task());
-        save(app, s, all, tr!("Tâche ajoutée", "Task added"));
+        save(app, s, view, all, tr!("Tâche ajoutée", "Task added"));
         form.command.clear();
     }
     app.server_view.task_form = form;

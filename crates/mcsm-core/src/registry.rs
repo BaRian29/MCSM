@@ -147,7 +147,11 @@ impl Identity {
 
 fn read_identity(dir: &Path) -> Option<Identity> {
     let text = std::fs::read_to_string(dir.join(CONFIG_FILE)).ok()?;
-    toml::from_str(&text).ok()
+    // L'identifiant nomme un dossier (`backups/<id>`) : seule la forme que MCSM attribue est
+    // acceptée, jamais un chemin glissé dans un `mcsm.toml` venu d'ailleurs.
+    toml::from_str::<Identity>(&text)
+        .ok()
+        .filter(|i| slugify(&i.id) == i.id)
 }
 
 /// Note l'identifiant dans `mcsm.toml` (au mieux : un dossier importé en lecture seule
@@ -420,5 +424,25 @@ mod tests {
             });
         assert!(kept);
         drop(std::fs::remove_dir_all(root));
+    }
+
+    #[test]
+    fn an_identifier_that_is_not_a_plain_name_is_ignored() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(root.path());
+        let dir = paths.servers_dir.join("recu");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("server.jar"), []).unwrap();
+        guess_existing(&dir, "recu").unwrap();
+        for bad in ["../../dehors", "/tmp/x", "", "..", "a/b"] {
+            let mut table: toml::Table =
+                toml::from_str(&std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap()).unwrap();
+            table.insert("id".into(), bad.into());
+            table.insert("id_dir".into(), dir.to_str().unwrap().into());
+            write_table(&dir, &table).unwrap();
+            let (registry, _) = Registry::scan(&paths, &GlobalConfig::default());
+            let ids: Vec<_> = registry.iter().map(|(id, _)| id.0.clone()).collect();
+            assert_eq!(ids, ["recu"], "{bad:?}");
+        }
     }
 }

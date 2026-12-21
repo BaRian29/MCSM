@@ -98,7 +98,7 @@ impl Limits {
         let now = Instant::now();
         lock(&self.failures)
             .retain(|_, s| s.since.elapsed() < MAX_LOCKOUT || s.until.is_some_and(|u| u > now));
-        lock(&self.rate).retain(|_, (_, since)| since.elapsed() < Duration::from_secs(60));
+        lock(&self.rate).retain(|_, (_, since)| since.elapsed() < Duration::from_mins(1));
     }
 
     fn locked_out(&self, ip: IpAddr) -> bool {
@@ -155,7 +155,7 @@ impl Limits {
         }
         let entry = map.entry(key).or_insert((0, now));
         // Minute écoulée (entrée pas encore nettoyée) : nouvelle fenêtre.
-        if entry.1.elapsed() >= Duration::from_secs(60) {
+        if entry.1.elapsed() >= Duration::from_mins(1) {
             *entry = (0, now);
         }
         entry.0 = entry.0.saturating_add(1);
@@ -846,7 +846,7 @@ fn session(
     // bloquerait un fil indéfiniment. Impossible à poser : connexion refusée.
     let timeouts = tcp
         .set_read_timeout(Some(Duration::from_secs(20)))
-        .and_then(|()| tcp.set_write_timeout(Some(Duration::from_secs(60))));
+        .and_then(|()| tcp.set_write_timeout(Some(Duration::from_mins(1))));
     if timeouts.is_err() {
         return;
     }
@@ -908,7 +908,7 @@ fn session(
     let mut role = grant.role;
     // Largement au-dessus de ce qu'envoie un client (rafraîchissements de l'interface).
     let mut pace = Pace::new(200, Duration::from_secs(10));
-    let mut online = Pace::new(10, Duration::from_secs(60));
+    let mut online = Pace::new(10, Duration::from_mins(1));
     while let Some(line) = read_line(&mut stream, request_limit(role)) {
         if !pace.allow() {
             std::thread::sleep(Duration::from_millis(500));
@@ -1370,7 +1370,7 @@ mod tests {
             role: Role::Viewer,
         };
         let settings = HostSettings::default();
-        let mut pace = Pace::new(0, Duration::from_secs(60));
+        let mut pace = Pace::new(0, Duration::from_mins(1));
         let check = r#"{"op":"content_updates","server":"test"}"#;
         assert_eq!(
             answer(
@@ -1463,6 +1463,7 @@ mod tests {
         let set = Request::SetSchedule {
             server: "srv".into(),
             tasks: Vec::new(),
+            expected: None,
         };
         assert!(!Role::Operator.allows(&set) && Role::Admin.allows(&set));
     }
@@ -1492,7 +1493,7 @@ mod tests {
             label: "test".into(),
             role: Role::Viewer,
         };
-        let mut pace = Pace::new(10, Duration::from_secs(60));
+        let mut pace = Pace::new(10, Duration::from_mins(1));
         for req in [
             Request::GetProperties {
                 server: "test".into(),
@@ -1617,7 +1618,7 @@ mod tests {
             auth_deadline(
                 &server_side,
                 test_ip,
-                Duration::from_millis(1000),
+                Duration::from_secs(1),
                 Arc::clone(limits),
                 None,
             )
@@ -1739,5 +1740,30 @@ mod tests {
         drop(others);
         drop(mine);
         assert!(Slot::pending(&limits, ip).is_some());
+    }
+
+    fn link_to(listener: &Listener) -> crate::remote::Link {
+        crate::remote::Link::new(Profile {
+            name: "test".into(),
+            address: listener.addr.to_string(),
+            fingerprint: listener.fingerprint.clone(),
+            token: "01".repeat(32),
+            role: None,
+        })
+    }
+
+    #[test]
+    fn following_logs_remotely_does_not_exhaust_the_connection_limit() {
+        let (_root, m, _) = crate::manager::tests::test_server();
+        let (listener, _client) = admin_client(&m);
+        let link = link_to(&listener);
+        let follow = Request::GetLogs {
+            server: "test".into(),
+            lines: Some(500),
+            since: Some(0),
+        };
+        for i in 0..MAX_CONNECTIONS_PER_MINUTE * 2 {
+            assert!(link.call_dedicated(&follow).is_ok(), "lecture {i}");
+        }
     }
 }

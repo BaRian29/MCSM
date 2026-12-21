@@ -90,8 +90,8 @@ fn agent() -> &'static ureq::Agent {
             // Serveur muet (ou malveillant) : sans ces délais, un téléchargement resterait
             // bloqué indéfiniment, avec sa tâche. Délai par lecture : un gros fichier lent
             // mais qui avance n'est jamais coupé.
-            .timeout_recv_response(Some(Duration::from_secs(60)))
-            .timeout_per_read(Some(Duration::from_secs(60)))
+            .timeout_recv_response(Some(Duration::from_mins(1)))
+            .timeout_per_read(Some(Duration::from_mins(1)))
             .tls_config(
                 ureq::tls::TlsConfig::builder()
                     .root_certs(root_certs())

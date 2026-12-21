@@ -151,10 +151,7 @@ fn sidebar(app: &mut App, ui: &mut egui::Ui) {
             ))
             .clicked()
         {
-            if let Err(e) = app.target.rescan() {
-                app.toast_error(trf!("Rescan impossible : {e}", "Rescan failed: {e}"));
-            }
-            app.refresh(true);
+            app.act("", Target::rescan, |app, _| app.refresh(true));
         }
     });
     ui.add_space(8.0);
@@ -328,18 +325,28 @@ fn header(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
                     .on_hover_text(tr!("Arrêt brutal", "Hard stop"))
                     .clicked()
                 {
-                    let r = app.target.kill(&id);
-                    app.report(tr!("Processus tué", "Process killed"), r);
+                    let id = id.clone();
+                    app.act(
+                        tr!("Processus tué", "Process killed"),
+                        move |t| t.kill(&id),
+                        |app, _| app.refresh(true),
+                    );
                 }
                 if ui.button(tr!("↻ Redémarrer", "↻ Restart")).clicked() {
                     app.target.spawn(Request::RestartServer { server: id });
                 } else if ui.button(tr!("■ Arrêter", "■ Stop")).clicked() {
-                    let r = app.target.stop(&s.id.0);
-                    app.report(tr!("Arrêt demandé", "Stop requested"), r);
+                    app.act(
+                        tr!("Arrêt demandé", "Stop requested"),
+                        move |t| t.stop(&id),
+                        |app, _| app.refresh(true),
+                    );
                 }
             } else if ui.add(theme::primary(tr!("▶ Démarrer", "▶ Start"))).clicked() {
-                let r = app.target.start(&id);
-                app.report(tr!("Démarrage…", "Starting…"), r);
+                app.act(
+                    tr!("Démarrage…", "Starting…"),
+                    move |t| t.start(&id),
+                    |app, _| app.refresh(true),
+                );
                 app.server_view.tab = Tab::Console;
             }
         });
@@ -424,10 +431,14 @@ fn delete_dialog(app: &mut App, ctx: &egui::Context, s: &ServerSummary) {
     app.server_view.confirm_delete = Some(delete_files);
     match decision {
         Some(true) => {
-            let r = app.target.delete(&s.id.0, delete_files);
             app.server_view.confirm_delete = None;
-            app.report(tr!("Serveur retiré", "Server removed"), r);
-            app.refresh(true);
+            let id = s.id.0.clone();
+            app.toast(tr!("Suppression en cours…", "Removing…"));
+            app.act_long(
+                tr!("Serveur retiré", "Server removed"),
+                move |t| t.delete(&id, delete_files),
+                |app, _| app.refresh(true),
+            );
         }
         Some(false) => app.server_view.confirm_delete = None,
         None if !open => app.server_view.confirm_delete = None,

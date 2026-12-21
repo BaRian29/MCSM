@@ -10,8 +10,8 @@ use mcsm_core::control::{self, Request};
 use mcsm_core::java::JavaInstall;
 use mcsm_core::manager::ScheduleView;
 use mcsm_core::manager::{JobInfo, ServerDetail, ServerMetrics, Settings};
-use mcsm_core::model::CpuAllocation;
 use mcsm_core::model::{BackupPolicy, ContentItem, LogLine, ServerSummary};
+use mcsm_core::model::{CpuAllocation, Memory};
 use mcsm_core::modrinth::Hit;
 use mcsm_core::remote::Link;
 use mcsm_core::schedule::Task;
@@ -170,18 +170,22 @@ impl Target {
         }
     }
 
-    pub fn update_settings(&self, server: &str, settings: Settings) -> Result<()> {
+    /// Enregistre seulement ce qui diffère de `before` (les réglages lus avant l'édition) :
+    /// un autre réglage changé ailleurs entre-temps est gardé.
+    pub fn update_settings(&self, server: &str, before: &Settings, after: Settings) -> Result<()> {
+        let memory = (after.memory != before.memory).then_some(after.memory);
         let req = Request::UpdateSettings {
             server: server.to_owned(),
-            min_memory_mb: Some(settings.memory.min_mb()),
-            max_memory_mb: Some(settings.memory.max_mb()),
+            min_memory_mb: memory.map(Memory::min_mb),
+            max_memory_mb: memory.map(Memory::max_mb),
             // Chemin vide = Java automatique.
-            java_path: Some(settings.java_path.clone().unwrap_or_default()),
-            jvm_args: Some(settings.jvm_args.clone()),
-            auto_restart: Some(settings.auto_restart),
+            java_path: (after.java_path != before.java_path)
+                .then(|| after.java_path.clone().unwrap_or_default()),
+            jvm_args: (after.jvm_args != before.jvm_args).then(|| after.jvm_args.clone()),
+            auto_restart: (after.auto_restart != before.auto_restart).then_some(after.auto_restart),
         };
         match self {
-            Self::Local(m) => audited(m, &req, || m.update_settings(server, settings)),
+            Self::Local(m) => audited(m, &req, || m.change_settings(server, before, after)),
             Self::Remote(l) => l.call(&req).map(drop),
         }
     }
@@ -239,13 +243,17 @@ impl Target {
         }
     }
 
-    pub fn set_schedule(&self, server: &str, tasks: Vec<Task>) -> Result<()> {
+    /// `seen` : le planning d'où viennent ces tâches ; refusé s'il a changé depuis.
+    pub fn set_schedule(&self, server: &str, tasks: Vec<Task>, seen: &[Task]) -> Result<()> {
         let req = Request::SetSchedule {
             server: server.to_owned(),
             tasks: tasks.clone(),
+            expected: Some(seen.to_vec()),
         };
         match self {
-            Self::Local(m) => audited(m, &req, || m.set_schedule(server, tasks).map(drop)),
+            Self::Local(m) => audited(m, &req, || {
+                m.replace_schedule(server, tasks, Some(seen)).map(drop)
+            }),
             Self::Remote(l) => l.call(&req).map(drop),
         }
     }

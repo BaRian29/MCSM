@@ -345,24 +345,39 @@ fn schedule(target: &cli::Target, m: &ArgMatches) -> anyhow::Result<()> {
                 }
             };
             let server = arg(s, "server");
-            let mut tasks = cli::current_tasks(target, &server)?;
+            let expected = cli::current_tasks(target, &server)?;
+            let mut tasks = expected.clone();
             tasks.push(Task {
                 id: String::new(),
                 when,
                 action,
                 enabled: true,
             });
-            cli::simple(target, &Request::SetSchedule { server, tasks })
+            cli::simple(
+                target,
+                &Request::SetSchedule {
+                    server,
+                    tasks,
+                    expected: Some(expected),
+                },
+            )
         }
         Some(("remove", s)) => {
             let (server, id) = (arg(s, "server"), arg(s, "task"));
-            let mut tasks = cli::current_tasks(target, &server)?;
-            let before = tasks.len();
+            let expected = cli::current_tasks(target, &server)?;
+            let mut tasks = expected.clone();
             tasks.retain(|t| t.id != id);
-            if tasks.len() == before {
+            if tasks.len() == expected.len() {
                 anyhow::bail!(trf!("tâche inconnue : {id}", "unknown task: {id}"));
             }
-            cli::simple(target, &Request::SetSchedule { server, tasks })
+            cli::simple(
+                target,
+                &Request::SetSchedule {
+                    server,
+                    tasks,
+                    expected: Some(expected),
+                },
+            )
         }
         Some(("run", s)) => cli::simple(
             target,

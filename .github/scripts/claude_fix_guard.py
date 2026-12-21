@@ -11,7 +11,8 @@ Tout est déduit de git et de l'API GitHub, jamais d'un texte écrit par Claude 
   de version corrective, ou mineure à partir de 1.0, et reste sur crates.io.
 
 Usage dans la CI : BASE, HEAD et COMMITS (JSON de l'API « list commits » de la PR) dans
-l'environnement ; écrit safe=true|false dans $GITHUB_OUTPUT et les raisons sur stderr.
+l'environnement (avec `--lock-only`, pour une mise à jour Dependabot sans correction : BASE et HEAD,
+seul Cargo.lock est contrôlé) ; écrit safe=true|false dans $GITHUB_OUTPUT et les raisons sur stderr.
 """
 
 import json
@@ -115,15 +116,18 @@ def git(*args):
 
 def main():
     base, head = os.environ["BASE"], os.environ["HEAD"]
-    problems = commit_problems(json.loads(os.environ["COMMITS"]), head)
-    problems += file_problems(git("diff", "--name-only", "--no-renames", f"{head}^", head).split())
+    problems = []
+    if "--lock-only" not in sys.argv[1:]:
+        problems += commit_problems(json.loads(os.environ["COMMITS"]), head)
+        problems += file_problems(
+            git("diff", "--name-only", "--no-renames", f"{head}^", head).split())
     problems += lock_problems(git("show", f"{base}:Cargo.lock"), git("show", f"{head}:Cargo.lock"))
     for problem in problems:
         print(f"::warning::{problem}", file=sys.stderr)
     safe = "false" if problems else "true"
     with open(os.environ.get("GITHUB_OUTPUT", "/dev/stdout"), "a") as out:
         out.write(f"safe={safe}\n")
-    print(f"fusion automatique de la correction : {safe}", file=sys.stderr)
+    print(f"fusion automatique : {safe}", file=sys.stderr)
 
 
 if __name__ == "__main__":

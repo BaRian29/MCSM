@@ -48,7 +48,7 @@ pub use scheduler::{Entry as ScheduleEntry, Outcome as ScheduleOutcome, Schedule
 
 use runtime::Runtime;
 
-const STOP_GRACE: Duration = Duration::from_secs(60);
+const STOP_GRACE: Duration = Duration::from_mins(1);
 const MAX_AUTO_RESTARTS: u32 = 3;
 
 pub(crate) use crate::sync::lock;
@@ -56,7 +56,7 @@ pub use content::BatchUpdate;
 pub use ports::MINECRAFT_DEFAULT_PORT;
 pub(crate) use storage::MIN_FREE_FOR_BACKUP;
 pub use uploads::Received as UploadReceived;
-pub use worlds::{LevelType, NewWorld, WorldInfo};
+pub use worlds::{LevelType, NewWorld, WorldInfo, checked_name as checked_world_name};
 
 /// Statut d'une tâche de fond.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +128,8 @@ pub struct Manager {
     content_edits: Mutex<()>,
     /// Serveurs en cours de restauration : leurs fichiers ne doivent pas être modifiés.
     restoring: Mutex<std::collections::HashSet<ServerId>>,
+    /// Sérialise les modifications de `mcsm.toml` (lire, changer, écrire).
+    config_writes: Mutex<()>,
     /// Sérialise l'épinglage et la rotation (liste des sauvegardes épinglées).
     pins: Mutex<()>,
     scheduler: Mutex<scheduler::Scheduler>,
@@ -174,6 +176,7 @@ impl Manager {
     fn load(paths: Paths) -> Result<Arc<Self>> {
         paths.ensure()?;
         forget_stale_uploads(&paths.cache_dir);
+        forget_interrupted_backups(&paths.backups_dir);
         let (global, recovered) = GlobalConfig::load_or_recover(&paths);
         let stamp = config_mtime(&paths);
         let (registry, mut warnings) = Registry::scan(&paths, &global);
@@ -196,6 +199,7 @@ impl Manager {
             content_writes: Mutex::default(),
             content_edits: Mutex::new(()),
             restoring: Mutex::new(std::collections::HashSet::new()),
+            config_writes: Mutex::new(()),
             pins: Mutex::new(()),
             scheduler: Mutex::default(),
             update_cache: Mutex::default(),
@@ -564,6 +568,28 @@ fn forget_stale_uploads(cache: &Path) {
     }
 }
 
+/// Archives inachevées (`.mcsm-part`) laissées par un arrêt brutal pendant une sauvegarde. Une
+/// autre instance de MCSM peut en écrire une en ce moment : celle-là vient d'être modifiée.
+fn forget_interrupted_backups(backups: &Path) {
+    const STALE: Duration = Duration::from_hours(1);
+    let folders = std::fs::read_dir(backups).into_iter().flatten().flatten();
+    for item in folders
+        .filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
+        .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
+    {
+        let stale = item.path().extension().is_some_and(|x| x == "mcsm-part")
+            && item
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > STALE);
+        if stale {
+            crate::fsutil::remove_leftover(&item.path());
+        }
+    }
+}
+
 fn content_kind(entry: &Entry) -> Option<ContentKind> {
     match entry.config.flavor.kind() {
         FlavorKind::Custom if entry.dir.join("mods").is_dir() => Some(ContentKind::Mods),
@@ -585,6 +611,28 @@ pub(crate) mod tests {
         let manager = Manager::load(paths).unwrap();
         manager.import_existing(&dir, None).unwrap();
         (root, manager, dir)
+    }
+
+    #[test]
+    fn interrupted_backups_are_removed_at_the_next_launch() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(root.path());
+        let dir = paths.backups_dir.join("srv");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join(".tmpA.mcsm-part");
+        let current = dir.join(".tmpB.mcsm-part");
+        let zip = dir.join("srv-20200101-000000.zip");
+        for file in [&old, &current, &zip] {
+            let f = std::fs::File::create(file).unwrap();
+            if file != &current {
+                f.set_modified(SystemTime::now() - Duration::from_hours(2))
+                    .unwrap();
+            }
+        }
+        let _m = Manager::load(paths).unwrap();
+        assert!(!old.exists());
+        assert!(current.exists(), "sauvegarde en cours d'une autre instance");
+        assert!(zip.exists());
     }
 
     #[test]

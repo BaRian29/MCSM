@@ -111,7 +111,8 @@ fn installed(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
         return;
     };
     let can_edit = app.can("set_content_enabled");
-    let mut reports = Vec::new();
+    // Mod à activer, désactiver ou (`None`) supprimer.
+    let mut changes: Vec<(String, Option<bool>)> = Vec::new();
     ui.add_enabled_ui(can_edit, |ui| {
         egui::ScrollArea::vertical()
             .id_salt("installed")
@@ -125,15 +126,7 @@ fn installed(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
                             .on_hover_text(tr!("Activer / désactiver", "Enable / disable"))
                             .changed()
                         {
-                            let r = app.target.set_content_enabled(&s.id.0, &item.file, on);
-                            reports.push((
-                                if on {
-                                    tr!("Activé", "Enabled")
-                                } else {
-                                    tr!("Désactivé", "Disabled")
-                                },
-                                r,
-                            ));
+                            changes.push((item.file.clone(), Some(on)));
                         }
                         let text = RichText::new(&item.file).monospace();
                         ui.label(if item.enabled {
@@ -152,8 +145,7 @@ fn installed(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
                                 .on_hover_text(tr!("Supprimer", "Delete"))
                                 .clicked()
                             {
-                                let r = app.target.remove_content(&s.id.0, &item.file);
-                                reports.push((tr!("Supprimé", "Deleted"), r));
+                                changes.push((item.file.clone(), None));
                             }
                         });
                     });
@@ -170,11 +162,22 @@ fn installed(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
                 }
             });
     });
-    if !reports.is_empty() {
-        app.server_view.content = Refresh::default();
-        for (message, result) in reports {
-            app.report(message, result);
-        }
+    for (file, enable) in changes {
+        let id = s.id.0.clone();
+        app.act(
+            match enable {
+                Some(true) => tr!("Activé", "Enabled"),
+                Some(false) => tr!("Désactivé", "Disabled"),
+                None => tr!("Supprimé", "Deleted"),
+            },
+            move |t| {
+                enable.map_or_else(
+                    || t.remove_content(&id, &file),
+                    |on| t.set_content_enabled(&id, &file, on),
+                )
+            },
+            |app, _| app.server_view.content = Refresh::default(),
+        );
     }
 }
 
