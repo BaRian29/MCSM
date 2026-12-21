@@ -247,28 +247,53 @@ pub(crate) fn read_regular(full: &Path, rel: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Copie l'ancienne version dans `history/AAAAMMJJ-HHMMSS__chemin__du__fichier`.
+/// Anciennes versions gardées pour chaque fichier d'un serveur.
+const HISTORY_PER_FILE: usize = 20;
+
+/// Copie l'ancienne version dans `history/AAAAMMJJ-HHMMSS-n__chemin__du__fichier`, puis retire
+/// les plus anciennes au-delà de [`HISTORY_PER_FILE`].
 fn save_previous(full: &Path, rel: &Path, history: &Path) -> Result<Option<PathBuf>> {
     if !full.is_file() {
         return Ok(None);
     }
     std::fs::create_dir_all(history).at(history)?;
-    let stamp = crate::TimestampFormat::File.now();
+    let stamp = crate::TimestampFormat::File.now().to_string();
     let flat = display(rel).replace(['/', '\\'], "__");
-    let dest = (1_u32..1000)
-        .map(|n| history.join(format!("{stamp}-{n}__{flat}")))
-        .find(|p| !p.exists())
-        .ok_or_else(|| {
-            Error::Invalid(
-                tr!(
-                    "historique saturé pour cette seconde",
-                    "history full for this second"
-                )
-                .into(),
-            )
-        })?;
+    let mut versions = versions_of(history, &flat);
+    // Après la dernière de la même seconde : un numéro libéré plus tôt n'est pas repris.
+    let n = versions
+        .iter()
+        .filter(|(at, _, _)| *at == stamp)
+        .map(|(_, n, _)| n.saturating_add(1))
+        .max()
+        .unwrap_or(1);
+    let dest = history.join(format!("{stamp}-{n}__{flat}"));
     std::fs::copy(full, &dest).at(&dest)?;
+    // La copie qui vient d'être faite compte dans le total et n'est jamais retirée.
+    versions.sort();
+    let extra = versions
+        .len()
+        .saturating_sub(HISTORY_PER_FILE.saturating_sub(1));
+    for (_, _, old) in versions.into_iter().take(extra) {
+        crate::fsutil::remove_leftover(&old);
+    }
     Ok(Some(dest))
+}
+
+/// Versions archivées d'un fichier : date, numéro dans la seconde, chemin. Tout autre fichier
+/// du dossier est ignoré.
+fn versions_of(history: &Path, flat: &str) -> Vec<(String, u32, PathBuf)> {
+    std::fs::read_dir(history)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let (version, file) = name.split_once("__")?;
+            let (stamp, n) = version.rsplit_once('-')?;
+            (file == flat).then_some((stamp.to_owned(), n.parse().ok()?, e.path()))
+        })
+        .collect()
 }
 
 fn guard_write(rel: &str, rel_path: &Path) -> Result<()> {
@@ -697,5 +722,37 @@ mod tests {
         ] {
             assert!(!is_config_path(Path::new(rel)), "{rel}");
         }
+    }
+
+    /// L'historique gardait toutes les versions, sans fin.
+    #[test]
+    fn only_the_latest_versions_of_each_file_are_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let history = tempfile::tempdir().unwrap();
+        write(root.path(), history.path(), "autre.yml", "x").unwrap();
+        write(root.path(), history.path(), "autre.yml", "y").unwrap();
+        std::fs::write(history.path().join("notes.txt"), "à moi").unwrap();
+        let mut last = None;
+        for n in 0..=HISTORY_PER_FILE + 10 {
+            last = write(root.path(), history.path(), "a.yml", &n.to_string())
+                .unwrap()
+                .previous_saved_to;
+        }
+        let kept: std::collections::BTreeSet<usize> = std::fs::read_dir(history.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with("__a.yml"))
+            .map(|e| std::fs::read_to_string(e.path()).unwrap().parse().unwrap())
+            .collect();
+        // La dernière écriture a archivé la version d'avant : les plus récentes restent.
+        assert_eq!(kept, (10..HISTORY_PER_FILE + 10).collect());
+        assert!(last.is_some());
+        let names: Vec<String> = std::fs::read_dir(history.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().any(|n| n.ends_with("__autre.yml")));
+        assert!(names.iter().any(|n| n == "notes.txt"));
     }
 }
