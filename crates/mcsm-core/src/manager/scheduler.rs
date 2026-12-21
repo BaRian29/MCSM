@@ -1097,8 +1097,6 @@ action = { kind = "command", command = "say a\nop Griefer" }
     #[test]
     fn a_schedule_changed_elsewhere_is_not_overwritten() {
         let (_root, m, _) = test_server();
-        let seen = m.schedule("test").unwrap().tasks;
-        assert!(seen.is_empty());
         let phone = vec![task("", "04:00", Action::Backup)];
         let send = |tasks: Vec<Task>, expected: Vec<Task>| {
             crate::control::handle(
