@@ -47,6 +47,9 @@ impl CrashPanel {
         self.diagnosis = None;
         self.report = None;
         self.confirm = None;
+        // Une réponse encore en route décrit le plantage d'avant.
+        self.task = Task::default();
+        self.report_task = Task::default();
     }
 
     /// `can` : le rôle permet-il cette opération ?

@@ -309,3 +309,25 @@ fn paths_written_as_java_urls_are_masked_but_web_links_kept() {
     let d = run(FlavorKind::Forge, None, line, &[]);
     assert!(!d.summary.unwrap().contains("someone"));
 }
+
+#[test]
+fn an_ordinary_mixin_warning_never_accuses_a_mod() {
+    let console = "[12:00:00] [main/WARN]: @Mixin target net.irisshaders.iris.Iris was not found compat.mixins.json:IrisMixin from mod lithium\njava.lang.OutOfMemoryError: Java heap space";
+    let lithium = m("lithium.jar", &["lithium"], &[Loader::Fabric]);
+    let d = run(FlavorKind::Fabric, None, console, &[lithium]);
+    assert_eq!(keys(&d), ["memory"]);
+}
+
+#[test]
+fn several_refused_mods_ask_for_the_newest_java() {
+    let line = |v: u32| {
+        format!(
+            "java.lang.UnsupportedClassVersionError: a/B has been compiled by a more recent version of the Java Runtime (class file version {v}.0), this version of the Java Runtime only recognizes class file versions up to 52.0"
+        )
+    };
+    let console = [line(61), line(65), line(61)].join("\n");
+    assert_eq!(
+        keys(&run(FlavorKind::Fabric, None, &console, &[])),
+        ["java:21"]
+    );
+}

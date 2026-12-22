@@ -210,37 +210,65 @@ pub fn download(
     if total.is_some_and(|t| t > MAX_DOWNLOAD) {
         return Err(too_big());
     }
-    let mut reader = response.body_mut().as_reader();
     let part = dest.with_extension("part");
+    let received = receive(
+        &mut response.body_mut().as_reader(),
+        &part,
+        checksum,
+        &|got| progress(got, total),
+    )
+    .and_then(|state| match state {
+        Received::Complete => std::fs::rename(&part, dest).at(dest),
+        Received::TooBig => Err(too_big()),
+        Received::Corrupt => Err(Error::Checksum(url.to_owned())),
+    });
+    // Réseau coupé, disque plein, fichier refusé : le morceau reçu ne sert plus à rien.
+    if received.is_err() {
+        crate::fsutil::remove_leftover(&part);
+    }
+    received
+}
+
+/// Résultat d'une réception menée au bout.
+enum Received {
+    Complete,
+    TooBig,
+    Corrupt,
+}
+
+/// Écrit la réponse dans `part` en calculant son empreinte.
+fn receive(
+    reader: &mut dyn Read,
+    part: &Path,
+    checksum: Option<&Checksum>,
+    progress: &dyn Fn(u64),
+) -> Result<Received> {
     // Jamais à travers un lien : un `.part` remplacé par un lien symbolique (vers
     // `~/.bashrc`…) ferait écrire le téléchargement ailleurs que dans le dossier prévu.
-    let mut file = crate::fsutil::create_fresh(&part).at(&part)?;
+    let mut file = crate::fsutil::create_fresh(part).at(part)?;
     let mut hasher = Hasher::new(checksum);
     let mut buf = vec![0_u8; 64 * 1024];
     let mut received: u64 = 0;
     loop {
-        let n = reader.read(&mut buf).at(&part)?;
+        let n = reader.read(&mut buf).at(part)?;
         let Some(chunk) = buf.get(..n) else { break };
         if chunk.is_empty() {
             break;
         }
-        file.write_all(chunk).at(&part)?;
+        file.write_all(chunk).at(part)?;
         hasher.update(chunk);
         received = received.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
         if received > MAX_DOWNLOAD {
-            drop(file);
-            crate::fsutil::remove_leftover(&part);
-            return Err(too_big());
+            return Ok(Received::TooBig);
         }
-        progress(received, total);
+        progress(received);
     }
-    file.flush().at(&part)?;
-    drop(file);
-    if !hasher.matches(checksum) {
-        crate::fsutil::remove_leftover(&part);
-        return Err(Error::Checksum(url.to_owned()));
-    }
-    std::fs::rename(&part, dest).at(dest)
+    file.flush().at(part)?;
+    Ok(if hasher.matches(checksum) {
+        Received::Complete
+    } else {
+        Received::Corrupt
+    })
 }
 
 /// Hexadécimal minuscule.
@@ -285,6 +313,26 @@ pub fn human_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_download_is_an_error_and_a_wrong_hash_is_seen() {
+        struct Cut(bool);
+        impl Read for Cut {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::replace(&mut self.0, true) {
+                    return Err(std::io::ErrorKind::ConnectionReset.into());
+                }
+                buf[..3].copy_from_slice(b"abc");
+                Ok(3)
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let part = root.path().join("mod.part");
+        assert!(receive(&mut Cut(false), &part, None, &|_| {}).is_err());
+        let wrong = Checksum::Sha1("00".into());
+        let state = receive(&mut &b"abc"[..], &part, Some(&wrong), &|_| {}).unwrap();
+        assert!(matches!(state, Received::Corrupt));
+    }
 
     #[test]
     fn downloads_reject_an_untrusted_host_without_a_global_tls_provider() {

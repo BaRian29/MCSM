@@ -28,15 +28,37 @@ use mcsm_widgets::ui_test;
 
 pub use app::{App, SafeArea};
 
+/// Dossier des données de l'application, à côté de `files` : Android n'envoie jamais `no_backup`
+/// dans la sauvegarde Google ni vers un autre téléphone, or les jetons des hôtes y sont rangés.
+/// Les données d'une version précédente y sont déplacées ; en cas d'échec, `files` sert encore.
+#[cfg(any(target_os = "android", test))]
+fn private_dir(files: &std::path::Path) -> std::path::PathBuf {
+    let dir = files.with_file_name("no_backup");
+    let moved = std::fs::create_dir_all(&dir).and_then(|()| {
+        for name in ["config", "data", "cache"] {
+            let (old, new) = (files.join(name), dir.join(name));
+            if old.exists() && !new.exists() {
+                std::fs::rename(&old, &new)?;
+            }
+        }
+        Ok(())
+    });
+    if moved.is_ok() || dir.join("config").exists() {
+        dir
+    } else {
+        files.to_owned()
+    }
+}
+
 /// Point d'entrée Android (appelé par `android-activity` au lancement de l'activité).
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 // ABI Rust explicite : `android-activity` appelle `android_main` depuis du code Rust.
 extern "Rust" fn android_main(android: winit::platform::android::activity::AndroidApp) {
-    // Stockage privé de l'application : `/data/data/fr.mcsm.mobile/files`.
+    // Stockage privé de l'application : `/data/data/fr.mcsm.mobile/no_backup`.
     let data_dir = android
         .internal_data_path()
-        .unwrap_or_else(std::env::temp_dir);
+        .map_or_else(std::env::temp_dir, |files| private_dir(&files));
     let window = android.clone();
     let safe_area = SafeArea::System(Box::new(move || {
         let r = window.content_rect();
@@ -123,4 +145,24 @@ pub fn run_desktop() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::private_dir;
+
+    #[test]
+    fn saved_hosts_move_out_of_the_google_backup() {
+        let root = tempfile::tempdir().unwrap();
+        let files = root.path().join("files");
+        std::fs::create_dir_all(files.join("config")).unwrap();
+        std::fs::write(files.join("config/hosts.toml"), "jeton").unwrap();
+        for _ in 0..2 {
+            let dir = private_dir(&files);
+            assert_eq!(dir, root.path().join("no_backup"));
+            let hosts = std::fs::read_to_string(dir.join("config/hosts.toml")).unwrap();
+            assert_eq!(hosts, "jeton");
+            assert!(!files.join("config").exists());
+        }
+    }
 }

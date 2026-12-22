@@ -258,7 +258,7 @@ fn save_previous(full: &Path, rel: &Path, history: &Path) -> Result<Option<PathB
     }
     std::fs::create_dir_all(history).at(history)?;
     let stamp = crate::TimestampFormat::File.now().to_string();
-    let flat = display(rel).replace(['/', '\\'], "__");
+    let flat = history_name(rel);
     let mut versions = versions_of(history, &flat);
     // Après la dernière de la même seconde : un numéro libéré plus tôt n'est pas repris.
     let n = versions
@@ -278,6 +278,21 @@ fn save_previous(full: &Path, rel: &Path, history: &Path) -> Result<Option<PathB
         crate::fsutil::remove_leftover(&old);
     }
     Ok(Some(dest))
+}
+
+/// Nom d'un fichier dans l'historique. Un chemin profond dépasserait la longueur permise pour
+/// un nom de fichier : seule sa fin est gardée, avec une empreinte du chemin complet.
+fn history_name(rel: &Path) -> String {
+    const LONGEST: usize = 230;
+    const TAIL: usize = 200;
+    let flat = display(rel).replace(['/', '\\'], "__");
+    if flat.len() <= LONGEST {
+        return flat;
+    }
+    let mut hash = crate::http::to_hex(&<sha2::Sha256 as sha2::Digest>::digest(flat.as_bytes()));
+    hash.truncate(16);
+    let start = flat.ceil_char_boundary(flat.len().saturating_sub(TAIL));
+    format!("{hash}__{}", flat.get(start..).unwrap_or_default())
 }
 
 /// Versions archivées d'un fichier : date, numéro dans la seconde, chemin. Tout autre fichier
@@ -754,5 +769,23 @@ mod tests {
             .collect();
         assert!(names.iter().any(|n| n.ends_with("__autre.yml")));
         assert!(names.iter().any(|n| n == "notes.txt"));
+    }
+
+    /// Le nom dans l'historique dépassait 255 octets : le fichier n'était plus modifiable.
+    #[test]
+    fn a_deeply_nested_file_is_edited_and_kept_in_history() {
+        let root = tempfile::tempdir().unwrap();
+        let history = tempfile::tempdir().unwrap();
+        let folder = "é".repeat(100);
+        let paths = ["a", "b"].map(|end| format!("config/{folder}/{folder}/{end}.yml"));
+        for path in &paths {
+            std::fs::create_dir_all(root.path().join(path).parent().unwrap()).unwrap();
+            for n in 0..=HISTORY_PER_FILE + 5 {
+                write(root.path(), history.path(), path, &n.to_string()).unwrap();
+            }
+        }
+        // Chaque fichier garde ses propres versions.
+        let kept = std::fs::read_dir(history.path()).unwrap().count();
+        assert_eq!(kept, 2 * HISTORY_PER_FILE);
     }
 }

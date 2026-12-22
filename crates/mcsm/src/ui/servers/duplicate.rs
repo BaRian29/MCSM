@@ -96,7 +96,7 @@ pub(super) fn dialog(app: &mut App, ctx: &egui::Context, s: &ServerSummary) {
     match decision {
         Some(true) => {
             if let Some(form) = app.server_view.duplicate.take() {
-                app.target.spawn(Request::DuplicateServer {
+                app.spawn_job(Request::DuplicateServer {
                     server: s.id.0.clone(),
                     name: form.name.trim().to_owned(),
                     fresh_world: !form.with_world,

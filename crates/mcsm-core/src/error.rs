@@ -53,7 +53,10 @@ pub enum Error {
     },
     NeedsHost,
     Remote(String),
+    /// Code invalide ou révoqué : il en faut un nouveau.
     AuthRejected(String),
+    /// Refus passager (réseau non autorisé, trop de tentatives) : le code reste bon.
+    AuthDeferred(String),
     HostAlreadyRunning(PathBuf),
 }
 
@@ -110,6 +113,10 @@ impl fmt::Display for Error {
                 "l'hôte a refusé l'accès : {s} — ré-appaire-le (Paramètres) avec un nouveau code",
                 "the host refused access: {s} — pair it again (Settings) with a new code"
             ),
+            Self::AuthDeferred(s) => trf!(
+                "l'hôte refuse la connexion pour l'instant : {s}",
+                "the host refuses the connection for now: {s}"
+            ),
             Self::HostAlreadyRunning(p) => {
                 let p = p.display();
                 trf!(
@@ -143,6 +150,7 @@ impl std::error::Error for Error {
             | Self::NeedsHost
             | Self::Remote(_)
             | Self::AuthRejected(_)
+            | Self::AuthDeferred(_)
             | Self::HostAlreadyRunning(_) => None,
         }
     }

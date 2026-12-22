@@ -298,7 +298,7 @@ pub fn apply(app: &mut App, s: &ServerSummary, form: Option<&HytaleForm>, action
             );
         }
         HytaleAction::Update => {
-            app.target.spawn(Request::UpdateHytale { server });
+            app.spawn_job(Request::UpdateHytale { server });
             app.toast(tr!(
                 "Mise à jour lancée — suis la tâche en bas (une autorisation peut être demandée)",
                 "Update started — follow the job at the bottom (an authorization may be requested)"
@@ -341,13 +341,11 @@ pub fn add_files_button(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
                     .unwrap_or_default();
                 let bytes = std::fs::read(&path)
                     .map_err(|e| mcsm_core::Error::Invalid(trf!("{file} : {e}", "{file}: {e}")))?;
-                // Échec affiché par la tâche correspondante.
-                let _ = t.call_long(Request::AddContentFile {
+                t.run_job(Request::AddContentFile {
                     server,
                     file,
                     data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
-                });
-                Ok(())
+                })
             },
             |app, _| app.server_view_invalidate(),
         );

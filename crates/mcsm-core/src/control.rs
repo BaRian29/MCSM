@@ -1080,15 +1080,20 @@ pub fn handle(m: &Manager, req: Request) -> Result<Value> {
                 max_memory_mb.unwrap_or_else(|| current.memory.max_mb()),
             )
             .map_err(Error::Invalid)?;
-            m.update_settings(
-                &server,
-                Settings {
-                    memory,
-                    java_path: java_path.or(current.java_path),
-                    jvm_args: jvm_args.unwrap_or(current.jvm_args),
-                    auto_restart: auto_restart.unwrap_or(current.auto_restart),
-                },
-            )?;
+            // Seuls les réglages demandés sont écrits : un autre client a pu changer le reste.
+            let before = Settings {
+                memory: current.memory,
+                java_path: current.java_path,
+                jvm_args: current.jvm_args,
+                auto_restart: current.auto_restart,
+            };
+            let after = Settings {
+                memory,
+                java_path: java_path.or_else(|| before.java_path.clone()),
+                jvm_args: jvm_args.unwrap_or_else(|| before.jvm_args.clone()),
+                auto_restart: auto_restart.unwrap_or(before.auto_restart),
+            };
+            m.change_settings(&server, &before, after)?;
             to_value(&m.detail(&server)?.config)
         }
         Request::PlayerHistory { server } => to_value(&m.player_history(&server)?),

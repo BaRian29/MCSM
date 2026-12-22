@@ -582,3 +582,187 @@ fn a_received_world_survives_a_refused_import() {
     assert!(dir.join("neuf/level.dat").is_file());
     assert!(m.finished_upload(&id).is_err(), "envoi importé : effacé");
 }
+
+/// Un zip de serveur Paper contient un `level.dat` par dimension : importer celui du Nether
+/// (premier dans l'archive) perdait le monde principal sans rien dire.
+#[test]
+fn a_paper_world_is_imported_with_its_dimensions() {
+    let (root, m, dir) = server();
+    let level = level_dat("world", "1.21.1", 3955, 7);
+    let files: [(&str, &[u8]); 8] = [
+        ("srv/world_nether/level.dat", &level),
+        ("srv/world_nether/DIM-1/region/r.0.0.mca", b"nether"),
+        ("srv/world_the_end/level.dat", &level),
+        ("srv/world_the_end/DIM1/region/r.0.0.mca", b"end"),
+        ("srv/world/DIM1/region/r.0.0.mca", b"vieux"),
+        ("srv/world/level.dat", &level),
+        ("srv/world/region/r.0.0.mca", b"monde"),
+        ("srv/plugins/x.jar", b"x"),
+    ];
+    let zip = root.path().join("paper.zip");
+    zip_of(&zip, &files);
+    let folder = root.path().join("dossier");
+    for (name, data) in files {
+        write(&folder, name, data);
+    }
+    for (name, source) in [("zip", &zip), ("dossier", &folder.join("srv/world"))] {
+        m.import_world_file("test", source, Some(name), &|_| {})
+            .unwrap();
+        let read = |rel: &str| fs::read_to_string(dir.join(name).join(rel)).unwrap_or_default();
+        assert_eq!(read("region/r.0.0.mca"), "monde", "{name}");
+        assert_eq!(read("DIM-1/region/r.0.0.mca"), "nether", "{name}");
+        assert_eq!(read("DIM1/region/r.0.0.mca"), "end", "{name}");
+        assert!(!dir.join(name).join("plugins").exists());
+    }
+}
+
+#[test]
+fn an_archive_with_several_worlds_is_refused() {
+    let (root, m, dir) = server();
+    let zip = root.path().join("deux.zip");
+    let level = level_dat("w", "1.21.1", 3955, 7);
+    zip_of(
+        &zip,
+        &[("survie/level.dat", &level), ("creatif/level.dat", &level)],
+    );
+    let refused = m
+        .import_world_file("test", &zip, Some("neuf"), &|_| {})
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("survie") && refused.contains("creatif"),
+        "{refused}"
+    );
+    assert!(!dir.join("neuf").exists());
+}
+
+/// Un serveur en marche crée puis renomme sans cesse des fichiers `.tmp`.
+#[test]
+fn a_file_vanishing_during_the_copy_does_not_stop_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (_root, m, dir) = server();
+    let done = AtomicBool::new(false);
+    let players = dir.join("world/playerdata");
+    fs::create_dir_all(&players).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut i: u32 = 0;
+            while !done.load(Ordering::Relaxed) {
+                let tmp = players.join(format!("x-{i}.dat.tmp"));
+                fs::write(&tmp, b"x").unwrap();
+                fs::rename(&tmp, players.join("x.dat")).unwrap();
+                i = i.wrapping_add(1);
+            }
+        });
+        let results: Vec<_> = (0..15)
+            .flat_map(|i| {
+                [
+                    m.export_world("test", "world", &|_| {}).map(drop),
+                    m.duplicate("test", &format!("c{i}"), false, &|_| {})
+                        .map(drop),
+                ]
+            })
+            .collect();
+        done.store(true, Ordering::Relaxed);
+        for result in results {
+            result.unwrap();
+        }
+    });
+}
+
+/// Minecraft 26.1 a sorti la graine de `level.dat`.
+#[test]
+fn the_seed_is_read_from_its_own_file_too() {
+    use crate::nbt::{Tag, tests::write as write_nbt};
+    let (_root, m, dir) = server();
+    let gz = |root: &Tag| {
+        let mut raw = vec![10];
+        write_nbt(&mut raw, &Tag::String(String::new()));
+        write_nbt(&mut raw, root);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&raw).unwrap();
+        gz.finish().unwrap()
+    };
+    let compound = |name: &str, tag: Tag| Tag::Compound(vec![(name.into(), tag)]);
+    let level = compound("Data", compound("LevelName", Tag::String("w".into())));
+    write(&dir, "world/level.dat", &gz(&level));
+    write(
+        &dir,
+        "world/data/minecraft/world_gen_settings.dat",
+        &gz(&compound("data", compound("seed", Tag::Long(-42)))),
+    );
+    let worlds = m.list_worlds("test").unwrap();
+    let world = worlds.iter().find(|w| w.name == "world").unwrap();
+    assert_eq!(world.seed, Some(-42));
+}
+
+#[test]
+fn a_numbered_world_name_stays_short_enough_to_be_used() {
+    let long = "m".repeat(NAME_MAX);
+    let second = numbered(&long, 2);
+    assert_eq!(checked_name(&second).unwrap(), second);
+    assert!(second.ends_with("m (2)"), "{second}");
+    assert_eq!(numbered("monde", 1), "monde");
+}
+
+#[test]
+fn a_new_world_never_takes_the_name_of_another_worlds_dimension() {
+    let (_root, m, dir) = server();
+    let spec = |name: &str| NewWorld {
+        name: name.into(),
+        ..NewWorld::default()
+    };
+    write(&dir, "base/level.dat", b"x");
+    assert!(m.create_world("test", &spec("base_nether")).is_err());
+    assert!(taken(&dir, "base_the_end"));
+    assert!(!taken(&dir, "autre_nether"));
+}
+
+/// Un serveur passé de Vanilla à Paper garde les deux dimensions : l'export était refusé
+/// (deux fois le même fichier dans l'archive).
+#[test]
+fn an_export_keeps_the_dimension_the_server_really_uses() {
+    let (_root, m, dir) = server();
+    write(&dir, "world/DIM-1/region/r.0.0.mca", b"dans le monde");
+    let nether = |m: &Manager| {
+        let manifest = m.export_world("test", "world", &|_| {}).unwrap();
+        let data = m.read_world_export("test", &manifest.sha256, 0).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut text = String::new();
+        zip.by_name("world/DIM-1/region/r.0.0.mca")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        text
+    };
+    // Serveur à mods : Minecraft lit la dimension rangée dans le monde.
+    assert_eq!(nether(&m), "dans le monde");
+    // Serveur à plugins (Paper) : la dimension séparée.
+    fs::rename(dir.join("mods"), dir.join("plugins")).unwrap();
+    assert_eq!(nether(&m), "nether");
+}
+
+#[test]
+fn a_world_folder_too_big_for_the_disk_is_refused_before_copying() {
+    let (root, m, dir) = server();
+    let saves = root.path().join("saves");
+    world(&saves, "Solo", "1.21.1");
+    let free = crate::metrics::disk_free(&dir).unwrap();
+    // Fichier creux : il ne prend pas de place, mais sa copie en demanderait autant.
+    let big = fs::File::create(saves.join("Solo/region/r.1.0.mca")).unwrap();
+    if big.set_len(free.min(1 << 43)).is_err() || free > 1 << 43 {
+        return; // Système de fichiers sans fichier creux de cette taille.
+    }
+    let steps = std::sync::Mutex::new(Vec::new());
+    let result = m.import_world_file("test", &saves.join("Solo"), None, &|s| {
+        steps.lock().unwrap().push(s.to_owned());
+    });
+    let error = result.unwrap_err().to_string();
+    assert!(
+        error.contains(tr!("place insuffisante", "not enough space")),
+        "{error}"
+    );
+}

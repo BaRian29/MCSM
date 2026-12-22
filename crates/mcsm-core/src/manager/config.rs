@@ -125,6 +125,7 @@ impl Manager {
             return self.set_horizon_settings(&id, &entry, tag, changes);
         }
         if is_hytale(&entry) {
+            let _turn = lock(&self.config_writes);
             let text = read_config(&entry.dir, hytale::CONFIG)?;
             let out = hytale::apply_json_properties(&text, changes)?;
             write_config(&entry.dir, hytale::CONFIG, &out)?;
@@ -154,6 +155,8 @@ impl Manager {
             } else {
                 None
             };
+        // Lire, modifier, écrire : un client à la fois, sinon l'un efface le réglage de l'autre.
+        let _turn = lock(&self.config_writes);
         let mut props = Properties::parse(&read_config(&entry.dir, "server.properties")?);
         for (k, v) in changes {
             props.set(k, v);
@@ -363,5 +366,91 @@ mod tests {
                 assert_eq!((now.backup.keep, now.auto_restart), (keep, on));
             }
         });
+    }
+
+    #[test]
+    fn properties_and_players_changed_at_the_same_time_are_all_kept() {
+        let (_root, m, dir) = test_server();
+        let ops: Vec<_> = (0..240u32)
+            .map(|i| {
+                serde_json::json!({
+                    "name": format!("p{}_{}", i / 4, i % 4),
+                    "uuid": format!("00000000-0000-3000-8000-{i:012x}"),
+                    "level": 4, "bypassesPlayerLimit": false
+                })
+            })
+            .collect();
+        let file = dir.join("ops.json");
+        std::fs::write(&file, serde_json::to_string(&ops).unwrap()).unwrap();
+        for round in 0..60usize {
+            std::thread::scope(|scope| {
+                for client in 0..4 {
+                    let m = &m;
+                    scope.spawn(move || {
+                        let change = [(format!("key-{client}"), round.to_string())];
+                        m.set_properties("test", &change).unwrap();
+                        let name = format!("p{round}_{client}");
+                        m.player_action("test", crate::players::PlayerAction::Deop, &name)
+                            .unwrap();
+                    });
+                }
+            });
+            let props = m.properties("test").unwrap();
+            for client in 0..4 {
+                let wanted = (format!("key-{client}"), round.to_string());
+                assert!(props.contains(&wanted), "{wanted:?} perdu : {props:?}");
+            }
+            let left = std::fs::read_to_string(&file).unwrap();
+            assert_eq!(
+                left.matches("uuid").count(),
+                4 * (59 - round),
+                "retrait perdu"
+            );
+        }
+    }
+
+    #[test]
+    fn a_setting_changed_during_a_refresh_is_kept() {
+        let (_root, m, dir) = test_server();
+        // Assez de serveurs pour que la relecture dure.
+        for n in 0..40 {
+            let other = dir.with_file_name(format!("z{n}"));
+            std::fs::create_dir_all(&other).unwrap();
+            std::fs::write(other.join("server.jar"), []).unwrap();
+            m.import_existing(&other, None).unwrap();
+        }
+        std::thread::scope(|scope| {
+            let refresh = scope.spawn(|| (0..60).for_each(|_| m.rescan()));
+            let mut keep = 0;
+            while !refresh.is_finished() {
+                keep = keep % 50 + 1;
+                m.set_backup_policy("test", Some(keep), None).unwrap();
+                std::thread::sleep(std::time::Duration::from_micros(300));
+                assert_eq!(m.detail("test").unwrap().config.backup.keep, keep);
+            }
+        });
+    }
+
+    #[test]
+    fn two_clients_changing_different_settings_keep_both() {
+        use crate::control::{Request, handle};
+        let (_root, m, _dir) = test_server();
+        let ask = |max: Option<u32>, restart: Option<bool>| Request::UpdateSettings {
+            server: "test".into(),
+            min_memory_mb: None,
+            max_memory_mb: max,
+            java_path: None,
+            jvm_args: None,
+            auto_restart: restart,
+        };
+        for round in 0..200u32 {
+            let (max, on) = (4096 + round, round % 2 == 0);
+            std::thread::scope(|scope| {
+                scope.spawn(|| handle(&m, ask(Some(max), None)).unwrap());
+                scope.spawn(|| handle(&m, ask(None, Some(on))).unwrap());
+            });
+            let now = m.detail("test").unwrap().config;
+            assert_eq!((now.memory.max_mb(), now.auto_restart), (max, on));
+        }
     }
 }

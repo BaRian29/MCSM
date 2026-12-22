@@ -51,14 +51,18 @@ impl Target {
         }
     }
 
-    /// Lance une opération longue en arrière-plan. Les opérations longues sont suivies
-    /// côté hôte (liste des tâches), succès comme échec.
-    pub fn spawn(&self, req: Request) {
-        let target = self.clone();
-        std::thread::spawn(move || {
-            // Résultat suivi côté hôte (liste des tâches, succès comme échec) : rien à faire ici.
-            let _ = target.call_long(req);
-        });
+    /// Opération longue suivie côté hôte (liste des tâches), succès comme échec. Seule une
+    /// demande qui n'a pas pu lui parvenir est une erreur ici : aucune tâche ne la montrerait.
+    pub fn run_job(&self, req: Request) -> Result<()> {
+        match self.call_long(req) {
+            Err(
+                e @ (Error::Remote(_)
+                | Error::AuthRejected(_)
+                | Error::AuthDeferred(_)
+                | Error::Json { .. }),
+            ) if self.is_remote() => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// Une opération longue dispose de sa propre connexion réseau.

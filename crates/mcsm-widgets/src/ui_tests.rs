@@ -419,3 +419,62 @@ fn a_crash_fix_is_sent_only_after_confirmation_and_only_with_the_right_role() {
         assert!(actions.contains(&CrashAction::Open(CrashSection::Config)));
     }
 }
+
+/// Réponse lente au moment où le serveur redémarre : l'explication du premier plantage
+/// s'affichait pour le suivant.
+#[test]
+fn a_late_crash_answer_is_not_shown_for_the_next_crash() {
+    use crate::CrashPanel;
+    use mcsm_core::crash::Diagnosis;
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+    let answer = |title: &str| {
+        serde_json::to_value(Diagnosis {
+            report: None,
+            causes: vec![mcsm_core::crash::Cause {
+                key: title.into(),
+                title: title.into(),
+                detail: String::new(),
+                files: Vec::new(),
+                fixes: Vec::new(),
+            }],
+            summary: None,
+        })
+        .unwrap()
+    };
+    let ctx = Context::default();
+    let mut panel = CrashPanel::default();
+    let (release, wait) = mpsc::channel::<()>();
+    let (sent, done) = mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new((wait, sent)));
+    let first = answer("premier");
+    frame(&ctx, Vec::new(), |ui| {
+        let (wait, first) = (Arc::clone(&wait), first.clone());
+        panel.show(ui, "test", &|_| true, move |_| {
+            {
+                let gate = wait.lock().unwrap();
+                gate.0.recv().unwrap();
+                gate.1.send(()).unwrap();
+            }
+            Ok(first.clone())
+        });
+    });
+    // Le serveur est reparti, puis la réponse arrive.
+    panel.invalidate();
+    release.send(()).unwrap();
+    done.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let second = answer("second");
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        seen = frame(&ctx, Vec::new(), |ui| {
+            let second = second.clone();
+            panel.show(ui, "test", &|_| true, move |_| Ok(second.clone()));
+        });
+        if seen.iter().any(|(t, _)| t == "premier" || t == "second") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(seen.iter().any(|(t, _)| t == "second"), "{seen:?}");
+}

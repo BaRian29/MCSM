@@ -198,7 +198,7 @@ Each Minecraft version needs the Java given by Mojang's manifest (for example 8 
 | List | name, active world, size (Paper dimensions included), version, seed | Viewer |
 | New world | name, seed, type (normal, flat, amplified, large biomes), structures; generated on the next start | Admin, server stopped |
 | Use | changes `level-name`; the old world is kept | Admin, server stopped |
-| Import | zip (world at the root or in a folder) or singleplayer folder (`~/.minecraft/saves`) | Admin |
+| Import | zip (world at the root or in a folder) or singleplayer folder (`~/.minecraft/saves`); the `_nether` and `_the_end` folders of a Paper server follow their world; a zip with several worlds is refused | Admin |
 | Export | singleplayer-format zip: `<name>/level.dat`, Paper dimensions put back in `DIM-1` and `DIM1` | Admin |
 | Delete | full backup first; never the active world | Admin |
 

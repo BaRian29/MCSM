@@ -18,6 +18,8 @@ pub(super) struct ConfigForm {
     props: Vec<(String, String)>,
     /// Propriétés et réglages lus sur l'hôte : seules les différences sont enregistrées.
     loaded_props: Vec<(String, String)>,
+    /// Lecture des propriétés refusée ou impossible : à dire, plutôt qu'un fichier absent.
+    props_error: Option<String>,
     loaded_settings: Settings,
     filter: String,
     min_mb: u32,
@@ -60,10 +62,14 @@ impl ConfigForm {
 
 fn load_form(target: &Target, id: &str) -> mcsm_core::Result<ConfigForm> {
     let detail = target.detail(id)?;
-    let props = target.properties(id).unwrap_or_default();
+    let (props, props_error) = match target.properties(id) {
+        Ok(props) => (props, None),
+        Err(e) => (Vec::new(), Some(e.to_string())),
+    };
     Ok(ConfigForm {
         loaded_props: props.clone(),
         props,
+        props_error,
         loaded_settings: Settings {
             memory: detail.config.memory,
             java_path: detail.config.java_path.clone(),
@@ -276,7 +282,9 @@ fn launch_card(
                 ui.label(tr!("Mémoire min", "Min memory"));
                 ui.add(
                     egui::DragValue::new(&mut form.min_mb)
-                        .range(256..=65_536)
+                        // Une valeur plus grande, réglée ailleurs, reste telle quelle.
+                        .range(256..=form.loaded_settings.memory.min_mb().max(65_536))
+                        .clamp_existing_to_range(false)
                         .speed(64)
                         .suffix(tr!(" Mio", " MiB")),
                 );
@@ -284,7 +292,8 @@ fn launch_card(
                 ui.label(tr!("Mémoire max", "Max memory"));
                 ui.add(
                     egui::DragValue::new(&mut form.max_mb)
-                        .range(512..=65_536)
+                        .range(512..=form.loaded_settings.memory.max_mb().max(65_536))
+                        .clamp_existing_to_range(false)
                         .speed(64)
                         .suffix(tr!(" Mio", " MiB")),
                 );
@@ -418,7 +427,9 @@ fn properties_card(
                     .desired_width(200.0),
             );
         });
-        if form.props.is_empty() {
+        if let Some(e) = &form.props_error {
+            ui.label(RichText::new(e).color(theme::ERR));
+        } else if form.props.is_empty() {
             ui.label(
                 RichText::new(tr!(
                     "Fichier généré au premier démarrage.",
@@ -508,11 +519,10 @@ fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
     let id = s.id.0.as_str();
     match action {
         ConfigAction::UpdateHorizon { rollback } => {
-            app.target
-                .spawn(mcsm_core::control::Request::UpdateHorizon {
-                    server: id.to_owned(),
-                    rollback,
-                });
+            app.spawn_job(mcsm_core::control::Request::UpdateHorizon {
+                server: id.to_owned(),
+                rollback,
+            });
             app.server_view.config = Refresh::default();
             app.toast(tr!(
                 "Horizon : tâche lancée — progression en bas de la fenêtre",
@@ -562,8 +572,7 @@ fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
         ConfigAction::AskDelete => app.server_view.confirm_delete = Some(false),
         ConfigAction::AskDuplicate => super::duplicate::ask(app, s),
         ConfigAction::InstallJava(major) => {
-            app.target
-                .spawn(mcsm_core::control::Request::InstallJava { major });
+            app.spawn_job(mcsm_core::control::Request::InstallJava { major });
             app.toast(trf!(
                 "Téléchargement de Java {major} lancé — suis la tâche en bas, puis « Recharger »",
                 "Java {major} download started — follow the job at the bottom, then “Reload”"
@@ -639,5 +648,29 @@ mod tests {
             !shows_error(true),
             "erreur affichée avant la réponse de l'hôte"
         );
+    }
+
+    /// Un server.properties illisible s'affichait « généré au premier démarrage ».
+    #[test]
+    fn unreadable_properties_are_reported_and_not_shown_as_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = std::sync::Arc::new(
+            mcsm_core::Manager::open(mcsm_core::Paths::rooted(root.path())).unwrap(),
+        );
+        let dir = root.path().join("srv");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("server.jar"), b"").unwrap();
+        let id = manager.import_existing(&dir, Some("srv")).unwrap().id.0;
+        std::fs::write(dir.join("server.properties"), b"motd=caf\xe9\n").unwrap();
+        let mut form = load_form(&Target::Local(std::sync::Arc::clone(&manager)), &id).unwrap();
+        let ctx = egui::Context::default();
+        let labels = mcsm_widgets::ui_test::frame(&ctx, Vec::new(), |ui| {
+            properties_card(ui, &mut form, "server.properties", &mut Vec::new());
+        });
+        let missing = tr!(
+            "Fichier généré au premier démarrage.",
+            "File generated on first start."
+        );
+        assert!(!labels.iter().any(|(t, _)| t == missing), "{labels:?}");
     }
 }

@@ -58,7 +58,7 @@ fn crash_card(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
     match action {
         Some(CrashAction::Send(req, ok)) => {
             if matches!(req, mcsm_core::control::Request::InstallJava { .. }) {
-                app.target.spawn(req);
+                app.spawn_job(req);
                 app.toast(ok);
             } else {
                 app.act(

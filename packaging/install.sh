@@ -15,6 +15,10 @@ icon="$prefix/share/icons/hicolor/scalable/apps/mcsm.svg"
 service="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/mcsm-headless.service"
 
 if [ "${1:-}" = "--uninstall" ]; then
+    # Arrêter l'hôte (et ses serveurs, proprement) avant de retirer ses fichiers.
+    if [ -e "$service" ] && command -v systemctl >/dev/null 2>&1; then
+        systemctl --user disable --now mcsm-headless.service 2>/dev/null || true
+    fi
     rm -f "$bin" "$desktop" "$icon" "$service"
     echo "MCSM retiré / removed (servers and settings are kept in ~/.local/share/mcsm and ~/.config/mcsm)."
     exit 0

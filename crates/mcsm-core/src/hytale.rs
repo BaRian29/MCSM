@@ -603,15 +603,35 @@ fn game_archives(dir: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// Début du nom du dossier d'extraction, à côté des fichiers du serveur.
+const STAGING: &str = ".hytale-";
+
 /// Extrait l'archive du jeu dans `dir` (aplatie). Avec `keep_configs`, les `.json` existants
 /// (configuration, permissions…) ne sont pas écrasés.
 ///
+/// Tout est d'abord extrait à côté, puis mis en place par renommage, le serveur et ses données
+/// en dernier : disque plein ou archive abîmée laissent la version installée intacte.
+///
 /// # Errors
-/// Archive invalide, chemin dangereux ou erreur d'écriture.
+/// Archive invalide, chemin dangereux, place insuffisante ou erreur d'écriture.
 pub fn extract_game(archive_path: &Path, dir: &Path, keep_configs: bool) -> Result<usize> {
     let file = std::fs::File::open(archive_path).at(archive_path)?;
     let mut archive = zip::ZipArchive::new(file)?;
-    let mut written = 0_usize;
+    // Extraction interrompue par une coupure : plusieurs Gio à rendre avant de mesurer la place.
+    for item in std::fs::read_dir(dir).at(dir)?.flatten() {
+        let name = item.file_name();
+        if name.to_string_lossy().starts_with(STAGING) && crate::fsutil::is_temporary(&item.path())
+        {
+            crate::fsutil::remove_leftover_dir(&item.path());
+        }
+    }
+    check_room(&mut archive, dir)?;
+    let staging = tempfile::Builder::new()
+        .prefix(STAGING)
+        .suffix(".mcsm-tmp")
+        .tempdir_in(dir)
+        .at(dir)?;
+    let mut files: Vec<PathBuf> = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
         let name = entry.name()?.into_owned();
@@ -627,24 +647,47 @@ pub fn extract_game(archive_path: &Path, dir: &Path, keep_configs: bool) -> Resu
         if keep_configs && is_json && dest.exists() {
             continue;
         }
+        let staged = safe_join(staging.path(), rel)?;
+        if let Some(parent) = staged.parent() {
+            std::fs::create_dir_all(parent).at(parent)?;
+        }
+        let mut out = std::fs::File::create(&staged).at(&staged)?;
+        std::io::copy(&mut entry, &mut out).at(&staged)?;
+        files.push(PathBuf::from(rel));
+    }
+    let core = |rel: &Path| rel == Path::new(SERVER_JAR) || rel == Path::new(ASSETS);
+    if !(staging.path().join(SERVER_JAR).is_file() && staging.path().join(ASSETS).is_file()) {
+        return Err(Error::Invalid(trf!(
+            "archive Hytale inattendue : {SERVER_JAR} ou {ASSETS} manquant",
+            "unexpected Hytale archive: {SERVER_JAR} or {ASSETS} missing"
+        )));
+    }
+    files.sort_by_key(|rel| core(rel));
+    files.dedup();
+    for rel in &files {
+        let dest = dir.join(rel);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).at(parent)?;
         }
-        let part = dest.with_extension("mcsm-part");
-        let mut out = crate::fsutil::create_fresh(&part).at(&part)?;
-        std::io::copy(&mut entry, &mut out).at(&part)?;
-        drop(out);
-        std::fs::rename(&part, &dest).at(&dest)?;
-        written = written.saturating_add(1);
+        std::fs::rename(staging.path().join(rel), &dest).at(&dest)?;
     }
-    if dir.join(SERVER_JAR).is_file() && dir.join(ASSETS).is_file() {
-        Ok(written)
-    } else {
-        Err(Error::Invalid(trf!(
-            "archive Hytale inattendue : {SERVER_JAR} ou {ASSETS} manquant",
-            "unexpected Hytale archive: {SERVER_JAR} or {ASSETS} missing"
-        )))
+    Ok(files.len())
+}
+
+/// L'ancienne version reste en place pendant l'extraction : la nouvelle doit tenir à côté.
+fn check_room(archive: &mut zip::ZipArchive<std::fs::File>, dir: &Path) -> Result<()> {
+    let mut needed: u64 = 0;
+    for i in 0..archive.len() {
+        needed = needed.saturating_add(archive.by_index_raw(i)?.size());
     }
+    if crate::metrics::disk_free(dir).is_some_and(|free| free < needed) {
+        return Err(Error::Invalid(trf!(
+            "place insuffisante : Hytale demande {} de libre",
+            "not enough space: Hytale needs {} free",
+            http::human_bytes(needed)
+        )));
+    }
+    Ok(())
 }
 
 /// Télécharge la dernière version du canal et l'extrait dans `dir`. Renvoie la version.
@@ -1065,5 +1108,54 @@ mod tests {
             }
         });
         assert!(!dir.join("overlap").exists());
+    }
+
+    /// Une mise à jour ratée laissait le nouveau serveur avec les anciennes données.
+    #[test]
+    fn a_failed_update_leaves_the_installed_version_untouched() {
+        use std::io::Write as _;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("srv");
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in [SERVER_JAR, ASSETS] {
+            std::fs::write(dir.join(file), "ancien").unwrap();
+        }
+        let archive = root.path().join("jeu.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (file, data) in [
+            ("Server/HytaleServer.jar", "nouveau"),
+            ("Assets.zip", "DONNEES"),
+        ] {
+            zip.start_file(file, options).unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        // Données abîmées : leur somme de contrôle ne correspond plus.
+        let good = std::fs::read(&archive).unwrap();
+        let mut bad = good.clone();
+        let at = bad.windows(7).position(|w| w == b"DONNEES").unwrap();
+        bad[at] = b'X';
+        std::fs::write(&archive, bad).unwrap();
+        let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+        // Reste d'une extraction coupée par une panne de courant.
+        std::fs::create_dir(dir.join(".hytale-abc.mcsm-tmp")).unwrap();
+        assert!(extract_game(&archive, &dir, true).is_err());
+        assert_eq!(
+            (read(SERVER_JAR), read(ASSETS)),
+            ("ancien".into(), "ancien".into())
+        );
+        std::fs::write(&archive, good).unwrap();
+        assert_eq!(extract_game(&archive, &dir, true).unwrap(), 2);
+        assert_eq!(
+            (read(SERVER_JAR), read(ASSETS)),
+            ("nouveau".into(), "DONNEES".into())
+        );
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            2,
+            "reste de l'extraction"
+        );
     }
 }

@@ -237,7 +237,10 @@ fn admit(
             ),
         );
         // Au mieux : le refus vaut avec ou sans message.
-        let _ = send_line(stream, &json!({"ok": false, "error": admin_refusal()}));
+        let _ = send_line(
+            stream,
+            &json!({"ok": false, "error": admin_refusal(), "reason": super::REFUSED_FOR_NOW}),
+        );
         return false;
     }
     journal.signed_in(
@@ -611,15 +614,13 @@ fn send_line(stream: &mut BufReader<TlsServer>, value: &Value) -> std::io::Resul
 
 /// Taille maximale de la ligne d'authentification (avant authentification).
 const MAX_AUTH_LINE: u64 = 4 * 1024;
-/// Taille maximale d'une requête Admin (fichiers de mods envoyés en base64).
-const MAX_REQUEST_LINE: u64 = 160 * 1024 * 1024;
 /// Taille maximale d'une requête Lecture / Opérateur (aucune ne transporte de fichier) :
 /// la ligne est lue avant de savoir si l'opération est permise.
 const MAX_LIMITED_LINE: u64 = 1024 * 1024;
 
 const fn request_limit(role: Role) -> u64 {
     match role {
-        Role::Admin => MAX_REQUEST_LINE,
+        Role::Admin => super::MAX_REQUEST_LINE,
         Role::Viewer | Role::Operator => MAX_LIMITED_LINE,
     }
 }
@@ -803,7 +804,7 @@ fn authenticate(
         // Au mieux : le refus vaut avec ou sans message (le client a pu déjà partir).
         let _ = send_line(
             stream,
-            &json!({"ok": false, "error": tr!("trop de tentatives depuis cette adresse — réessaie plus tard", "too many attempts from this address — try again later")}),
+            &json!({"ok": false, "error": tr!("trop de tentatives depuis cette adresse — réessaie plus tard", "too many attempts from this address — try again later"), "reason": super::REFUSED_FOR_NOW}),
         );
         return None;
     }

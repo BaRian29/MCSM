@@ -123,6 +123,21 @@ pub fn online() -> Vec<u32> {
         })
 }
 
+/// Processeurs par cache L3 (CCD / cluster), dans l'ordre de la topologie. Chaque groupe
+/// n'apparaît qu'une fois, même quand ses numéros ne se suivent pas (0-7 et 16-23).
+#[must_use]
+pub fn l3_groups(topo: &[CpuInfo]) -> Vec<(Option<u32>, Vec<&CpuInfo>)> {
+    let mut groups: Vec<(Option<u32>, Vec<&CpuInfo>)> = Vec::new();
+    for cpu in topo {
+        if let Some((_, members)) = groups.iter_mut().find(|(g, _)| *g == cpu.l3_group) {
+            members.push(cpu);
+        } else {
+            groups.push((cpu.l3_group, vec![cpu]));
+        }
+    }
+    groups
+}
+
 /// Détecte la topologie.
 #[must_use]
 pub fn detect() -> Vec<CpuInfo> {
@@ -177,5 +192,23 @@ mod tests {
     fn cache_sizes() {
         assert_eq!(parse_cache_size("32768K"), Some(32768));
         assert_eq!(parse_cache_size("96M\n"), Some(98304));
+    }
+
+    #[test]
+    fn a_cache_group_split_by_smt_numbering_is_listed_once() {
+        let topo: Vec<CpuInfo> = [0, 1, 0, 1]
+            .into_iter()
+            .zip(0..)
+            .map(|(group, cpu)| CpuInfo {
+                l3_group: Some(group),
+                cpu,
+                ..detect().swap_remove(0)
+            })
+            .collect();
+        let groups: Vec<(Option<u32>, Vec<u32>)> = l3_groups(&topo)
+            .into_iter()
+            .map(|(g, cpus)| (g, cpus.iter().map(|c| c.cpu).collect()))
+            .collect();
+        assert_eq!(groups, [(Some(0), vec![0, 2]), (Some(1), vec![1, 3])]);
     }
 }

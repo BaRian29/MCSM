@@ -81,6 +81,13 @@ pub fn is_local_network(ip: std::net::IpAddr) -> bool {
     }
 }
 
+/// Taille maximale d'une requête Admin (fichiers de mods envoyés en base64).
+const MAX_REQUEST_LINE: u64 = 160 * 1024 * 1024;
+
+/// Champ `reason` d'un refus passager : le code est bon, mais pas d'ici ou pas maintenant. Un
+/// refus sans ce champ (code invalide, ou hôte plus ancien) est définitif.
+pub(crate) const REFUSED_FOR_NOW: &str = "for_now";
+
 /// Réglages côté hôte, stockés dans `config.toml` (section `[remote]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[expect(

@@ -28,6 +28,29 @@ pub(super) struct State {
     transfer: Option<Transfer>,
 }
 
+impl State {
+    /// État neuf pour un autre serveur, avec l'import ou l'export en cours.
+    pub(super) fn keep_transfer(&mut self) -> Self {
+        Self {
+            transfer: self.transfer.take(),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_transfer(ctx: &egui::Context) -> Self {
+        Self {
+            transfer: Some(Transfer::start(ctx, String::new(), |_| Ok(String::new()))),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) const fn transferring(&self) -> bool {
+        self.transfer.is_some()
+    }
+}
+
 struct NewForm {
     name: String,
     seed: String,
@@ -294,7 +317,7 @@ fn transfer_status(app: &mut App, ui: &mut egui::Ui) {
 fn import(app: &mut App, ctx: &egui::Context, s: &ServerSummary, path: PathBuf) {
     let target = app.target.clone();
     let server = s.id.0.clone();
-    let label = tr!("Import du monde", "Importing the world").to_owned();
+    let label = trf!("Import du monde ({})", "Importing the world ({})", s.name);
     app.server_view.worlds.transfer = Some(Transfer::start(ctx, label, move |progress| {
         let value = if target.is_remote() {
             let zipped;
@@ -336,7 +359,11 @@ fn import(app: &mut App, ctx: &egui::Context, s: &ServerSummary, path: PathBuf) 
 fn export(app: &mut App, ctx: &egui::Context, s: &ServerSummary, name: &str, dest: PathBuf) {
     let target = app.target.clone();
     let (server, name) = (s.id.0.clone(), name.to_owned());
-    let label = trf!("Export de « {name} »", "Exporting “{name}”");
+    let label = trf!(
+        "Export de « {name} » ({})",
+        "Exporting “{name}” ({})",
+        s.name
+    );
     app.server_view.worlds.transfer = Some(Transfer::start(ctx, label, move |progress| {
         let call = |req: &Request| target.call_long(req.clone());
         mcsm_core::transfer::download_world(&call, &server, &name, &dest, progress)?;
@@ -462,7 +489,7 @@ fn delete_dialog(app: &mut App, ctx: &egui::Context, s: &ServerSummary) {
         });
     match decision {
         Some(true) => {
-            app.target.spawn(Request::DeleteWorld {
+            app.spawn_job(Request::DeleteWorld {
                 server: s.id.0.clone(),
                 name,
             });
