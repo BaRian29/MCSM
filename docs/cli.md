@@ -98,7 +98,7 @@ mcsm backup policy survival --keep 10 --on-stop true
 - `create` works whether the server is running or not. `restore` needs a stopped server.
 - `restore` first saves the current state in a `…-pre-restore.zip` file. Restoring that file undoes the operation.
 - `policy`: `--keep` is the number of backups kept (0 = all), `--on-stop` backs up on every requested stop (`true` or `false`). An option you leave out keeps its setting.
-- **`delete` is immediate, without confirmation, even for a pinned backup.**
+- **`delete` is immediate, without confirmation.** A pinned backup is refused: unpin it first with `pin … --off`.
 
 ## Scheduled tasks
 
@@ -186,7 +186,7 @@ mcsm host status                                 # address, TLS fingerprint, rec
 | `mcsm host disable` | turn access off |
 | `mcsm host status` | show the settings and the last 10 connections |
 
-- Roles: `viewer` (look), `operator` (also start, stop, console, back up) and `admin` (everything). **Without `--role`, the code is Admin.** Details are in the [README](../README.md#roles).
+- Roles: `viewer` (look), `operator` (also start, stop, console, back up) and `admin` (everything). `--role` is required (up to 1.6.0, a code created without `--role` was Admin). Details are in the [README](../README.md#roles).
 - A code that is created, changed or revoked counts at once. The port, however, only opens when MCSM starts: after enabling access for the first time or changing `--bind`, restart the application or `mcsm-headless`.
 - `disable` refuses connections at once; the port closes on the next start.
 - Three permissions have no command: set them in **Settings → This PC as host**. Without an interface, stop `mcsm-headless`, edit `~/.config/mcsm/config.toml`, then start it again:

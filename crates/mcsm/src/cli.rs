@@ -122,6 +122,30 @@ pub fn backups(target: &Target, server: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `mcsm backup delete <serveur> <fichier>`
+///
+/// # Errors
+/// Erreur de connexion, serveur ou sauvegarde inconnus, sauvegarde épinglée.
+pub fn delete_backup(target: &Target, server: &str, file: &str) -> anyhow::Result<()> {
+    // Aucune confirmation ici, contrairement aux interfaces : l'épingle doit suffire à protéger.
+    let list: Vec<BackupInfo> = serde_json::from_value(target.call(&Request::ListBackups {
+        server: server.to_owned(),
+    })?)?;
+    if list.iter().any(|b| b.pinned && b.name == file) {
+        anyhow::bail!(trf!(
+            "{file} est épinglée : retire d'abord l'épingle avec `mcsm backup pin {server} {file} --off`",
+            "{file} is pinned: unpin it first with `mcsm backup pin {server} {file} --off`"
+        ));
+    }
+    simple(
+        target,
+        &Request::DeleteBackup {
+            server: server.to_owned(),
+            file: file.to_owned(),
+        },
+    )
+}
+
 /// Tâches planifiées actuelles d'un serveur.
 ///
 /// # Errors
@@ -844,5 +868,29 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let paths = Paths::rooted(root.path());
         assert!(host_role(&paths, "inconnu", Role::Viewer).is_err());
+    }
+
+    #[test]
+    fn a_pinned_backup_is_not_deleted_from_the_command_line() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(&root.path().join("mcsm"));
+        let dir = root.path().join("survie");
+        std::fs::create_dir_all(dir.join("world")).unwrap();
+        std::fs::write(dir.join("server.jar"), "jar").unwrap();
+        std::fs::write(dir.join("world/level.dat"), "monde").unwrap();
+        let manager = Manager::open(paths.clone()).unwrap();
+        let id = manager.import_existing(&dir, Some("Survie")).unwrap().id.0;
+        manager.backup(&id, &|_| {}).unwrap();
+        let file = manager.backups(&id).unwrap().remove(0).name;
+        manager.pin_backup(&id, &file, true).unwrap();
+        let target = Target::Local(paths);
+
+        assert!(delete_backup(&target, &id, &file).is_err());
+        assert_eq!(manager.backups(&id).unwrap().len(), 1);
+
+        // Désépinglée, elle se supprime comme les autres.
+        manager.pin_backup(&id, &file, false).unwrap();
+        delete_backup(&target, &id, &file).unwrap();
+        assert!(manager.backups(&id).unwrap().is_empty());
     }
 }

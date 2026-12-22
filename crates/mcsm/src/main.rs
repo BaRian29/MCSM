@@ -502,13 +502,7 @@ fn backup(target: &cli::Target, m: &ArgMatches) -> anyhow::Result<()> {
                 },
             },
         ),
-        Some(("delete", b)) => cli::simple(
-            target,
-            &Request::DeleteBackup {
-                server: arg(b, "server"),
-                file: arg(b, "file"),
-            },
-        ),
+        Some(("delete", b)) => cli::delete_backup(target, &arg(b, "server"), &arg(b, "file")),
         Some(("pin", b)) => cli::simple(
             target,
             &Request::PinBackup {
@@ -597,9 +591,10 @@ fn remote_cmd() -> Command {
 
 fn host_cmd() -> Command {
     let role = || {
-        Arg::new("role").long("role").default_value("admin").help(
-            tr!("viewer (lecture), operator (démarrer/arrêter, console, sauvegardes) ou admin (tout)", "viewer (read-only), operator (start/stop, console, backups) or admin (everything)"),
-        )
+        Arg::new("role").long("role").required(true).help(tr!(
+            "viewer (lecture), operator (démarrer/arrêter, console, sauvegardes) ou admin (tout)",
+            "viewer (read-only), operator (start/stop, console, backups) or admin (everything)"
+        ))
     };
     Command::new("host")
         .about(tr!(
@@ -815,5 +810,17 @@ fn main() -> anyhow::Result<()> {
             "sous-commande inconnue : {other}",
             "unknown subcommand: {other}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_access_code_needs_an_explicit_role() {
+        let parse = |args: &[&str]| cli().try_get_matches_from(args);
+        assert!(parse(&["mcsm", "host", "code", "--label", "PC"]).is_err());
+        assert!(parse(&["mcsm", "host", "code", "--label", "PC", "--role", "viewer"]).is_ok());
     }
 }

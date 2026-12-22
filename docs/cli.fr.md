@@ -98,7 +98,7 @@ mcsm backup policy survie --keep 10 --on-stop true
 - `create` fonctionne serveur allumé ou éteint. `restore` demande un serveur arrêté.
 - `restore` enregistre d'abord l'état actuel dans un fichier `…-pre-restore.zip`. Restaurer ce fichier annule l'opération.
 - `policy` : `--keep` est le nombre de sauvegardes gardées (0 = toutes), `--on-stop` sauvegarde à chaque arrêt demandé (`true` ou `false`). Une option absente garde son réglage.
-- **`delete` est immédiat, sans confirmation, même pour une sauvegarde épinglée.**
+- **`delete` est immédiat, sans confirmation.** Une sauvegarde épinglée est refusée : retire d'abord l'épingle avec `pin … --off`.
 
 ## Tâches planifiées
 
@@ -186,7 +186,7 @@ mcsm host status                                     # adresse, empreinte TLS, d
 | `mcsm host disable` | coupe l'accès |
 | `mcsm host status` | affiche les réglages et les 10 dernières connexions |
 
-- Rôles : `viewer` (consulter), `operator` (en plus : démarrer, arrêter, console, sauvegarder) et `admin` (tout). **Sans `--role`, le code est Admin.** Le détail est dans le [README](../README.fr.md#rôles).
+- Rôles : `viewer` (consulter), `operator` (en plus : démarrer, arrêter, console, sauvegarder) et `admin` (tout). `--role` est obligatoire (jusqu'à la 1.6.0, un code créé sans `--role` était Admin). Le détail est dans le [README](../README.fr.md#rôles).
 - Un code créé, changé ou révoqué compte tout de suite. En revanche, le port ne s'ouvre qu'au lancement de MCSM : après une première activation ou un changement de `--bind`, relance l'application ou `mcsm-headless`.
 - `disable` refuse les connexions tout de suite ; le port se ferme au prochain lancement.
 - Trois autorisations n'ont pas de commande : elles se règlent dans **Paramètres → Ce PC comme hôte**. Sans interface, arrête `mcsm-headless`, modifie `~/.config/mcsm/config.toml`, puis relance-le :
