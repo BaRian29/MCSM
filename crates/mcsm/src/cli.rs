@@ -400,8 +400,7 @@ pub fn remote_pair(
     }
     let profile = remote::Client::pair(name.unwrap_or_default(), address, code, Some(&fp))?;
     let mut profiles = Profiles::load(paths)?;
-    let saved = profile.name.clone();
-    profiles.upsert(profile);
+    let saved = profiles.upsert(profile);
     profiles.save(paths)?;
     let role = profiles
         .get(&saved)
@@ -668,7 +667,16 @@ pub fn host_revoke(paths: &Paths, id: Option<&str>) -> anyhow::Result<()> {
 /// Configuration illisible ou rôle inconnu.
 pub fn host_role(paths: &Paths, id: &str, role: Role) -> anyhow::Result<()> {
     let manager = Manager::open(paths.clone())?;
-    manager.update_global(|g| g.remote.set_role(id, role))?;
+    let mut known = false;
+    manager.update_global(|g| {
+        known = g.remote.active_codes().iter().any(|c| c.id == id);
+        g.remote.set_role(id, role);
+    })?;
+    anyhow::ensure!(
+        known,
+        "{}",
+        trf!("code inconnu : {id}", "unknown code: {id}")
+    );
     note(paths, "set_code_role", &format!("{id} → {}", role.label()));
     host_codes(paths)
 }
@@ -829,5 +837,12 @@ mod tests {
             normalize_fingerprint("c39d 6010-11eb"),
             normalize_fingerprint("C39D601011EB")
         );
+    }
+
+    #[test]
+    fn an_unknown_code_is_reported_when_changing_its_role() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(root.path());
+        assert!(host_role(&paths, "inconnu", Role::Viewer).is_err());
     }
 }

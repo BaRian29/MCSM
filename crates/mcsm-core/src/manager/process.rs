@@ -3,6 +3,7 @@
 use crate::{tr, trf};
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,8 @@ const FILES_POLL: Duration = Duration::from_millis(200);
 /// Longueur maximale d'une ligne de console gardée : un serveur (ou un mod) qui écrit des
 /// centaines de Mio sans retour à la ligne ne doit pas faire exploser la mémoire de MCSM.
 const MAX_LINE: usize = 32 * 1024;
+/// Commande console la plus longue : tient dans le tube vers le serveur (64 Kio sous Linux).
+const MAX_COMMAND: usize = 32 * 1024;
 
 /// Lit une ligne dans `buf`, en n'en gardant que `max` octets (le reste est lu puis jeté).
 /// `Ok(None)` : fin du flux ; `Ok(Some(true))` : ligne tronquée.
@@ -179,7 +182,7 @@ impl Manager {
     }
 
     /// Attend la fin d'une sauvegarde (ou d'une autre opération sur les fichiers) du serveur.
-    fn wait_files_free(&self, id: &ServerId) {
+    pub(super) fn wait_files_free(&self, id: &ServerId) {
         while self.backup_running(id) {
             std::thread::sleep(FILES_POLL);
         }
@@ -241,6 +244,17 @@ impl Manager {
         let mut guard = lock(&rt);
         if guard.state.is_alive() {
             return Err(Error::AlreadyRunning(entry.config.name));
+        }
+        // Lu sous ce verrou : `shutdown_all` lève le drapeau avant de le prendre pour lister les
+        // serveurs, et voit donc tout serveur lancé juste avant.
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(Error::Invalid(
+                tr!(
+                    "MCSM se ferme : démarrage annulé",
+                    "MCSM is closing: start cancelled"
+                )
+                .into(),
+            ));
         }
         // Horizon : `server.toml` a pu être modifié depuis (à la main, par les outils de
         // fichiers) ; ce que MCSM gère (programme lancé, panneau, API, sauvegardes et
@@ -512,6 +526,14 @@ impl Manager {
                 u32::from(bad)
             )));
         }
+        // Un serveur qui ne lit pas sa console (démarrage, gel) laisse le tube se remplir. Une
+        // commande plus grande que le tube bloquerait MCSM, verrou du serveur en main.
+        if command.len() > MAX_COMMAND {
+            return Err(Error::Invalid(trf!(
+                "commande trop longue (au plus {MAX_COMMAND} octets)",
+                "command too long (at most {MAX_COMMAND} bytes)"
+            )));
+        }
         let rt = self.runtime(&id);
         let mut guard = lock(&rt);
         if !guard.state.is_alive() {
@@ -600,7 +622,11 @@ impl Manager {
 
     /// Arrête proprement tous les serveurs (fermeture de l'application), puis laisse finir les
     /// sauvegardes et les tâches en cours (`timeout` au plus pour chaque étape).
+    ///
+    /// Plus aucun serveur ne démarre ensuite : un redémarrage en cours (à la main, planifié ou
+    /// après un crash) relancerait sinon un serveur que MCSM laisserait derrière lui.
     pub fn shutdown_all(&self, timeout: Duration) {
+        self.closing.store(true, Ordering::SeqCst);
         let alive: Vec<ServerId> = lock(&self.registry)
             .iter()
             .map(|(id, _)| id.clone())
@@ -939,5 +965,25 @@ mod tests {
         assert_eq!(buf, b"BBBBBBBBBB");
         buf.clear();
         assert_eq!(read_capped(&mut reader, &mut buf, 1024).unwrap(), None);
+    }
+
+    /// Une commande plus grande que le tube bloquait MCSM tant que le serveur ne lisait pas.
+    #[test]
+    fn a_huge_command_never_blocks_on_a_frozen_server() {
+        use std::os::fd::OwnedFd;
+        let (_root, m, _dir) = super::super::tests::test_server();
+        let rt = m.runtime(&ServerId::from("test"));
+        let (reader, writer) = std::io::pipe().unwrap();
+        lock(&rt).state = RunState::Running;
+        lock(&rt).stdin = Some(OwnedFd::from(writer).into());
+        let (done, result) = std::sync::mpsc::channel();
+        let sender = Arc::clone(&m);
+        std::thread::spawn(move || {
+            let sent = sender.send_command("test", &"a".repeat(200 * 1024));
+            done.send(sent.is_err()).unwrap();
+        });
+        let refused = result.recv_timeout(Duration::from_secs(5));
+        drop(reader);
+        assert_eq!(refused, Ok(true), "commande bloquée ou acceptée");
     }
 }

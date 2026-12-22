@@ -1,14 +1,14 @@
 //! Client Modrinth : recherche et installation de mods/plugins (avec dépendances) et de modpacks.
 
 use crate::trf;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, IoContext, Result};
 use crate::http::{self, Checksum, urlencode};
-use crate::mod_updates::already_installed;
+use crate::mod_updates::{Present, already_installed, installed_on_modrinth};
 
 pub(crate) const API: &str = "https://api.modrinth.com/v2";
 
@@ -228,6 +228,7 @@ pub fn install(
         },
         seen: BTreeSet::new(),
         pending: Vec::new(),
+        present: installed_on_modrinth(target_dir)?,
     };
     installer.install(project)
 }
@@ -263,6 +264,7 @@ pub(crate) fn install_dependencies(
         },
         seen: BTreeSet::from([owner.to_owned()]),
         pending: Vec::new(),
+        present: installed_on_modrinth(target_dir)?,
     }
     .install_all(projects)
 }
@@ -277,19 +279,21 @@ struct Installer<'a, F> {
     download: &'a dyn Fn(&VersionFile, &Path) -> Result<()>,
     seen: BTreeSet<String>,
     pending: Vec<VersionFile>,
+    /// Projets déjà dans le dossier, dans n'importe quelle version.
+    present: BTreeMap<String, Present>,
 }
 
 impl<F: Fn(&str, Option<&str>) -> Result<Version>> Installer<'_, F> {
     fn install(mut self, project: &str) -> Result<Vec<String>> {
         // Résoudre toute la chaîne avant d'entamer les téléchargements.
-        self.plan(project, None)?;
+        self.plan(project, None, true)?;
         self.commit()
     }
 
     fn install_all(mut self, projects: &[String]) -> Result<Vec<String>> {
         for project in projects {
             if !self.seen.contains(project) {
-                self.plan(project, None)?;
+                self.plan(project, None, false)?;
             }
         }
         self.commit()
@@ -327,7 +331,7 @@ impl<F: Fn(&str, Option<&str>) -> Result<Version>> Installer<'_, F> {
         Ok(installed)
     }
 
-    fn plan(&mut self, project: &str, version_id: Option<&str>) -> Result<()> {
+    fn plan(&mut self, project: &str, version_id: Option<&str>, requested: bool) -> Result<()> {
         let version = (self.resolve)(project, version_id)?;
         if !self.seen.insert(version.project_id.clone()) {
             return Ok(());
@@ -356,14 +360,38 @@ impl<F: Fn(&str, Option<&str>) -> Result<Version>> Installer<'_, F> {
             )));
         }
         // Ne pas activer un mod si l'une de ses dépendances est désactivée.
-        let present = already_installed(self.dir, file)?;
+        let present = match (
+            self.present.get(&version.project_id),
+            already_installed(self.dir, file),
+        ) {
+            (Some(other), _) if !other.enabled => {
+                return Err(Error::Invalid(trf!(
+                    "Active d'abord « {} »",
+                    "Enable “{}” first",
+                    other.name
+                )));
+            }
+            // Une autre version est là : jamais deux JAR du même mod (Forge et NeoForge
+            // refusent alors de démarrer).
+            (Some(other), Ok(false) | Err(_)) => {
+                if requested {
+                    return Err(Error::Invalid(trf!(
+                        "déjà installé dans une autre version (« {} ») : mets-le à jour depuis la liste",
+                        "already installed in another version (“{}”): update it from the list",
+                        other.name
+                    )));
+                }
+                return Ok(());
+            }
+            (_, result) => result?,
+        };
         version
             .dependencies
             .iter()
             .filter(|d| d.dependency_type == "required")
             .try_for_each(|dep| match (&dep.project_id, &dep.version_id) {
-                (_, Some(vid)) => self.plan("", Some(vid)),
-                (Some(pid), None) if !self.seen.contains(pid) => self.plan(pid, None),
+                (_, Some(vid)) => self.plan("", Some(vid), false),
+                (Some(pid), None) if !self.seen.contains(pid) => self.plan(pid, None, false),
                 _ => Ok(()),
             })?;
         if !present {
@@ -438,6 +466,7 @@ mod tests {
             download,
             seen: BTreeSet::new(),
             pending: Vec::new(),
+            present: BTreeMap::new(),
         }
         .install("parent")
     }
@@ -477,6 +506,7 @@ mod tests {
             },
             seen: BTreeSet::from(["owner".to_owned()]),
             pending: Vec::new(),
+            present: BTreeMap::new(),
         };
         let added = installer
             .install_all(&["api".to_owned(), "owner".to_owned()])
@@ -610,5 +640,69 @@ mod tests {
         assert!(!allowed_download(
             "https://cdn.modrinth.com@evil.example/x.jar"
         ));
+    }
+
+    #[test]
+    fn a_mod_present_in_another_version_is_never_doubled() {
+        use sha2::{Digest as _, Sha512};
+        let version = |id: &str, tag: &str, deps: &[&str]| -> Version {
+            let deps: Vec<_> = deps
+                .iter()
+                .map(|d| serde_json::json!({"dependency_type": "required", "project_id": d}))
+                .collect();
+            serde_json::from_value(serde_json::json!({
+                "id": format!("{id}{tag}"), "project_id": id, "name": id, "version_number": tag,
+                "dependencies": deps,
+                "files": [{
+                    "filename": format!("{id}-{tag}.jar"),
+                    "url": "https://cdn.modrinth.com/test.jar",
+                    "hashes": {
+                        "sha512": http::to_hex(&Sha512::digest(format!("{id}-{tag}"))),
+                        "sha1": "unused"
+                    }
+                }]
+            }))
+            .unwrap()
+        };
+        let root = tempfile::tempdir().unwrap();
+        // « lib » est là en version 1 ; Modrinth propose la 2.
+        std::fs::write(root.path().join("lib-1.jar"), "lib-1").unwrap();
+        let install = |project: &str| {
+            let present = crate::mod_updates::installed_projects(root.path(), |query| {
+                let hash = http::to_hex(&Sha512::digest("lib-1"));
+                assert_eq!(query["hashes"], serde_json::json!([hash]));
+                Ok([(hash, version("lib", "1", &[]))].into())
+            })
+            .unwrap();
+            Installer {
+                dir: root.path(),
+                resolve: |id: &str, _: Option<&str>| {
+                    Ok(version(
+                        id,
+                        "2",
+                        if id == "parent" { &["lib"] } else { &[] },
+                    ))
+                },
+                download: &|file: &VersionFile, dest: &Path| {
+                    std::fs::write(dest, file.filename.trim_end_matches(".jar")).at(dest)
+                },
+                seen: BTreeSet::new(),
+                pending: Vec::new(),
+                present,
+            }
+            .install(project)
+        };
+        let refused = install("lib").unwrap_err().to_string();
+        assert!(refused.contains("lib-1.jar"), "{refused}");
+        assert!(!root.path().join("lib-2.jar").exists());
+        assert_eq!(install("parent").unwrap(), ["parent-2.jar"]);
+        // Désactivée, la dépendance doit d'abord être réactivée.
+        std::fs::remove_file(root.path().join("parent-2.jar")).unwrap();
+        std::fs::rename(
+            root.path().join("lib-1.jar"),
+            root.path().join("lib-1.jar.disabled"),
+        )
+        .unwrap();
+        assert!(install("parent").is_err());
     }
 }

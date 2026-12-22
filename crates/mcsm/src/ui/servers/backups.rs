@@ -29,7 +29,7 @@ pub(super) fn backups(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
             .clicked()
         {
             let id = s.id.0.clone();
-            app.target.spawn(Request::Backup { server: id });
+            app.spawn_job(Request::Backup { server: id });
         }
         if let Some(dir) = app.target.local_backups_dir(&s.id.0)
             && ui
@@ -312,7 +312,7 @@ fn restore_dialog(app: &mut App, ctx: &egui::Context, s: &ServerSummary) {
     app.server_view.confirm_restore = Some((file.clone(), scope));
     match decision {
         Some(true) => {
-            app.target.spawn(Request::RestoreBackup {
+            app.spawn_job(Request::RestoreBackup {
                 server: s.id.0.clone(),
                 file: file.clone(),
                 scope,

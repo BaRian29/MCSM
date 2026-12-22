@@ -396,12 +396,13 @@ impl App {
         });
     }
 
-    /// Affiche le résultat d'une action rapide.
-    /// Force le rechargement du détail, du contenu et du formulaire du serveur affiché.
+    /// Force le rechargement du détail et du contenu du serveur affiché. Le formulaire de
+    /// configuration reste : il peut contenir des changements pas encore enregistrés.
     fn server_view_invalidate(&mut self) {
-        self.server_view.invalidate();
+        self.server_view.invalidate_data();
     }
 
+    /// Affiche le résultat d'une action rapide.
     fn report<T>(&mut self, ok: &str, result: mcsm_core::Result<T>) {
         match result {
             Ok(_) => self.toast(ok),
@@ -702,6 +703,9 @@ impl eframe::App for App {
         }
         self.refresh(false);
         self.poll_actions(&ctx);
+        if self.page != Page::Settings {
+            settings::save_claude_model(self);
+        }
         self.top_bar(ui);
         self.bottom_bar(ui);
         match self.page {

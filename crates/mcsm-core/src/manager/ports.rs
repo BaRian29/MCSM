@@ -244,6 +244,16 @@ impl Manager {
         }
         drop(registry);
         let port = self.free_port(false);
+        if matches!(entry.config.launch, crate::model::Launch::Horizon { .. }) {
+            // Directement dans `server.toml` : le programme d'Horizon peut manquer.
+            super::migration::set_port(&mut entry.clone(), port)?;
+            self.edit_config(id, |config| {
+                config.launch = crate::model::Launch::Horizon { port };
+                Ok(())
+            })?;
+            self.notify();
+            return Ok(());
+        }
         self.set_properties(&id.0, &[("server-port".to_owned(), port.to_string())])
     }
 }

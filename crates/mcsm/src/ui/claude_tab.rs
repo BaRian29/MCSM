@@ -13,6 +13,7 @@ enum Item {
     User(String),
     Assistant(String),
     Tool {
+        id: String,
         name: String,
         input: String,
         result: Option<(bool, String)>,
@@ -27,6 +28,9 @@ pub struct ClaudeTab {
     items: Vec<Item>,
     input: String,
     session: Option<String>,
+    /// Faux : la cible a changé depuis le dernier envoi, la conversation en cours ne doit pas
+    /// continuer sur le nouvel hôte.
+    keep_session: bool,
     run: Option<claude::Run>,
     include_server: bool,
     total_cost: f64,
@@ -36,6 +40,7 @@ impl ClaudeTab {
     /// Nouvelle conversation après un changement de cible.
     pub fn on_target_change(&mut self, label: &str) {
         self.session = None;
+        self.keep_session = false;
         if !self.items.is_empty() {
             self.items.push(Item::Info(trf!(
                 "Cible : {label} — nouvelle conversation.",
@@ -46,16 +51,19 @@ impl ClaudeTab {
 
     fn apply(&mut self, ev: Event) {
         match ev {
-            Event::Session(id) => self.session = Some(id),
+            Event::Session(id) => self.session = self.keep_session.then_some(id),
             Event::Text(t) => self.items.push(Item::Assistant(t)),
-            Event::ToolUse { name, input } => self.items.push(Item::Tool {
+            Event::ToolUse { id, name, input } => self.items.push(Item::Tool {
+                id,
                 name: name.strip_prefix(TOOL_PREFIX).unwrap_or(&name).to_owned(),
                 input,
                 result: None,
             }),
-            Event::ToolResult { is_error, text } => {
+            Event::ToolResult { id, is_error, text } => {
                 let pending = self.items.iter_mut().rev().find_map(|item| match item {
-                    Item::Tool { result, .. } if result.is_none() => Some(result),
+                    Item::Tool {
+                        id: tool, result, ..
+                    } if *tool == id && result.is_none() => Some(result),
                     Item::Tool { .. }
                     | Item::User(_)
                     | Item::Assistant(_)
@@ -82,6 +90,7 @@ impl ClaudeTab {
             items: Vec::new(),
             input: String::new(),
             session: None,
+            keep_session: true,
             run: None,
             include_server: true,
             total_cost: 0.0,
@@ -176,6 +185,7 @@ fn send(app: &mut App, ctx: &egui::Context, prompt: String) {
         Ok(run) => {
             app.claude.items.push(Item::User(prompt));
             app.claude.run = Some(run);
+            app.claude.keep_session = true;
         }
         Err(e) => app.claude.items.push(Item::Error(trf!(
             "Impossible de lancer claude : {e}",
@@ -360,6 +370,7 @@ fn bubble(ui: &mut egui::Ui, item: &Item) {
                     name,
                     input,
                     result,
+                    ..
                 } => {
                     let status = match result {
                         None => "…",
@@ -478,5 +489,38 @@ mod tests {
             tab_mcp_args(Some("salon"), true, false, true),
             ["mcp", "--redact", "--lock-config", "--remote", "salon"]
         );
+    }
+
+    /// Deux outils lancés ensemble : le premier résultat allait au dernier outil.
+    #[test]
+    fn each_result_goes_to_its_own_tool() {
+        let mut tab = ClaudeTab::new();
+        for line in [
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"un","input":{}},{"type":"tool_use","id":"b","name":"deux","input":{}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"pour un"}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":"pour deux"}]}}"#,
+        ] {
+            for event in claude::parse_line(line) {
+                tab.apply(event);
+            }
+        }
+        for item in &tab.items {
+            let Item::Tool { name, result, .. } = item else {
+                panic!("outil attendu");
+            };
+            assert_eq!(result.as_ref().unwrap().1, format!("pour {name}"));
+        }
+    }
+
+    /// L'événement de session d'un message envoyé avant le changement d'hôte arrivait après :
+    /// la conversation de l'ancien hôte continuait sur le nouveau.
+    #[test]
+    fn a_late_session_never_follows_to_another_host() {
+        let mut tab = ClaudeTab::new();
+        tab.apply(Event::Session("un".into()));
+        assert_eq!(tab.session.as_deref(), Some("un"));
+        tab.on_target_change("salon");
+        tab.apply(Event::Session("un".into()));
+        assert_eq!(tab.session, None);
     }
 }

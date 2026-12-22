@@ -45,7 +45,7 @@ jobs:
 
       - name: Clippy et tests (application PC et cœur)
         run: |
-          cargo clippy -p mcsm -p mcsm-core --all-targets -- -D warnings
+          cargo clippy -p mcsm -p mcsm-core --all-targets --locked -- -D warnings
           cargo test -p mcsm -p mcsm-core --locked
 
       - name: Compilation

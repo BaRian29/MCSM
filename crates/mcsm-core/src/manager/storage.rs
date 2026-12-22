@@ -153,7 +153,10 @@ impl Manager {
     pub fn write_file(&self, key: &str, path: &str, content: &str) -> Result<files::Written> {
         let edit = self.reserve_file_write(key, path)?;
         let (root, history) = self.file_roots(key)?;
+        // Lire, modifier, écrire : un client à la fois, sinon l'un efface le travail de l'autre.
+        let turn = lock(&self.config_writes);
         let written = hide_paths(path, files::write(&root, &history, path, content))?;
+        drop(turn);
         drop(edit);
         self.notify();
         Ok(written)
@@ -166,7 +169,9 @@ impl Manager {
     pub fn edit_file(&self, key: &str, path: &str, old: &str, new: &str) -> Result<files::Written> {
         let edit = self.reserve_file_write(key, path)?;
         let (root, history) = self.file_roots(key)?;
+        let turn = lock(&self.config_writes);
         let written = hide_paths(path, files::edit(&root, &history, path, old, new))?;
+        drop(turn);
         drop(edit);
         self.notify();
         Ok(written)
@@ -208,12 +213,21 @@ impl Manager {
         if !survey.links.is_empty() {
             self.warn_skipped_links(&id, &survey.links, step);
         }
+        let running = self.state(&id).is_alive();
         let live = self.pause_saving(key, &id, &entry, step);
         step(tr!("Compression", "Compressing"));
-        let result = backup::create(&entry.dir, &dest, &id.0);
-        if result.is_ok() {
+        let mut result = backup::create(&entry.dir, &dest, &id.0);
+        if let Ok(mixed) = &result
+            && running
+            && self.state(&id) != RunState::Running
+        {
+            result = Ok(self.backup_again(&id, &entry, &dest, mixed, step));
+        }
+        if let Ok(new) = &result {
             let pins = lock(&self.pins);
-            let removed = backup::prune(&dest, &id.0, entry.config.backup.keep);
+            // Jamais celle qui vient d'être faite : au passage à l'heure d'hiver, son nom (heure
+            // locale) peut la faire passer pour la plus ancienne.
+            let removed = backup::prune_except(&dest, &id.0, entry.config.backup.keep, Some(new));
             drop(pins);
             if !removed.is_empty() {
                 step(&trf!(
@@ -227,6 +241,59 @@ impl Manager {
             self.resume_saving(key, step);
         }
         result
+    }
+
+    /// Le serveur s'est arrêté pendant la copie `mixed` : elle mélange le monde d'avant et celui
+    /// enregistré à l'arrêt. Elle est refaite, puis supprimée. Sans nouvelle copie possible,
+    /// elle est gardée, avec un avertissement.
+    fn backup_again(
+        &self,
+        id: &ServerId,
+        entry: &crate::registry::Entry,
+        dest: &Path,
+        mixed: &Path,
+        step: &dyn Fn(&str),
+    ) -> PathBuf {
+        step(tr!(
+            "Le serveur s'est arrêté pendant la copie : nouvelle copie",
+            "The server stopped during the copy: copying again"
+        ));
+        let again = self
+            .wait_steady(id, entry, step)
+            .and_then(|()| backup::survey(&entry.dir, dest))
+            .and_then(|survey| ensure_room(crate::metrics::disk_free(dest), survey.bytes))
+            .and_then(|()| backup::create(&entry.dir, dest, &id.0));
+        match again {
+            Ok(file) => {
+                crate::fsutil::remove_leftover(mixed);
+                file
+            }
+            Err(e) => {
+                step(&trf!(
+                    "⚠ nouvelle copie impossible ({e}) : la sauvegarde peut être incohérente",
+                    "⚠ could not copy again ({e}): the backup may be inconsistent"
+                ));
+                mixed.to_path_buf()
+            }
+        }
+    }
+
+    /// Refuse une copie (export, duplication) pendant laquelle le serveur s'est arrêté : elle
+    /// mélange le monde d'avant et celui enregistré à l'arrêt. `running` : en marche au début.
+    pub(super) fn ensure_not_stopped_during(
+        &self,
+        running: bool,
+        id: &ServerId,
+        entry: &crate::registry::Entry,
+    ) -> Result<()> {
+        if running && self.state(id) != RunState::Running {
+            return Err(Error::Invalid(trf!(
+                "« {} » s'est arrêté pendant la copie : recommence",
+                "“{}” stopped during the copy: try again",
+                entry.config.name
+            )));
+        }
+        Ok(())
     }
 
     /// Serveur Minecraft en marche : écrit le monde sur le disque et suspend l'écriture
@@ -346,6 +413,13 @@ impl Manager {
 
     /// Rend au serveur l'écriture automatique du monde après [`Self::pause_saving`].
     pub(super) fn resume_saving(&self, key: &str, step: &dyn Fn(&str)) {
+        // Arrêté pendant la copie : plus rien à rétablir, un prochain démarrage repart à neuf.
+        if self
+            .entry(key)
+            .is_ok_and(|(id, _)| self.state(&id) != RunState::Running)
+        {
+            return;
+        }
         if let Err(e) = self.send_command(key, "save-on") {
             // Sans `save-on`, le serveur cesserait d'enregistrer le monde : à signaler.
             step(&trf!(
@@ -389,6 +463,8 @@ impl Manager {
         rt: &std::sync::Mutex<super::runtime::Runtime>,
     ) {
         use crate::model::Stream;
+        // Arrêté pendant une sauvegarde : elle se refait d'elle-même après l'arrêt.
+        self.wait_files_free(id);
         if self
             .last_backup_age(&id.0)
             .is_some_and(|age| age < ON_STOP_MIN_INTERVAL)
@@ -519,6 +595,12 @@ impl Manager {
         // et les autres réglages gérés par MCSM ne doivent jamais en dépendre.
         if worlds.is_none() && matches!(entry.config.flavor, crate::model::Flavor::Horizon { .. }) {
             crate::horizon::apply_managed_settings(&entry.dir)?;
+            // Le port de la sauvegarde ne doit pas remplacer celui réservé par MCSM.
+            if let Some(port) = entry.config.launch.port()
+                && let Err(e) = super::migration::set_port(&mut entry.clone(), port)
+            {
+                step(&trf!("⚠ Port non vérifié : {e}", "⚠ Port not checked: {e}"));
+            }
         }
         if worlds.is_none()
             && let Err(e) = self.reconcile_mod_history(&entry)
@@ -596,7 +678,7 @@ impl Manager {
 
 /// Refuse une sauvegarde qui laisserait moins de 2 Gio libres. `needed` est la taille des
 /// fichiers à copier : un monde est déjà compressé, l'archive fait presque la même taille.
-fn ensure_room(free: Option<u64>, needed: u64) -> Result<()> {
+pub(super) fn ensure_room(free: Option<u64>, needed: u64) -> Result<()> {
     if free.is_some_and(|free| free.saturating_sub(needed) < MIN_FREE_FOR_BACKUP) {
         return Err(Error::Invalid(trf!(
             "place insuffisante : la sauvegarde demande jusqu'à {} et doit laisser 2 Gio libres (libère de la place ou supprime d'anciennes sauvegardes)",
@@ -1218,5 +1300,212 @@ pub(super) mod tests {
         drop(busy);
         m.start("test").unwrap();
         m.kill("test").unwrap();
+    }
+
+    /// Remplace le faux Java : `on_stop` est exécuté à la commande `stop`.
+    fn fake_java_stopping(m: &Manager, dir: &Path, on_stop: &str) {
+        fake_java(m, dir);
+        write(
+            dir,
+            "fake-java.sh",
+            &format!(
+                "#!/bin/sh\necho 'Done (0.1s)! For help, type \"help\"'\nwhile read l; do case \"$l\" in stop) {on_stop}; exit 0;; save-all*) echo '[Server thread/INFO]: Saved the game';; esac; done\n"
+            ),
+        );
+    }
+
+    /// Fermer MCSM pendant un redémarrage relançait le serveur derrière son dos.
+    #[test]
+    fn closing_during_a_restart_leaves_no_server_behind() {
+        let (_root, m, dir) = test_server();
+        fake_java_stopping(&m, &dir, "sleep 1");
+        m.start("test").unwrap();
+        m.wait_ready("test", Duration::from_secs(10)).unwrap();
+        let other = std::sync::Arc::clone(&m);
+        let restart = std::thread::spawn(move || other.restart("test"));
+        std::thread::sleep(Duration::from_millis(300));
+        m.shutdown_all(Duration::from_secs(20));
+        let restarted = restart.join().unwrap();
+        let running = m.running_count();
+        let _ = m.kill("test");
+        assert_eq!(running, 0, "serveur relancé pendant la fermeture");
+        assert!(restarted.is_err());
+    }
+
+    /// Arrêté pendant la copie, le serveur enregistre son monde : l'archive mélangeait les deux.
+    #[test]
+    fn a_stop_during_a_backup_never_leaves_a_mixed_archive() {
+        use std::io::Read as _;
+        let (_root, m, dir) = test_server();
+        fake_java_stopping(
+            &m,
+            &dir,
+            "echo neuf > world/aa.dat; echo neuf > world/zz.dat",
+        );
+        write(&dir, "world/aa.dat", "vieux\n");
+        let mut x = 1_u64;
+        let noise: Vec<u8> = (0..30_000_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x.to_le_bytes()[0]
+            })
+            .collect();
+        for i in 0..4 {
+            std::fs::write(dir.join(format!("world/m{i}.dat")), &noise).unwrap();
+        }
+        write(&dir, "world/zz.dat", "vieux\n");
+        m.start("test").unwrap();
+        m.wait_ready("test", Duration::from_secs(10)).unwrap();
+        let stopper = std::cell::RefCell::new(None);
+        let file = m
+            .backup("test", &|step| {
+                if step == tr!("Compression", "Compressing") {
+                    let m = std::sync::Arc::clone(&m);
+                    stopper.replace(Some(std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(150));
+                        m.stop("test").unwrap();
+                    })));
+                }
+            })
+            .unwrap();
+        stopper.take().unwrap().join().unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&file).unwrap()).unwrap();
+        for name in ["world/aa.dat", "world/zz.dat"] {
+            let mut text = String::new();
+            zip.by_name(name)
+                .unwrap()
+                .read_to_string(&mut text)
+                .unwrap();
+            assert_eq!(text, "neuf\n", "{name}");
+        }
+        assert_eq!(m.backups("test").unwrap().len(), 1, "copie mélangée gardée");
+    }
+
+    /// Au passage à l'heure d'hiver, la sauvegarde toute neuve porte un nom plus ancien.
+    #[test]
+    fn a_new_backup_survives_a_clock_going_back() {
+        let (_root, m, _dir) = test_server();
+        m.set_backup_policy("test", Some(1), None).unwrap();
+        let first = m.backup("test", &no_steps).unwrap();
+        std::fs::rename(&first, first.with_file_name("test-20991025-025500.zip")).unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        let new = m.backup("test", &no_steps).unwrap();
+        assert!(new.exists(), "la nouvelle sauvegarde a été supprimée");
+    }
+
+    /// Le port changeait par `server-port`, qu'Horizon n'a pas : erreur au démarrage.
+    #[test]
+    fn a_taken_horizon_port_is_changed_in_its_own_file() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::Paths::rooted(root.path());
+        for name in ["ha", "hb"] {
+            let dir = paths.servers_dir.join(name);
+            write(
+                &dir,
+                crate::horizon::SETTINGS_FILE,
+                "[server]\nport = 25987\n",
+            );
+            let config = crate::horizon::initial_config(name, "nightly-x", 25987);
+            crate::registry::save_config(&dir, &config).unwrap();
+        }
+        let m = Manager::load(paths).unwrap();
+        let (id, entry) = m.entry("hb").unwrap();
+        m.reassign_port_if_taken(&id, &entry).unwrap();
+        let (_, entry) = m.entry("hb").unwrap();
+        let port = entry.config.launch.port().unwrap();
+        assert_ne!(port, 25987);
+        let text = read(&entry.dir, crate::horizon::SETTINGS_FILE).unwrap();
+        assert!(text.contains(&port.to_string()), "{text}");
+    }
+
+    #[test]
+    fn restoring_a_horizon_backup_keeps_the_current_port() {
+        let (_root, m, dir) = test_server();
+        let config = crate::horizon::initial_config("Hz", "nightly-x", 25565);
+        crate::registry::save_config(&dir, &config).unwrap();
+        m.rescan();
+        write(
+            &dir,
+            crate::horizon::SETTINGS_FILE,
+            "[server]\nport = 25565\n",
+        );
+        let backup = m.backup("test", &no_steps).unwrap();
+        // Port changé depuis la sauvegarde.
+        let (_, mut entry) = m.entry("test").unwrap();
+        crate::manager::migration::set_port(&mut entry, 25990).unwrap();
+        crate::registry::save_config(&dir, &entry.config).unwrap();
+        m.rescan();
+        let name = backup.file_name().unwrap().to_str().unwrap();
+        m.restore_backup("test", name, RestoreScope::All, &no_steps)
+            .unwrap();
+        let port = m.entry("test").unwrap().1.config.launch.port().unwrap();
+        let text = read(&dir, crate::horizon::SETTINGS_FILE).unwrap();
+        assert!(text.contains(&port.to_string()), "{port} absent de {text}");
+    }
+
+    /// Un serveur qui s'arrête pendant la copie donne un monde à moitié ancien : refusé.
+    #[test]
+    fn a_stop_during_an_export_or_a_copy_is_reported() {
+        let (_root, m, dir) = test_server();
+        fake_java_stopping(&m, &dir, "true");
+        write(&dir, "world/level.dat", "x");
+        let stop_at = |wanted: &'static str| {
+            let m = std::sync::Arc::clone(&m);
+            move |step: &str| {
+                if step.starts_with(wanted) {
+                    m.stop("test").unwrap();
+                    assert!(wait_for(|| m.running_count() == 0));
+                }
+            }
+        };
+        let start = || {
+            m.start("test").unwrap();
+            m.wait_ready("test", Duration::from_secs(10)).unwrap();
+        };
+        start();
+        let export = m.export_world(
+            "test",
+            "world",
+            &stop_at(tr!("Compression du monde", "Compressing the world")),
+        );
+        assert!(export.is_err(), "export incohérent accepté");
+        start();
+        let copy = m.duplicate(
+            "test",
+            "copie",
+            false,
+            &stop_at(tr!("Copie des fichiers", "Copying files")),
+        );
+        assert!(copy.is_err(), "copie incohérente acceptée");
+        assert_eq!(m.list().len(), 1);
+    }
+
+    /// Deux clients qui modifiaient le même fichier en même temps : un changement disparaissait.
+    #[test]
+    fn simultaneous_edits_of_one_file_are_all_kept() {
+        let (_root, m, dir) = crate::manager::tests::test_server();
+        let names: Vec<String> = (10..26).map(|n| format!("clef{n}")).collect();
+        let lines: Vec<String> = names.iter().map(|n| format!("{n}=non")).collect();
+        std::fs::write(dir.join("a.yml"), lines.join("\n")).unwrap();
+        let start = std::sync::Barrier::new(names.len());
+        std::thread::scope(|scope| {
+            for name in &names {
+                let (m, start) = (&m, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    m.edit_file(
+                        "test",
+                        "a.yml",
+                        &format!("{name}=non"),
+                        &format!("{name}=oui"),
+                    )
+                    .unwrap();
+                });
+            }
+        });
+        let text = std::fs::read_to_string(dir.join("a.yml")).unwrap();
+        assert!(!text.contains("=non"), "{text}");
     }
 }

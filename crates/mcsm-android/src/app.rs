@@ -245,11 +245,12 @@ impl App {
                 }
                 self.screen = Screen::Session(session);
             }
-            Nav::Paired(profile) => {
+            Nav::Paired(mut profile) => {
+                // Un autre hôte peut déjà porter ce nom.
+                profile.name = self.profiles.upsert(profile.clone());
                 self.installations.remove(&profile.name);
                 self.toasts
                     .info(trf!("« {} » appairé", "“{}” paired", profile.name));
-                self.profiles.upsert(profile.clone());
                 self.save();
                 self.screen = Screen::Session(Box::new(Session::new(profile)));
             }

@@ -371,7 +371,10 @@ impl Manager {
         } else {
             (name.to_owned(), String::new())
         };
+        // Une écriture à la fois : deux joueurs ajoutés ensemble sont gardés tous les deux.
+        let turn = lock(&self.config_writes);
         player_lists::apply(&entry.dir, action, &name, &uuid)?;
+        drop(turn);
         self.notify();
         Ok(())
     }

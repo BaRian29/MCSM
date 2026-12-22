@@ -231,6 +231,15 @@ pub fn level_info(root: &Tag) -> LevelInfo {
     }
 }
 
+/// Graine d'un `world_gen_settings.dat` (Minecraft 26.1 et plus).
+#[must_use]
+pub fn world_gen_seed(root: &Tag) -> Option<i64> {
+    [["data", "seed"].as_slice(), &["seed"]]
+        .iter()
+        .find_map(|path| root.get(path))
+        .and_then(Tag::as_i64)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

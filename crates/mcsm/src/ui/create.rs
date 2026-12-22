@@ -239,9 +239,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 "",
                 move |t| {
                     let request = pack.request()?;
-                    // Résultat suivi côté hôte (liste des tâches), comme les autres installations.
-                    let _ = t.call_long(request);
-                    Ok(())
+                    t.run_job(request)
                 },
                 |_, _| {},
             );
@@ -252,7 +250,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             app.create = None;
         }
         Some(Submit::Job(req)) => {
-            app.target.spawn(req);
+            app.spawn_job(req);
             app.toast(tr!(
                 "Installation lancée — progression en bas de la fenêtre",
                 "Installation started — progress at the bottom of the window"

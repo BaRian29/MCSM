@@ -162,7 +162,12 @@ fn parse_lines(text: &str) -> impl Iterator<Item = Line> + '_ {
         let mut continued = continues(first);
         while continued {
             logical.to_mut().pop();
-            let Some(next) = physical.next() else { break };
+            let Some(next) = physical.next() else {
+                // Barre seule en fin de fichier : ignorée par Java, elle avalerait la clé
+                // ajoutée ensuite sur la ligne suivante.
+                raw.pop();
+                break;
+            };
             continued = continues(next);
             raw.push('\n');
             raw.push_str(next);
@@ -380,5 +385,14 @@ mod tests {
         for key in ["", "a b", "a:b", "a=b", "#a", "!a", "a\\", "a\u{7}"] {
             assert!(!is_valid_key(key), "{key:?}");
         }
+    }
+
+    #[test]
+    fn a_key_added_after_a_dangling_backslash_is_not_swallowed() {
+        let mut props = Properties::parse("motd=salut\nlevel-name=world\\");
+        props.set("server-port", "25570");
+        let saved = Properties::parse(&props.render());
+        assert_eq!(saved.get("server-port"), Some("25570"));
+        assert_eq!(saved.get("level-name"), Some("world"));
     }
 }

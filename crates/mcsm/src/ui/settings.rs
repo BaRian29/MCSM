@@ -18,6 +18,8 @@ pub struct SettingsPage {
     register_full: bool,
     /// Version de Java à télécharger depuis Adoptium.
     java_major: u32,
+    /// Modèle de Claude en cours de saisie, enregistré à la sortie du champ.
+    pub claude_model: Option<String>,
     pub remote: super::remote_ui::RemoteForms,
 }
 
@@ -27,6 +29,7 @@ impl Default for SettingsPage {
             register: Remote::Idle,
             register_full: false,
             java_major: 21,
+            claude_model: None,
             remote: super::remote_ui::RemoteForms::default(),
         }
     }
@@ -226,11 +229,21 @@ fn claude_card(app: &mut App, ui: &mut egui::Ui) {
         let before = global.clone();
         egui::Grid::new("claude_opts").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
             ui.label(tr!("Modèle (onglet Claude)", "Model (Claude tab)"));
-            ui.add(
-                egui::TextEdit::singleline(&mut global.claude_model)
+            let mut model = app
+                .settings
+                .claude_model
+                .take()
+                .unwrap_or_else(|| global.claude_model.clone());
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut model)
                     .hint_text(tr!("défaut de Claude Code (ex. opus, sonnet)", "Claude Code default (e.g. opus, sonnet)"))
                     .desired_width(260.0),
             );
+            if field.has_focus() {
+                app.settings.claude_model = Some(model);
+            } else {
+                global.claude_model = model;
+            }
             ui.end_row();
             ui.label(tr!("Fichiers", "Files"));
             ui.checkbox(
@@ -261,41 +274,61 @@ fn claude_card(app: &mut App, ui: &mut egui::Ui) {
             );
             ui.end_row();
         });
-        if global != before {
-            let changed = mcsm_core::audit::changed_keys(&before, &global);
-            // Un champ à la fois : un code d'accès créé ailleurs au même moment n'est pas effacé.
-            let r = app.manager.update_global(|g| {
-                if global.claude_model != before.claude_model {
-                    g.claude_model.clone_from(&global.claude_model);
-                }
-                if global.claude_file_access != before.claude_file_access {
-                    g.claude_file_access = global.claude_file_access;
-                }
-                if global.claude_console_access != before.claude_console_access {
-                    g.claude_console_access = global.claude_console_access;
-                }
-                if global.claude_config_access != before.claude_config_access {
-                    g.claude_config_access = global.claude_config_access;
-                }
-            });
-            let entry = mcsm_core::audit::Entry::now(
-                mcsm_core::audit::Origin::Local,
-                "global_settings",
-                None,
-                &changed,
-            )
-            .result(&r);
-            mcsm_core::audit::record(app.manager.paths(), &entry);
-            if let Err(e) = r {
-                app.toast_error(e.to_string());
-            }
-        }
+        save_claude_options(app, &before, &global);
         ui.label(
             RichText::new(tr!("Les actions dans le terminal passent par cette fenêtre : garde MCSM ouvert (ou `mcsm headless`) pour démarrer/arrêter les serveurs.", "Terminal actions go through this window: keep MCSM open (or `mcsm headless`) to start/stop servers."))
                 .small()
                 .color(theme::MUTED),
         );
     });
+}
+
+/// Le modèle encore en cours de saisie est enregistré aussi si l'on change de page sans
+/// sortir du champ.
+pub fn save_claude_model(app: &mut App) {
+    if let Some(model) = app.settings.claude_model.take() {
+        let before = app.manager.global();
+        let mut after = before.clone();
+        after.claude_model = model;
+        save_claude_options(app, &before, &after);
+    }
+}
+
+fn save_claude_options(
+    app: &mut App,
+    before: &mcsm_core::registry::GlobalConfig,
+    global: &mcsm_core::registry::GlobalConfig,
+) {
+    if global == before {
+        return;
+    }
+    let changed = mcsm_core::audit::changed_keys(before, global);
+    // Un champ à la fois : un code d'accès créé ailleurs au même moment n'est pas effacé.
+    let r = app.manager.update_global(|g| {
+        if global.claude_model != before.claude_model {
+            g.claude_model.clone_from(&global.claude_model);
+        }
+        if global.claude_file_access != before.claude_file_access {
+            g.claude_file_access = global.claude_file_access;
+        }
+        if global.claude_console_access != before.claude_console_access {
+            g.claude_console_access = global.claude_console_access;
+        }
+        if global.claude_config_access != before.claude_config_access {
+            g.claude_config_access = global.claude_config_access;
+        }
+    });
+    let entry = mcsm_core::audit::Entry::now(
+        mcsm_core::audit::Origin::Local,
+        "global_settings",
+        None,
+        &changed,
+    )
+    .result(&r);
+    mcsm_core::audit::record(app.manager.paths(), &entry);
+    if let Err(e) = r {
+        app.toast_error(e.to_string());
+    }
 }
 
 fn java_card(app: &mut App, ui: &mut egui::Ui) {
@@ -369,7 +402,11 @@ fn java_card(app: &mut App, ui: &mut egui::Ui) {
             }
         });
         if let Some(major) = update {
-            Target::Local(Arc::clone(&app.manager)).spawn(Request::InstallJava { major });
+            let target = Target::Local(Arc::clone(&app.manager));
+            std::thread::spawn(move || {
+                // Résultat affiché par la tâche correspondante.
+                let _ = target.run_job(Request::InstallJava { major });
+            });
             app.toast(trf!(
                 "Téléchargement de Java {major} lancé — progression en bas de la fenêtre",
                 "Java {major} download started — progress at the bottom of the window"

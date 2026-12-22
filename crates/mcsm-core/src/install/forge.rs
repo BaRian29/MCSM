@@ -124,12 +124,27 @@ pub fn game_versions(kind: Kind) -> Result<Vec<String>> {
     Ok(list)
 }
 
+/// Version publiée sur Maven pour une version recommandée : les vieux Forge y ajoutent celle
+/// de Minecraft (`10.13.4.1614` est publié sous `10.13.4.1614-1.7.10`).
+fn published_version(promo: &str, published: &[String]) -> String {
+    published
+        .iter()
+        .find(|v| *v == promo)
+        .or_else(|| {
+            published.iter().find(|v| {
+                v.strip_prefix(promo)
+                    .is_some_and(|rest| rest.starts_with('-'))
+            })
+        })
+        .map_or_else(|| promo.to_owned(), Clone::clone)
+}
+
 /// Version recommandée (Forge) ou la plus récente stable (`NeoForge`).
 fn default_version(kind: Kind, mc: &str) -> Result<String> {
     match kind {
         Kind::Forge => {
             let promos: Promotions = http::get_json(FORGE_PROMOS)?;
-            promos
+            let promo = promos
                 .promos
                 .get(&format!("{mc}-recommended"))
                 .or_else(|| promos.promos.get(&format!("{mc}-latest")))
@@ -139,7 +154,8 @@ fn default_version(kind: Kind, mc: &str) -> Result<String> {
                         "Forge ne supporte pas {mc}",
                         "Forge does not support {mc}"
                     ))
-                })
+                })?;
+            Ok(published_version(&promo, &loader_versions(kind, mc)?))
         }
         Kind::NeoForge => {
             let list = loader_versions(kind, mc)?;
@@ -283,5 +299,18 @@ mod tests {
         let xml =
             "<versions><version>1.20.1-47.3.0</version><version>1.21.1-52.0.1</version></versions>";
         assert_eq!(maven_versions(xml), ["1.20.1-47.3.0", "1.21.1-52.0.1"]);
+    }
+
+    #[test]
+    fn an_old_recommended_forge_uses_its_published_name() {
+        let list = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let old = list(&["10.13.4.1614-1.7.10", "10.13.4.1558-1.7.10"]);
+        assert_eq!(
+            published_version("10.13.4.1614", &old),
+            "10.13.4.1614-1.7.10"
+        );
+        let recent = list(&["47.4.10", "47.4.1"]);
+        assert_eq!(published_version("47.4.1", &recent), "47.4.1");
+        assert_eq!(published_version("47.4.2", &recent), "47.4.2");
     }
 }

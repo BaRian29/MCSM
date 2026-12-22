@@ -203,7 +203,7 @@ Onglet **Mondes** (serveurs Minecraft Java), ou [`mcsm world`](docs/cli.fr.md#mo
 | Lister | nom, monde actif, taille (dimensions Paper comprises), version, graine | Lecture |
 | Nouveau monde | nom, graine, type (normal, plat, amplifié, grands biomes), structures ; généré au prochain démarrage | Admin, serveur arrêté |
 | Utiliser | change `level-name` ; l'ancien monde est gardé | Admin, serveur arrêté |
-| Importer | zip (monde à la racine ou dans un dossier) ou dossier solo (`~/.minecraft/saves`) | Admin |
+| Importer | zip (monde à la racine ou dans un dossier) ou dossier solo (`~/.minecraft/saves`) ; les dossiers `_nether` et `_the_end` d'un serveur Paper suivent leur monde ; un zip avec plusieurs mondes est refusé | Admin |
 | Exporter | zip au format solo : `<nom>/level.dat`, dimensions Paper remises dans `DIM-1` et `DIM1` | Admin |
 | Supprimer | sauvegarde complète d'abord ; jamais le monde actif | Admin |
 

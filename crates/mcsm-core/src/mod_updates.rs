@@ -117,6 +117,54 @@ fn inventory(directory: &Path, size: Option<u64>) -> Result<BTreeMap<String, Ins
     Ok(files)
 }
 
+/// Fichier présent d'un projet Modrinth.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Present {
+    pub name: String,
+    pub enabled: bool,
+}
+
+/// Projets Modrinth déjà dans le dossier, reconnus à l'empreinte de leurs fichiers quels que
+/// soient leur version et leur nom. Un dossier que MCSM ne sait pas inventorier (un mod à la
+/// fois actif et désactivé…) ne bloque pas l'installation d'un autre mod : rien n'est reconnu.
+pub(crate) fn installed_projects(
+    dir: &Path,
+    lookup: impl FnOnce(&serde_json::Value) -> Result<HashMap<String, Version>>,
+) -> Result<BTreeMap<String, Present>> {
+    let files = inventory(dir, None).unwrap_or_default();
+    if files.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let hashes: Vec<&str> = files.values().map(|f| f.sha512.as_str()).collect();
+    let versions = lookup(&serde_json::json!({"algorithm": "sha512", "hashes": hashes}))?;
+    let mut projects = BTreeMap::new();
+    for (name, file) in files {
+        if let Some(version) = versions.get(&file.sha512) {
+            let enabled = file.enabled;
+            // Une ancienne version désactivée à côté de la version active : le mod est actif.
+            projects
+                .entry(version.project_id.clone())
+                .and_modify(|known: &mut Present| {
+                    if enabled && !known.enabled {
+                        name.clone_into(&mut known.name);
+                        known.enabled = true;
+                    }
+                })
+                .or_insert_with(|| Present {
+                    name: name.clone(),
+                    enabled,
+                });
+        }
+    }
+    Ok(projects)
+}
+
+pub(crate) fn installed_on_modrinth(dir: &Path) -> Result<BTreeMap<String, Present>> {
+    installed_projects(dir, |query| {
+        http::post_json(&format!("{API}/version_files"), query)
+    })
+}
+
 // La mise à jour conserve le nom local. Une dépendance demandée sous son nom
 // publié peut donc déjà être présente, voire avoir été désactivée.
 pub(crate) fn already_installed(dir: &Path, file: &VersionFile) -> Result<bool> {
@@ -687,5 +735,33 @@ mod tests {
         assert!(check_dependencies(&current, &next, &known).is_err());
         next.dependencies[0].version_id = Some("old".into());
         assert!(check_dependencies(&current, &next, &known).is_ok());
+    }
+
+    /// Une version désactivée à côté de la version active faisait croire le mod désactivé.
+    #[test]
+    fn an_enabled_version_wins_over_a_disabled_one() {
+        use sha2::{Digest as _, Sha512};
+        for (active, disabled) in [("lib-1", "lib-2"), ("lib-2", "lib-1")] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join(format!("{active}.jar")), active).unwrap();
+            let off = root.path().join(format!("{disabled}.jar.disabled"));
+            std::fs::write(off, disabled).unwrap();
+            let present = installed_projects(root.path(), |_| {
+                Ok([active, disabled]
+                    .map(|name| {
+                        let version = serde_json::from_value(serde_json::json!({
+                            "id": name, "project_id": "lib", "name": "Lib",
+                            "version_number": name, "dependencies": [], "files": []
+                        }))
+                        .unwrap();
+                        (http::to_hex(&Sha512::digest(name)), version)
+                    })
+                    .into())
+            })
+            .unwrap();
+            let lib = &present["lib"];
+            assert!(lib.enabled, "{active} actif");
+            assert!(lib.name.starts_with(active), "{}", lib.name);
+        }
     }
 }

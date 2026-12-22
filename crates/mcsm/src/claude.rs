@@ -20,10 +20,13 @@ pub enum Event {
     Session(String),
     Text(String),
     ToolUse {
+        id: String,
         name: String,
         input: String,
     },
     ToolResult {
+        /// Outil auquel répond ce résultat : plusieurs peuvent tourner à la fois.
+        id: String,
         is_error: bool,
         text: String,
     },
@@ -67,6 +70,14 @@ fn text_of(content: &Value) -> String {
     }
 }
 
+fn string_of(block: &Value, key: &str) -> String {
+    block
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
 /// Traduit une ligne `stream-json` en événements.
 #[must_use]
 pub fn parse_line(line: &str) -> Vec<Event> {
@@ -95,6 +106,7 @@ pub fn parse_line(line: &str) -> Vec<Event> {
                     .filter(|t| !t.trim().is_empty())
                     .map(|t| Event::Text(t.to_owned())),
                 Some("tool_use") => Some(Event::ToolUse {
+                    id: string_of(b, "id"),
                     name: b
                         .get("name")
                         .and_then(Value::as_str)
@@ -109,6 +121,7 @@ pub fn parse_line(line: &str) -> Vec<Event> {
             .iter()
             .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
             .map(|b| Event::ToolResult {
+                id: string_of(b, "tool_use_id"),
                 is_error: b.get("is_error").and_then(Value::as_bool).unwrap_or(false),
                 text: b.get("content").map(text_of).unwrap_or_default(),
             })
@@ -190,28 +203,6 @@ pub fn write_mcp_config(path: &Path, exe: &Path, args: &[String]) -> std::io::Re
 /// MCP ([`crate::mcp::CONSOLE_TOOLS`], [`crate::mcp::CONFIG_TOOLS`]).
 use crate::mcp::FILE_TOOLS;
 
-/// Toujours interdits : l'onglet n'agit que par MCSM. Même si les réglages personnels de
-/// Claude Code autorisent ces outils, une consigne cachée dans un log ne doit pas pouvoir
-/// lancer une commande, écrire hors des serveurs ou envoyer des données sur le web.
-const DENIED_ALWAYS: [&str; 13] = [
-    "Bash",
-    "Write",
-    "Edit",
-    "MultiEdit",
-    "NotebookEdit",
-    "WebFetch",
-    "WebSearch",
-    "Task",
-    // Lecture des fichiers du PC : une consigne cachée dans le chat pourrait faire lire
-    // un fichier personnel puis le faire fuiter (`say …`). Les fichiers des serveurs
-    // restent accessibles par les outils MCSM, confinés à leur dossier.
-    "Read",
-    "Glob",
-    "Grep",
-    "LS",
-    "NotebookRead",
-];
-
 /// Outils refusés à l'onglet Claude selon les cases « Fichiers », « Console » et
 /// « Configuration » (`add_content_file` demande « Fichiers » et « Configuration »).
 fn disallowed_tools(opts: &Options) -> Vec<String> {
@@ -229,11 +220,7 @@ fn disallowed_tools(opts: &Options) -> Vec<String> {
                 .filter(|_| !opts.config_access),
         )
         .map(|tool| format!("mcp__mcsm__{tool}"));
-    DENIED_ALWAYS
-        .iter()
-        .map(|t| (*t).to_owned())
-        .chain(mcsm)
-        .collect()
+    mcsm.collect()
 }
 
 /// Consignes système de l'onglet Claude, dans la langue de l'interface.
@@ -319,6 +306,11 @@ pub fn spawn(
         .arg(&opts.mcp_config)
         // Uniquement le serveur MCP de MCSM, pas ceux configurés ailleurs par l'utilisateur.
         .arg("--strict-mcp-config")
+        // Aucun outil intégré (terminal, fichiers du PC, web…) : l'onglet n'agit que par MCSM.
+        // Même si les réglages personnels de Claude Code les autorisent, une consigne cachée
+        // dans un log ne doit pas pouvoir lancer une commande, lire un fichier personnel ou
+        // envoyer des données sur le web. Une liste d'interdits oublierait les nouveaux outils.
+        .args(["--tools", ""])
         .arg("--allowedTools")
         .arg("mcp__mcsm")
         .arg("--append-system-prompt")
@@ -327,8 +319,10 @@ pub fn spawn(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    cmd.arg("--disallowedTools")
-        .arg(disallowed_tools(opts).join(","));
+    let denied = disallowed_tools(opts);
+    if !denied.is_empty() {
+        cmd.arg("--disallowedTools").arg(denied.join(","));
+    }
     if !opts.model.trim().is_empty() {
         cmd.arg("--model").arg(opts.model.trim());
     }
@@ -378,6 +372,27 @@ pub fn spawn(
     })
 }
 
+/// Nom du serveur MCP dans Claude Code, qui n'accepte que lettres sans accent, chiffres, `-`
+/// et `_` : un hôte nommé « 192.168.1.10 » ou « PC salon » serait refusé.
+fn mcp_name(remote: Option<&str>) -> String {
+    remote.map_or_else(
+        || "mcsm".to_owned(),
+        |host| {
+            let safe: String = host
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' {
+                        c
+                    } else {
+                        '-'
+                    }
+                })
+                .collect();
+            format!("mcsm-{safe}")
+        },
+    )
+}
+
 /// `claude mcp add --scope user mcsm -- <exe> mcp` (après suppression d'une ancienne entrée).
 ///
 /// # Errors
@@ -392,7 +407,7 @@ pub fn register_mcp(
     safe: bool,
 ) -> std::io::Result<String> {
     // `mcsm` pour ce PC, `mcsm-<hôte>` pour un hôte distant.
-    let name = remote.map_or_else(|| "mcsm".to_owned(), |r| format!("mcsm-{r}"));
+    let name = mcp_name(remote);
     // Ignoré volontairement : l'entrée n'existe pas au premier enregistrement ; l'ajout qui
     // suit, lui, est vérifié.
     let _ = Command::new(binary)
@@ -453,6 +468,7 @@ mod tests {
             [
                 Event::Text("Je regarde.".into()),
                 Event::ToolUse {
+                    id: "t1".into(),
                     name: "mcp__mcsm__list_servers".into(),
                     input: "{}".into()
                 }
@@ -462,6 +478,7 @@ mod tests {
         assert_eq!(
             parse_line(user),
             [Event::ToolResult {
+                id: "t1".into(),
                 is_error: false,
                 text: "[]".into()
             }]
@@ -502,6 +519,16 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_host_name_is_accepted_by_claude_code() {
+        assert_eq!(mcp_name(None), "mcsm");
+        assert_eq!(mcp_name(Some("192.168.1.10")), "mcsm-192-168-1-10");
+        assert_eq!(
+            mcp_name(Some("PC du salon é (2)")),
+            "mcsm-PC-du-salon----2-"
+        );
+    }
+
+    #[test]
     fn each_checkbox_unlocks_only_its_tools() {
         let locked = denied(false, false, false);
         for tool in [
@@ -511,8 +538,6 @@ mod tests {
             "mcp__mcsm__set_properties",
             "mcp__mcsm__accept_eula",
             "mcp__mcsm__add_content_file",
-            "Read",
-            "Bash",
         ] {
             assert!(has(&locked, tool), "{tool}");
         }
@@ -528,7 +553,6 @@ mod tests {
         assert!(!has(&files, "mcp__mcsm__write_file"));
         assert!(has(&files, "mcp__mcsm__send_command"));
         assert!(has(&files, "mcp__mcsm__update_settings"));
-        assert!(has(&files, "Read"));
 
         let config = denied(false, false, true);
         assert!(!has(&config, "mcp__mcsm__set_properties"));
@@ -543,5 +567,32 @@ mod tests {
             &denied(true, false, true),
             "mcp__mcsm__add_content_file"
         ));
+    }
+
+    /// La liste d'interdits oubliait les outils ajoutés depuis à Claude Code.
+    #[test]
+    fn no_built_in_tool_is_offered_to_the_tab() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("claude");
+        std::fs::write(
+            &binary,
+            "#!/bin/sh\nfor a; do printf '%s\\n' \"[$a]\"; done > args\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options = Options {
+            binary,
+            workdir: dir.path().into(),
+            mcp_config: dir.path().join("mcp.json"),
+            ..options(true, true, true)
+        };
+        let run = spawn(&options, "salut", || {}).unwrap();
+        while !run.finished() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
+        assert!(args.contains("[--tools]\n[]\n"), "{args}");
+        assert!(!args.contains("[--disallowedTools]\n[]"), "{args}");
     }
 }

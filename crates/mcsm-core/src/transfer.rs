@@ -189,50 +189,18 @@ pub fn download_world(
     result
 }
 
-/// Zippe un dossier de monde (monde solo à envoyer à un hôte distant). Ni liens, ni verrou.
+/// Zippe un dossier de monde à envoyer à un hôte distant, avec les dimensions séparées de Paper
+/// rangées à côté (`world_nether`, `world_the_end`). Ni liens, ni verrou.
 ///
 /// # Errors
 /// Lien symbolique ou fichier spécial dans le dossier, erreur d'E/S.
 pub fn zip_world_dir(src: &Path, dest: &Path) -> Result<()> {
-    use std::io::Write as _;
-    fn add(
-        zip: &mut zip::ZipWriter<std::io::BufWriter<std::fs::File>>,
-        dir: &Path,
-        root: &Path,
-    ) -> Result<()> {
-        for item in std::fs::read_dir(dir).at(dir)? {
-            let item = item.at(dir)?;
-            let path = item.path();
-            let rel = path.strip_prefix(root).unwrap_or(&path);
-            let name = rel
-                .to_str()
-                .ok_or_else(|| crate::Error::UnsafePath(rel.display().to_string()))?
-                .to_owned();
-            let kind = item.file_type().at(&path)?;
-            if kind.is_dir() {
-                zip.add_directory(name, zip::write::SimpleFileOptions::default())?;
-                add(zip, &path, root)?;
-            } else if kind.is_file() {
-                if item.file_name() == "session.lock" {
-                    continue;
-                }
-                let options = zip::write::SimpleFileOptions::default()
-                    .large_file(true)
-                    .compression_method(crate::backup::compression_for(&path));
-                zip.start_file(name, options)?;
-                std::io::copy(&mut std::fs::File::open(&path).at(&path)?, zip).at(&path)?;
-            } else {
-                return Err(crate::Error::UnsafePath(rel.display().to_string()));
-            }
-        }
-        Ok(())
-    }
-    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(
-        std::fs::File::create(dest).at(dest)?,
-    ));
-    add(&mut zip, src, src)?;
-    zip.finish()?.flush().at(dest)?;
-    Ok(())
+    let src = src.canonicalize().at(src)?;
+    let (Some(parent), Some(name)) = (src.parent(), src.file_name().and_then(|n| n.to_str()))
+    else {
+        return Err(crate::Error::UnsafePath(src.display().to_string()));
+    };
+    crate::manager::zip_world(parent, name, true, dest)
 }
 
 #[cfg(test)]
@@ -282,5 +250,30 @@ mod tests {
             u64::try_from(big.len()).unwrap()
         );
         assert!(!root.path().join("retour.zip.mcsm-part").exists());
+    }
+
+    /// Un monde Paper envoyé depuis son dossier arrivait sans son Nether ni son End.
+    #[test]
+    fn a_paper_world_folder_is_sent_with_its_dimensions() {
+        let root = tempfile::tempdir().unwrap();
+        for (path, data) in [
+            ("world/level.dat", "niveau"),
+            ("world/DIM-1/region/r.0.0.mca", "vieux"),
+            ("world_nether/DIM-1/region/r.0.0.mca", "nether"),
+            ("world_the_end/DIM1/region/r.0.0.mca", "end"),
+        ] {
+            let file = root.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, data).unwrap();
+        }
+        let dest = root.path().join("envoi.zip");
+        zip_world_dir(&root.path().join("world"), &dest).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
+        let mut read = |name: &str| {
+            std::io::read_to_string(zip.by_name(&format!("world/{name}")).unwrap()).unwrap()
+        };
+        assert_eq!(read("level.dat"), "niveau");
+        assert_eq!(read("DIM-1/region/r.0.0.mca"), "nether");
+        assert_eq!(read("DIM1/region/r.0.0.mca"), "end");
     }
 }
