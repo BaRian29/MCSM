@@ -184,10 +184,46 @@ struct ConfigForm {
     min_mb: u32,
     max_mb: u32,
     auto_restart: bool,
+    /// Mémoire et redémarrage lus sur l'hôte.
+    loaded: (u32, u32, bool),
+    loaded_hytale: Option<HytaleForm>,
     /// Options de lancement Hytale (`None` pour Minecraft).
     hytale: Option<HytaleForm>,
     /// Horizon : version utilisée et version d'avant la dernière mise à jour.
     horizon: Option<(String, Option<String>)>,
+}
+
+impl ConfigForm {
+    /// Garde ce qui était modifié mais pas encore enregistré dans l'ancien formulaire : une
+    /// carte s'enregistre sans effacer la saisie des autres, et un échec n'efface rien.
+    fn keep_edits(&mut self, old: Self) {
+        for (key, value) in &mut self.props {
+            if let Some(edited) = old.props.get(key)
+                && old.original.get(key) != Some(edited)
+            {
+                value.clone_from(edited);
+            }
+        }
+        if (old.min_mb, old.max_mb) != (old.loaded.0, old.loaded.1) {
+            (self.min_mb, self.max_mb) = (old.min_mb, old.max_mb);
+        }
+        if old.auto_restart != old.loaded.2 {
+            self.auto_restart = old.auto_restart;
+        }
+        if old.hytale != old.loaded_hytale {
+            self.hytale = old.hytale;
+        }
+        self.filter = old.filter;
+    }
+
+    /// Mémoire à envoyer : rien si elle n'a pas été touchée ici.
+    fn changed_memory(&self) -> (Option<u32>, Option<u32>) {
+        if (self.min_mb, self.max_mb) == (self.loaded.0, self.loaded.1) {
+            (None, None)
+        } else {
+            (Some(self.min_mb), Some(self.max_mb))
+        }
+    }
 }
 
 #[derive(Default)]
@@ -205,6 +241,8 @@ pub struct ServerView {
     console: Console,
     props: Live<BTreeMap<String, String>>,
     form: Option<ConfigForm>,
+    /// Formulaire à relire sur l'hôte (il reste affiché en attendant).
+    form_stale: bool,
     players: mcsm_widgets::Players,
     history: Live<Vec<mcsm_core::players::PlayerEvent>>,
     overview: Live<mcsm_core::players::PlayerOverview>,
@@ -240,6 +278,7 @@ impl ServerView {
             console: Console::default(),
             props: Live::once(),
             form: None,
+            form_stale: false,
             players: mcsm_widgets::Players::default(),
             history: Live::every(Duration::from_secs(5)),
             overview: Live::every(Duration::from_secs(5)),
@@ -284,7 +323,7 @@ impl ServerView {
             }
             Refresh::Config => {
                 self.props.invalidate();
-                self.form = None;
+                self.form_stale = true;
             }
         }
     }
@@ -344,27 +383,39 @@ impl ServerView {
 
     /// Construit le formulaire à partir de données fraîches.
     fn build_form(&mut self) {
-        if self.form.is_some() || self.props.is_loading() || self.detail.is_loading() {
+        if (self.form.is_some() && !self.form_stale)
+            || self.props.is_loading()
+            || self.detail.is_loading()
+        {
             return;
         }
         let (Some(props), Some(detail)) = (self.props.value(), self.detail.value()) else {
             return;
         };
-        self.form = Some(ConfigForm {
+        let hytale = HytaleForm::from_launch(&detail.config.launch);
+        let memory = detail.config.memory;
+        let mut form = ConfigForm {
             original: props.clone(),
             props: props.clone(),
             filter: String::new(),
-            min_mb: detail.config.memory.min_mb(),
-            max_mb: detail.config.memory.max_mb(),
+            min_mb: memory.min_mb(),
+            max_mb: memory.max_mb(),
             auto_restart: detail.config.auto_restart,
-            hytale: HytaleForm::from_launch(&detail.config.launch),
+            loaded: (memory.min_mb(), memory.max_mb(), detail.config.auto_restart),
+            loaded_hytale: hytale.clone(),
+            hytale,
             horizon: match &detail.config.flavor {
                 mcsm_core::model::Flavor::Horizon { tag, previous } => {
                     Some((tag.clone(), previous.clone()))
                 }
                 _ => None,
             },
-        });
+        };
+        if let Some(old) = self.form.take() {
+            form.keep_edits(old);
+        }
+        self.form = Some(form);
+        self.form_stale = false;
     }
 }
 
@@ -1106,13 +1157,16 @@ fn launch_card(ui: &mut egui::Ui, form: &mut ConfigForm, ops: &mut Ops<'_>, serv
         ui.spacing_mut().slider_width = (ui.available_width() - 130.0).max(120.0);
         ui.label(tr!("Mémoire max", "Max memory"));
         ui.add(
-            egui::Slider::new(&mut form.max_mb, 512..=32_768)
+            // Une valeur plus grande, réglée sur le PC, reste telle quelle.
+            egui::Slider::new(&mut form.max_mb, 512..=form.loaded.1.max(32_768))
+                .clamping(egui::SliderClamping::Edits)
                 .step_by(256.0)
                 .suffix(tr!(" Mio", " MiB")),
         );
         ui.label(tr!("Mémoire min", "Min memory"));
         ui.add(
-            egui::Slider::new(&mut form.min_mb, 256..=32_768)
+            egui::Slider::new(&mut form.min_mb, 256..=form.loaded.1.max(32_768))
+                .clamping(egui::SliderClamping::Edits)
                 .step_by(256.0)
                 .suffix(tr!(" Mio", " MiB")),
         );
@@ -1138,11 +1192,12 @@ fn launch_card(ui: &mut egui::Ui, form: &mut ConfigForm, ops: &mut Ops<'_>, serv
             )))
             .clicked()
         {
+            let (min_memory_mb, max_memory_mb) = form.changed_memory();
             ops.send(
                 Request::UpdateSettings {
                     server: server.to_owned(),
-                    min_memory_mb: Some(form.min_mb),
-                    max_memory_mb: Some(form.max_mb),
+                    min_memory_mb,
+                    max_memory_mb,
                     java_path: None,
                     jvm_args: None,
                     auto_restart: Some(form.auto_restart),
@@ -1823,5 +1878,123 @@ mod tests {
         assert_eq!(size(300 * 1024), "300 Kio");
         assert_eq!(size(1024 * 1024), "1.0 Mio");
         assert_eq!(size(15 * 1024 * 1024 / 10), "1.5 Mio");
+    }
+
+    fn config_view(ctx: &egui::Context, max_mb: u32) -> ServerView {
+        let mut view = ServerView::new("srv".into());
+        load_config(&mut view, ctx, max_mb, "salut");
+        view
+    }
+
+    /// Répond comme l'hôte aux deux lectures du formulaire, puis le construit.
+    fn load_config(view: &mut ServerView, ctx: &egui::Context, max_mb: u32, motd: &str) {
+        use mcsm_core::model::{Flavor, Launch, Memory, RunState, ServerConfig, ServerId};
+        let detail = ServerDetail {
+            summary: ServerSummary {
+                id: ServerId("srv".into()),
+                name: "Srv".into(),
+                mc_version: "1.21.1".into(),
+                flavor: FlavorKind::Vanilla,
+                loader_version: None,
+                state: RunState::Stopped,
+                players: Vec::new(),
+                port: None,
+                dir: "/srv".into(),
+            },
+            config: ServerConfig {
+                name: "Srv".into(),
+                mc_version: "1.21.1".into(),
+                flavor: Flavor::Vanilla,
+                launch: Launch::Jar {
+                    jar: "server.jar".into(),
+                },
+                java_major: None,
+                java_path: None,
+                memory: Memory::new(1024, max_mb).unwrap(),
+                jvm_args: Vec::new(),
+                auto_restart: false,
+                cpu: Default::default(),
+                backup: Default::default(),
+                schedule: Vec::new(),
+            },
+            eula_accepted: true,
+            rss_mb: None,
+            uptime_secs: None,
+            java: None,
+            content: None,
+            auth_url: None,
+            auth_status: None,
+        };
+        let props = BTreeMap::from([
+            ("motd".to_owned(), motd.to_owned()),
+            ("pvp".to_owned(), "true".to_owned()),
+        ]);
+        for _ in 0..2 {
+            let (detail, props) = (detail.clone(), props.clone());
+            view.detail.tick(ctx, move || Ok(detail));
+            view.props.tick(ctx, move || Ok(props));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        view.detail.invalidate();
+        view.build_form();
+    }
+
+    fn show_launch_card(ctx: &egui::Context, form: &mut ConfigForm) {
+        let host = Host::new(mcsm_core::remote::Profile {
+            name: "PC".into(),
+            address: "127.0.0.1:invalide".into(),
+            fingerprint: String::new(),
+            token: String::new(),
+            role: None,
+        });
+        let mut actions = Vec::new();
+        for _ in 0..3 {
+            let mut ops = Ops {
+                ctx,
+                host: &host,
+                role: Some(mcsm_core::remote::Role::Admin),
+                features: &[],
+                actions: &mut actions,
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 800.0),
+                )),
+                ..egui::RawInput::default()
+            };
+            ctx.run_ui(input, |ui| launch_card(ui, form, &mut ops, "srv"))
+                .drop_without_applying_deltas();
+        }
+    }
+
+    /// Ouvrir l'onglet ramenait 48 Gio à 32, puis l'enregistrait avec le reste.
+    #[test]
+    fn a_big_memory_set_on_the_pc_is_left_alone() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        for max_mb in [49_152, 6_000] {
+            let mut view = config_view(&ctx, max_mb);
+            let form = view.form.as_mut().unwrap();
+            show_launch_card(&ctx, form);
+            assert_eq!((form.min_mb, form.max_mb), (1024, max_mb));
+        }
+    }
+
+    /// Enregistrer une carte effaçait ce qui était saisi dans les autres.
+    #[test]
+    fn saving_one_card_keeps_what_is_typed_in_the_others() {
+        let ctx = egui::Context::default();
+        let mut view = config_view(&ctx, 4096);
+        let form = view.form.as_mut().unwrap();
+        form.max_mb = 8192;
+        form.props.insert("motd".into(), "bonjour".into());
+        view.refresh(Refresh::Config);
+        // L'hôte a enregistré la mémoire ; `pvp` a changé ailleurs entre-temps.
+        load_config(&mut view, &ctx, 8192, "salut");
+        let form = view.form.as_ref().unwrap();
+        assert_eq!(form.props["motd"], "bonjour");
+        assert_eq!(form.original["motd"], "salut");
+        assert_eq!(form.max_mb, 8192);
     }
 }

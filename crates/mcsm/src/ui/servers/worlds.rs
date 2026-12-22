@@ -462,7 +462,7 @@ fn delete_dialog(app: &mut App, ctx: &egui::Context, s: &ServerSummary) {
         });
     match decision {
         Some(true) => {
-            app.target.spawn(Request::DeleteWorld {
+            app.spawn_job(Request::DeleteWorld {
                 server: s.id.0.clone(),
                 name,
             });

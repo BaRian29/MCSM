@@ -400,8 +400,7 @@ pub fn remote_pair(
     }
     let profile = remote::Client::pair(name.unwrap_or_default(), address, code, Some(&fp))?;
     let mut profiles = Profiles::load(paths)?;
-    let saved = profile.name.clone();
-    profiles.upsert(profile);
+    let saved = profiles.upsert(profile);
     profiles.save(paths)?;
     let role = profiles
         .get(&saved)

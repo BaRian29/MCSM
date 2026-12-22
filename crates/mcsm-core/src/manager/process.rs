@@ -3,6 +3,7 @@
 use crate::{tr, trf};
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -179,7 +180,7 @@ impl Manager {
     }
 
     /// Attend la fin d'une sauvegarde (ou d'une autre opération sur les fichiers) du serveur.
-    fn wait_files_free(&self, id: &ServerId) {
+    pub(super) fn wait_files_free(&self, id: &ServerId) {
         while self.backup_running(id) {
             std::thread::sleep(FILES_POLL);
         }
@@ -241,6 +242,17 @@ impl Manager {
         let mut guard = lock(&rt);
         if guard.state.is_alive() {
             return Err(Error::AlreadyRunning(entry.config.name));
+        }
+        // Lu sous ce verrou : `shutdown_all` lève le drapeau avant de le prendre pour lister les
+        // serveurs, et voit donc tout serveur lancé juste avant.
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(Error::Invalid(
+                tr!(
+                    "MCSM se ferme : démarrage annulé",
+                    "MCSM is closing: start cancelled"
+                )
+                .into(),
+            ));
         }
         // Horizon : `server.toml` a pu être modifié depuis (à la main, par les outils de
         // fichiers) ; ce que MCSM gère (programme lancé, panneau, API, sauvegardes et
@@ -600,7 +612,11 @@ impl Manager {
 
     /// Arrête proprement tous les serveurs (fermeture de l'application), puis laisse finir les
     /// sauvegardes et les tâches en cours (`timeout` au plus pour chaque étape).
+    ///
+    /// Plus aucun serveur ne démarre ensuite : un redémarrage en cours (à la main, planifié ou
+    /// après un crash) relancerait sinon un serveur que MCSM laisserait derrière lui.
     pub fn shutdown_all(&self, timeout: Duration) {
+        self.closing.store(true, Ordering::SeqCst);
         let alive: Vec<ServerId> = lock(&self.registry)
             .iter()
             .map(|(id, _)| id.clone())

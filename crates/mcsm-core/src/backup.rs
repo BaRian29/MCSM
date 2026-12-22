@@ -215,7 +215,10 @@ pub(crate) fn survey(server_dir: &Path, dest_dir: &Path) -> Result<Survey> {
 
 /// `None` si l'élément a disparu depuis la lecture du dossier : un serveur en marche supprime
 /// des fichiers temporaires pendant la copie. `strict` : son absence reste une erreur.
-fn unless_vanished<T>(result: std::io::Result<T>, strict: bool) -> std::io::Result<Option<T>> {
+pub(crate) fn unless_vanished<T>(
+    result: std::io::Result<T>,
+    strict: bool,
+) -> std::io::Result<Option<T>> {
     match result {
         Err(e) if !strict && e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         other => other.map(Some),

@@ -276,7 +276,9 @@ fn launch_card(
                 ui.label(tr!("Mémoire min", "Min memory"));
                 ui.add(
                     egui::DragValue::new(&mut form.min_mb)
-                        .range(256..=65_536)
+                        // Une valeur plus grande, réglée ailleurs, reste telle quelle.
+                        .range(256..=form.loaded_settings.memory.min_mb().max(65_536))
+                        .clamp_existing_to_range(false)
                         .speed(64)
                         .suffix(tr!(" Mio", " MiB")),
                 );
@@ -284,7 +286,8 @@ fn launch_card(
                 ui.label(tr!("Mémoire max", "Max memory"));
                 ui.add(
                     egui::DragValue::new(&mut form.max_mb)
-                        .range(512..=65_536)
+                        .range(512..=form.loaded_settings.memory.max_mb().max(65_536))
+                        .clamp_existing_to_range(false)
                         .speed(64)
                         .suffix(tr!(" Mio", " MiB")),
                 );
@@ -508,11 +511,10 @@ fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
     let id = s.id.0.as_str();
     match action {
         ConfigAction::UpdateHorizon { rollback } => {
-            app.target
-                .spawn(mcsm_core::control::Request::UpdateHorizon {
-                    server: id.to_owned(),
-                    rollback,
-                });
+            app.spawn_job(mcsm_core::control::Request::UpdateHorizon {
+                server: id.to_owned(),
+                rollback,
+            });
             app.server_view.config = Refresh::default();
             app.toast(tr!(
                 "Horizon : tâche lancée — progression en bas de la fenêtre",
@@ -562,8 +564,7 @@ fn apply_config(app: &mut App, s: &ServerSummary, action: ConfigAction) {
         ConfigAction::AskDelete => app.server_view.confirm_delete = Some(false),
         ConfigAction::AskDuplicate => super::duplicate::ask(app, s),
         ConfigAction::InstallJava(major) => {
-            app.target
-                .spawn(mcsm_core::control::Request::InstallJava { major });
+            app.spawn_job(mcsm_core::control::Request::InstallJava { major });
             app.toast(trf!(
                 "Téléchargement de Java {major} lancé — suis la tâche en bas, puis « Recharger »",
                 "Java {major} download started — follow the job at the bottom, then “Reload”"

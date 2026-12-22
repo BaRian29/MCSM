@@ -2,7 +2,7 @@
 
 use crate::{tr, trf};
 use std::io::{BufRead, BufReader};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -110,7 +110,9 @@ impl Profiles {
         );
         for change in std::mem::take(&mut self.pending) {
             match change {
-                Change::Upsert(profile) => merged.put(profile),
+                Change::Upsert(profile) => {
+                    merged.put(profile);
+                }
                 Change::Remove(name) => merged.hosts.retain(|p| p.name != name),
             }
         }
@@ -120,15 +122,31 @@ impl Profiles {
         Ok(())
     }
 
-    fn put(&mut self, profile: Profile) {
-        self.hosts.retain(|p| p.name != profile.name);
+    fn put(&mut self, mut profile: Profile) -> String {
+        // Le même hôte (empreinte ou adresse connue) est remplacé, un autre du même nom gardé.
+        let base = profile.name.clone();
+        let mut n: u32 = 1;
+        while self.hosts.iter().any(|p| {
+            p.name == profile.name
+                && p.fingerprint != profile.fingerprint
+                && p.address != profile.address
+        }) {
+            n = n.saturating_add(1);
+            profile.name = format!("{base} ({n})");
+        }
+        let name = profile.name.clone();
+        self.hosts.retain(|p| p.name != name);
         self.hosts.push(profile);
+        name
     }
 
-    /// Ajoute ou remplace un profil (par nom).
-    pub fn upsert(&mut self, profile: Profile) {
-        self.put(profile.clone());
+    /// Ajoute un profil, ou remplace celui du même hôte. Si un autre hôte porte déjà ce nom,
+    /// « (2) » est ajouté. Renvoie le nom retenu.
+    pub fn upsert(&mut self, mut profile: Profile) -> String {
+        profile.name = self.put(profile.clone());
+        let name = profile.name.clone();
         self.pending.push(Change::Upsert(profile));
+        name
     }
 
     /// Oublie un profil ; vrai s'il existait dans cette copie.
@@ -222,6 +240,43 @@ pub fn with_default_port(address: &str) -> String {
     }
 }
 
+/// Compte les octets écrits, sans les garder.
+struct ByteCount(u64);
+
+impl std::io::Write for ByteCount {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .saturating_add(u64::try_from(buf.len()).unwrap_or(u64::MAX));
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Un nom peut donner plusieurs adresses (IPv6 et IPv4) alors que l'hôte n'écoute que sur une :
+/// chacune est essayée, et la dernière erreur est gardée.
+fn connect_any(address: &str, candidates: &[SocketAddr]) -> Result<TcpStream> {
+    let mut last = Error::Remote(trf!(
+        "{address} : adresse introuvable",
+        "{address}: address not found"
+    ));
+    for candidate in candidates {
+        match TcpStream::connect_timeout(candidate, Duration::from_secs(8)) {
+            Ok(tcp) => return Ok(tcp),
+            Err(e) => {
+                last = Error::Remote(trf!(
+                    "connexion à {address} impossible : {e}",
+                    "cannot connect to {address}: {e}"
+                ));
+            }
+        }
+    }
+    Err(last)
+}
+
 impl Client {
     fn open(
         address: &str,
@@ -229,22 +284,11 @@ impl Client {
         timeout: Option<Duration>,
     ) -> Result<(Self, Hello, String)> {
         let address = with_default_port(address);
-        let sock = address
+        let candidates: Vec<SocketAddr> = address
             .to_socket_addrs()
             .map_err(|e| Error::Remote(trf!("{address} : {e}", "{address}: {e}")))?
-            .next()
-            .ok_or_else(|| {
-                Error::Remote(trf!(
-                    "{address} : adresse introuvable",
-                    "{address}: address not found"
-                ))
-            })?;
-        let tcp = TcpStream::connect_timeout(&sock, Duration::from_secs(8)).map_err(|e| {
-            Error::Remote(trf!(
-                "connexion à {address} impossible : {e}",
-                "cannot connect to {address}: {e}"
-            ))
-        })?;
+            .collect();
+        let tcp = connect_any(&address, &candidates)?;
         tcp.set_read_timeout(timeout)
             .and_then(|()| tcp.set_write_timeout(timeout))
             .map_err(|e| Error::Remote(e.to_string()))?;
@@ -305,6 +349,18 @@ impl Client {
     }
 
     fn write(&mut self, value: &impl Serialize) -> Result<()> {
+        // L'hôte couperait la connexion au milieu de l'envoi, sans dire pourquoi.
+        let mut size = ByteCount(0);
+        let measured = serde_json::to_writer(&mut size, value);
+        if measured.is_ok() && size.0 >= super::MAX_REQUEST_LINE {
+            return Err(Error::Remote(
+                tr!(
+                    "envoi trop gros pour un hôte distant (120 Mio au plus) : copie le fichier sur l'hôte",
+                    "too big to send to a remote host (120 MiB at most): copy the file on the host"
+                )
+                .into(),
+            ));
+        }
         control::write_json_line(self.stream.get_mut(), value)
             .map_err(|e| Error::Remote(trf!("envoi impossible : {e}", "cannot send: {e}")))
     }
@@ -320,7 +376,15 @@ impl Client {
             .ok()
             .and_then(|v| v.get("host")?.as_str().map(clean_host_name))
             .filter(|h| !h.is_empty());
-        let data = control::parse_wire(&raw).map_err(|e| Error::AuthRejected(e.to_string()))?;
+        let data = control::parse_wire(&raw).map_err(|e| {
+            let for_now = serde_json::from_str::<Value>(&raw)
+                .is_ok_and(|v| v.get("reason").is_some_and(|r| r == super::REFUSED_FOR_NOW));
+            if for_now {
+                Error::AuthDeferred(e.to_string())
+            } else {
+                Error::AuthRejected(e.to_string())
+            }
+        })?;
         let grant = serde_json::from_value(data).map_err(|e| {
             Error::Remote(trf!(
                 "réponse d'authentification : {e}",
@@ -350,7 +414,7 @@ impl Client {
         let (mut client, hello, fp) = Self::open(address, expected, Some(Duration::from_secs(20)))?;
         let token = to_hex(&derive_token(code, &from_hex(&hello.salt)?)?);
         let (grant, host) = client.authenticate(&token).map_err(|e| match e {
-            Error::AuthRejected(msg) => Error::Invalid(msg),
+            Error::AuthRejected(msg) | Error::AuthDeferred(msg) => Error::Invalid(msg),
             other => other,
         })?;
         let name = name.trim();
@@ -407,6 +471,10 @@ impl Client {
     }
 }
 
+/// Attente après un refus passager : assez pour ne pas remplir le journal de l'hôte, assez peu
+/// pour reprendre dès le retour sur le réseau local.
+const DEFERRED_RETRY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+
 /// Lien réutilisable vers un hôte : connexion rapide partagée + connexions dédiées aux tâches longues.
 #[derive(Debug)]
 pub struct Link {
@@ -415,6 +483,8 @@ pub struct Link {
     /// Refus d'authentification mémorisé : on ne réessaie plus (évite de déclencher
     /// le blocage anti-force-brute de l'hôte avec un jeton révoqué).
     rejected: Mutex<Option<String>>,
+    /// Refus passager et son heure : nouvel essai après [`DEFERRED_RETRY`].
+    deferred: Mutex<Option<(String, std::time::Instant)>>,
 }
 
 impl Link {
@@ -425,6 +495,7 @@ impl Link {
             profile,
             shared: Mutex::new(None),
             rejected: Mutex::new(None),
+            deferred: Mutex::new(None),
         }
     }
 
@@ -461,14 +532,24 @@ impl Link {
     }
 
     fn check_rejected(&self) -> Result<()> {
-        lock(&self.rejected)
-            .clone()
-            .map_or(Ok(()), |msg| Err(Error::AuthRejected(msg)))
+        if let Some(msg) = lock(&self.rejected).clone() {
+            return Err(Error::AuthRejected(msg));
+        }
+        match &*lock(&self.deferred) {
+            Some((msg, at)) if at.elapsed() < DEFERRED_RETRY => {
+                Err(Error::AuthDeferred(msg.clone()))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn remember(&self, result: Result<Value>) -> Result<Value> {
-        if let Err(Error::AuthRejected(msg)) = &result {
-            *lock(&self.rejected) = Some(msg.clone());
+        match &result {
+            Err(Error::AuthRejected(msg)) => *lock(&self.rejected) = Some(msg.clone()),
+            Err(Error::AuthDeferred(msg)) => {
+                *lock(&self.deferred) = Some((msg.clone(), std::time::Instant::now()));
+            }
+            _ => {}
         }
         result
     }
@@ -558,6 +639,11 @@ const fn safe_to_retry(req: &Request) -> bool {
             | Request::SearchModpacks { .. }
             | Request::ListJava
             | Request::ListJobs
+            | Request::ListWorlds { .. }
+            | Request::ListSchedule { .. }
+            | Request::ActionLog { .. }
+            | Request::CrashDiagnosis { .. }
+            | Request::CrashReport { .. }
             | Request::ListFiles { .. }
             | Request::ReadFile { .. }
             | Request::ReadMigration { .. }
@@ -824,5 +910,84 @@ mod tests {
         assert!(matches!(result, Err(Error::Remote(_))));
         assert_eq!(link.call(&Request::ListServers).unwrap(), json!([]));
         assert_eq!(host.join().unwrap(), [send, Request::ListServers]);
+    }
+
+    #[test]
+    fn two_hosts_with_the_same_name_are_both_kept() {
+        let mut profiles = Profiles::default();
+        profiles.upsert(profile("salon"));
+        let other = Profile {
+            address: "192.168.1.20:47820".into(),
+            fingerprint: "cd".repeat(32),
+            ..profile("salon")
+        };
+        profiles.upsert(other.clone());
+        assert_eq!(profiles.hosts.len(), 2, "le premier hôte a été remplacé");
+        // Appairé de nouveau (nouveau code) : remplacé, pas ajouté.
+        let token = "02".repeat(32);
+        profiles.upsert(Profile {
+            token: token.clone(),
+            ..profile("salon")
+        });
+        profiles.upsert(Profile { token, ..other });
+        let names: Vec<&str> = profiles.hosts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["salon", "salon (2)"]);
+    }
+
+    #[test]
+    fn every_address_of_a_name_is_tried() {
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let open = TcpListener::bind("127.0.0.1:0").unwrap();
+        let candidates = [closed.local_addr().unwrap(), open.local_addr().unwrap()];
+        drop(closed);
+        assert!(connect_any("hôte", &candidates).is_ok());
+        assert!(connect_any("hôte", &[]).is_err());
+    }
+
+    /// Un refus passager (code Admin en 4G, trop de tentatives) bloquait l'hôte pour de bon.
+    #[test]
+    fn a_temporary_refusal_does_not_condemn_the_code() {
+        let root = tempfile::tempdir().unwrap();
+        let identity = Identity::load_or_create(&Paths::rooted(root.path())).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let link = Link::new(Profile {
+            address: listener.local_addr().unwrap().to_string(),
+            fingerprint: identity.fingerprint(),
+            ..profile("test")
+        });
+        let host = std::thread::spawn(move || {
+            let welcome = json!({"ok":true,"data":{"id":"a","label":"test","role":"admin"}});
+            for answer in [
+                json!({"ok":false, "error":"pas d'ici", "reason":"for_now"}),
+                welcome,
+                json!({"ok":false, "error":"code révoqué"}),
+            ] {
+                let (tcp, _) = listener.accept().unwrap();
+                let tls = rustls::ServerConnection::new(identity.server_config().unwrap()).unwrap();
+                let mut stream = BufReader::new(StreamOwned::new(tls, tcp));
+                let hello = json!({"mcsm":"", "salt":"", "host":"mcsm"});
+                writeln!(stream.get_mut(), "{hello}").unwrap();
+                let mut line = String::new();
+                stream.read_line(&mut line).unwrap();
+                writeln!(stream.get_mut(), "{answer}").unwrap();
+                line.clear();
+                if answer["ok"] == true && stream.read_line(&mut line).unwrap_or(0) > 0 {
+                    writeln!(stream.get_mut(), "{}", json!({"ok":true,"data":[]})).unwrap();
+                }
+            }
+        });
+        let list = || link.call_dedicated(&Request::Backup { server: "x".into() });
+        for _ in 0..2 {
+            // La deuxième fois, sans déranger l'hôte.
+            let refused = list().unwrap_err();
+            assert!(refused.to_string().contains("pas d'ici"), "{refused}");
+        }
+        std::thread::sleep(Duration::from_millis(1100));
+        list().unwrap();
+        for _ in 0..2 {
+            let revoked = list().unwrap_err();
+            assert!(matches!(revoked, Error::AuthRejected(_)), "{revoked}");
+        }
+        host.join().unwrap();
     }
 }

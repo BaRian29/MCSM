@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Manager, config, is_hytale};
 use crate::archive;
+use crate::backup::unless_vanished;
 use crate::error::{Error, IoContext, Result};
 use crate::model::{Flavor, ServerId};
 use crate::nbt;
@@ -171,9 +172,16 @@ fn name_from(title: &str) -> String {
 }
 
 fn level_info(world: &Path) -> nbt::LevelInfo {
-    nbt::read_gzip(&world.join("level.dat"))
+    let mut info = nbt::read_gzip(&world.join("level.dat"))
         .map(|tag| nbt::level_info(&tag))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // Depuis Minecraft 26.1, la graine est dans un fichier à part.
+    if info.seed.is_none() {
+        info.seed = nbt::read_gzip(&world.join("data/minecraft/world_gen_settings.dat"))
+            .ok()
+            .and_then(|tag| nbt::world_gen_seed(&tag));
+    }
+    info
 }
 
 fn is_world(dir: &Path) -> bool {
@@ -433,7 +441,8 @@ impl Manager {
             let title = source.file_name().map(|n| n.to_string_lossy().into_owned());
             return self.import_world_from(key, name, title.as_deref(), step, |dest| {
                 step(tr!("Copie du monde", "Copying the world"));
-                copy_dir(source, dest)
+                copy_dir(source, dest)?;
+                gather_companions(source, dest, copy_dir)
             });
         }
         if !meta.is_file() {
@@ -454,7 +463,7 @@ impl Manager {
     ) -> Result<WorldInfo> {
         step(tr!("Vérification de l'archive", "Checking the archive"));
         let mut archive = archive::open(zip)?;
-        let prefix = world_prefix(&archive).ok_or_else(no_level_dat)?;
+        let prefix = world_prefix(&archive)?;
         let (_, entry) = self.world_server(key)?;
         let free = crate::metrics::disk_free(&entry.dir).unwrap_or(0);
         let limits = archive::Limits {
@@ -465,11 +474,22 @@ impl Manager {
             step(tr!("Extraction du monde", "Extracting the world"));
             let staging = dest.with_extension("unzip.mcsm-tmp");
             fs::create_dir(&staging).at(&staging)?;
+            let dimensions: Vec<PathBuf> = COMPANIONS
+                .iter()
+                .filter_map(|(suffix, dim)| companion_dir(&prefix, suffix, dim))
+                .collect();
             let keep = |rel: &Path| {
-                rel.starts_with(&prefix) && rel.file_name().is_none_or(|n| n != "session.lock")
+                (rel.starts_with(&prefix) || dimensions.iter().any(|d| rel.starts_with(d)))
+                    && rel.file_name().is_none_or(|n| n != "session.lock")
             };
-            let result = archive::extract(&mut archive, &staging, limits, &keep)
-                .and_then(|_| fs::rename(staging.join(&prefix), dest).at(dest));
+            let result = archive::extract(&mut archive, &staging, limits, &keep).and_then(|_| {
+                let world = staging.join(&prefix);
+                fs::rename(&world, dest).at(dest)?;
+                if prefix.as_os_str().is_empty() {
+                    return Ok(());
+                }
+                gather_companions(&world, dest, |from, to| fs::rename(from, to).at(to))
+            });
             // Au mieux : le dossier d'extraction est vide après le déplacement.
             let _ = fs::remove_dir_all(&staging);
             result
@@ -569,6 +589,12 @@ impl Manager {
         // Serveur en marche : le monde est d'abord écrit sur le disque, comme pour une
         // sauvegarde, sinon l'archive contiendrait des régions à moitié enregistrées.
         self.ensure_steady(&id, &entry)?;
+        let needed = std::iter::once("")
+            .chain(COMPANIONS.iter().map(|(suffix, _)| *suffix))
+            .map(|suffix| crate::metrics::dir_size(&entry.dir.join(format!("{name}{suffix}"))))
+            .fold(0, u64::saturating_add);
+        super::storage::ensure_room(crate::metrics::disk_free(&dir), needed)?;
+        let running = self.state(&id).is_alive();
         let live = self.pause_saving(key, &id, &entry, step);
         step(tr!("Compression du monde", "Compressing the world"));
         let zipped = zip_world(&entry.dir, &name, &tmp);
@@ -576,6 +602,7 @@ impl Manager {
             self.resume_saving(key, step);
         }
         zipped?;
+        self.ensure_not_stopped_during(running, &id, &entry)?;
         step(tr!("Calcul de l'empreinte", "Hashing"));
         super::transfer::publish_snapshot(&dir, tmp)
     }
@@ -637,9 +664,14 @@ fn no_level_dat() -> Error {
     )
 }
 
-/// Dossier du monde dans l'archive : celui du `level.dat` le moins profond.
-fn world_prefix(archive: &zip::ZipArchive<fs::File>) -> Option<PathBuf> {
-    archive
+/// Dossier du monde dans l'archive : celui du `level.dat` le moins profond. Les dimensions
+/// séparées de Paper (`world_nether` à côté de `world`) ont aussi un `level.dat` : elles ne
+/// comptent pas comme des mondes.
+///
+/// # Errors
+/// Aucun monde, ou plusieurs mondes entre lesquels rien ne permet de choisir.
+fn world_prefix(archive: &zip::ZipArchive<fs::File>) -> Result<PathBuf> {
+    let found: std::collections::BTreeSet<PathBuf> = archive
         .file_names()
         .filter_map(Result::ok)
         .filter_map(|name| {
@@ -647,7 +679,70 @@ fn world_prefix(archive: &zip::ZipArchive<fs::File>) -> Option<PathBuf> {
             (path.file_name()? == "level.dat").then(|| path.parent().map(Path::to_path_buf))?
         })
         .filter(|parent| crate::fsutil::is_contained(parent) || parent.as_os_str().is_empty())
-        .min_by_key(|parent| parent.components().count())
+        .collect();
+    let is_dimension = |path: &Path| {
+        path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+            COMPANIONS.iter().any(|(suffix, _)| {
+                n.strip_suffix(suffix)
+                    .is_some_and(|base| found.contains(&path.with_file_name(base)))
+            })
+        })
+    };
+    let worlds: Vec<&PathBuf> = found.iter().filter(|p| !is_dimension(p)).collect();
+    let depth = |p: &PathBuf| p.components().count();
+    let shallowest = worlds.iter().map(|p| depth(p)).min();
+    let nearest: Vec<&PathBuf> = worlds
+        .into_iter()
+        .filter(|p| Some(depth(p)) == shallowest)
+        .collect();
+    match nearest.as_slice() {
+        [] => Err(no_level_dat()),
+        [only] => Ok((*only).clone()),
+        several => {
+            let names: Vec<String> = several
+                .iter()
+                .take(5)
+                .map(|p| p.display().to_string())
+                .collect();
+            Err(Error::Invalid(trf!(
+                "l'archive contient plusieurs mondes ({}) : garde un seul monde dans le zip",
+                "the archive contains several worlds ({}): keep a single world in the zip",
+                names.join(", ")
+            )))
+        }
+    }
+}
+
+/// Dimension séparée de Paper rangée à côté du monde `world` : `world_nether/DIM-1`.
+fn companion_dir(world: &Path, suffix: &str, dim: &str) -> Option<PathBuf> {
+    let mut name = world.file_name()?.to_owned();
+    name.push(suffix);
+    Some(world.with_file_name(name).join(dim))
+}
+
+/// Remet les dimensions séparées de `source` (monde Paper) dans `dest`, au format solo.
+fn gather_companions(
+    source: &Path,
+    dest: &Path,
+    place: impl Fn(&Path, &Path) -> Result<()>,
+) -> Result<()> {
+    for (suffix, dim) in COMPANIONS {
+        let Some(from) = companion_dir(source, suffix, dim) else {
+            continue;
+        };
+        // Ni le dossier `world_nether` ni sa dimension ne doivent être des liens.
+        let real = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_dir());
+        if !(from.parent().is_some_and(real) && real(&from)) {
+            continue;
+        }
+        let to = dest.join(dim);
+        if to.symlink_metadata().is_ok() {
+            // Paper ne lit que la dimension séparée : l'autre est un reste d'avant Paper.
+            fs::remove_dir_all(&to).at(&to)?;
+        }
+        place(&from, &to)?;
+    }
+    Ok(())
 }
 
 /// Ajoute un dossier à l'archive sous `as_path`. Ni liens, ni verrou du monde.
@@ -656,7 +751,11 @@ fn add_dir(
     dir: &Path,
     as_path: &Path,
 ) -> Result<()> {
-    for item in fs::read_dir(dir).at(dir)? {
+    // Un serveur en marche supprime des fichiers temporaires pendant la copie.
+    let Some(items) = unless_vanished(fs::read_dir(dir), false).at(dir)? else {
+        return Ok(());
+    };
+    for item in items {
         let item = item.at(dir)?;
         let path = item.path();
         let name = as_path.join(item.file_name());
@@ -675,8 +774,10 @@ fn add_dir(
             let options = zip::write::SimpleFileOptions::default()
                 .large_file(true)
                 .compression_method(crate::backup::compression_for(&path));
+            let Some(mut src) = unless_vanished(fs::File::open(&path), false).at(&path)? else {
+                continue;
+            };
             zip.start_file(text, options)?;
-            let mut src = fs::File::open(&path).at(&path)?;
             std::io::copy(&mut src, zip).at(&path)?;
         } else {
             return Err(Error::UnsafePath(path.display().to_string()));

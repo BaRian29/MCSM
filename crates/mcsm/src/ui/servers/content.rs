@@ -240,6 +240,7 @@ fn search(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
                 .map_err(|e| e.to_string())
         });
     }
+    let mut install = None;
     egui::ScrollArea::vertical()
         .id_salt("results")
         .auto_shrink([false, false])
@@ -270,15 +271,18 @@ fn search(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary, label: &str) {
             Remote::Ready(hits) => {
                 for hit in hits {
                     if hit_card(ui, hit, can_install) {
-                        app.target.spawn(Request::InstallContent {
-                            server: s.id.0.clone(),
-                            project: hit.project_id.clone(),
-                        });
-                        app.server_view.content = Refresh::default();
+                        install = Some(hit.project_id.clone());
                     }
                 }
             }
         });
+    if let Some(project) = install {
+        app.spawn_job(Request::InstallContent {
+            server: s.id.0.clone(),
+            project,
+        });
+        app.server_view.content = Refresh::default();
+    }
 }
 
 /// Un résultat Modrinth. Renvoie `true` si « Installer » a été sélectionné.

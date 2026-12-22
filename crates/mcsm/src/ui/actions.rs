@@ -89,6 +89,12 @@ impl App {
         self.start_action(ok.into(), work, Box::new(after), true);
     }
 
+    /// Lance une tâche longue, suivie dans la liste des tâches. Une demande qui n'arrive pas
+    /// jusqu'à l'hôte est affichée ici.
+    pub(super) fn spawn_job(&mut self, req: mcsm_core::control::Request) {
+        self.act_long("", move |t| t.run_job(req), |_, _| {});
+    }
+
     fn start_action(
         &mut self,
         ok: String,
@@ -228,5 +234,37 @@ mod tests {
         assert_eq!(*order.lock().unwrap(), (0..20).collect::<Vec<_>>());
         assert_eq!(app.toasts.len(), 21);
         assert!(app.toasts.iter().any(|t| t.text == "refusé"));
+    }
+
+    /// L'installation demandée à un hôte injoignable était annoncée « lancée », puis rien.
+    #[test]
+    fn a_job_that_never_reaches_the_host_is_reported() {
+        let (_root, mut app) = app();
+        app.set_target(Target::Remote(Arc::new(Link::new(Profile {
+            name: "test".into(),
+            address: "127.0.0.1:1".into(),
+            fingerprint: String::new(),
+            token: String::new(),
+            role: None,
+        }))));
+        app.toasts.clear();
+        app.spawn_job(mcsm_core::control::Request::InstallJava { major: 21 });
+        wait(&mut app);
+        assert_eq!(app.toasts.len(), 1);
+        // Sur ce PC, l'échec est déjà montré par la tâche.
+        let target = Target::Local(Arc::clone(&app.manager));
+        let gone = mcsm_core::control::Request::Backup {
+            server: "absent".into(),
+        };
+        assert!(target.run_job(gone).is_ok());
+    }
+
+    #[test]
+    fn the_claude_model_is_saved_when_leaving_the_page() {
+        let (_root, mut app) = app();
+        app.settings.claude_model = Some("opus".into());
+        crate::ui::settings::save_claude_model(&mut app);
+        assert_eq!(app.manager.global().claude_model, "opus");
+        assert!(app.settings.claude_model.is_none());
     }
 }

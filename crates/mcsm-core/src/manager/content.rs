@@ -163,6 +163,11 @@ impl Manager {
                         )));
                     }
                     std::fs::rename(&from, &to).at(&from)?;
+                } else if !to.exists() {
+                    return Err(Error::Invalid(trf!(
+                        "« {file} » introuvable : recharge la liste",
+                        "“{file}” not found: reload the list"
+                    )));
                 }
                 if is_horizon(&entry) {
                     crate::horizon_mods::sync_list(&entry.dir)?;
@@ -961,5 +966,16 @@ mod tests {
         })
         .unwrap();
         m.export_server("test", &path, &|_| {}).unwrap();
+    }
+
+    #[test]
+    fn switching_a_mod_that_is_gone_says_so() {
+        let (_root, manager, dir) = test_server();
+        std::fs::create_dir_all(dir.join("mods")).unwrap();
+        let error = manager
+            .set_content_enabled("test", "parti.jar", false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("parti.jar"), "{error}");
     }
 }

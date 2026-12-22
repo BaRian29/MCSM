@@ -82,9 +82,14 @@ pub struct ServerView {
 impl ServerView {
     /// Oublie les données en cache pour les recharger à la prochaine image.
     pub fn invalidate(&mut self) {
+        self.invalidate_data();
+        self.config = Refresh::default();
+    }
+
+    /// Comme [`Self::invalidate`], sans toucher au formulaire en cours d'édition.
+    pub fn invalidate_data(&mut self) {
         self.detail = Refresh::default();
         self.content = Refresh::default();
-        self.config = Refresh::default();
     }
 }
 
@@ -333,7 +338,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, s: &ServerSummary) {
                     );
                 }
                 if ui.button(tr!("↻ Redémarrer", "↻ Restart")).clicked() {
-                    app.target.spawn(Request::RestartServer { server: id });
+                    app.spawn_job(Request::RestartServer { server: id });
                 } else if ui.button(tr!("■ Arrêter", "■ Stop")).clicked() {
                     app.act(
                         tr!("Arrêt demandé", "Stop requested"),

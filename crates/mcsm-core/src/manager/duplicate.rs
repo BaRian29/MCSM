@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use super::migration::{self, Extraction};
 use super::storage::{MIN_FREE_FOR_BACKUP, ServerGuard};
 use super::{Manager, lock, storage};
-use crate::backup;
+use crate::backup::{self, unless_vanished};
 use crate::error::{Error, IoContext, Result};
 use crate::model::ServerSummary;
 use crate::registry::{CONFIG_FILE, Entry};
@@ -35,7 +35,11 @@ impl Filter {
 /// copie serait incomplète (un monde rangé ailleurs par un lien, par exemple).
 fn measure(root: &Path, dir: &Path, filter: &Filter) -> Result<u64> {
     let mut total: u64 = 0;
-    for item in fs::read_dir(dir).at(dir)? {
+    // Un serveur en marche supprime des fichiers temporaires pendant la copie.
+    let Some(items) = unless_vanished(fs::read_dir(dir), false).at(dir)? else {
+        return Ok(0);
+    };
+    for item in items {
         let item = item.at(dir)?;
         let path = item.path();
         let rel = path.strip_prefix(root).unwrap_or(&path);
@@ -46,7 +50,9 @@ fn measure(root: &Path, dir: &Path, filter: &Filter) -> Result<u64> {
         let size = if kind.is_dir() {
             measure(root, &path, filter)?
         } else if kind.is_file() {
-            item.metadata().at(&path)?.len()
+            unless_vanished(item.metadata(), false)
+                .at(&path)?
+                .map_or(0, |m| m.len())
         } else {
             return Err(Error::UnsafePath(rel.display().to_string()));
         };
@@ -58,7 +64,10 @@ fn measure(root: &Path, dir: &Path, filter: &Filter) -> Result<u64> {
 /// Recopie l'arborescence retenue. `fs::copy` laisse le système partager les blocs quand il
 /// le peut (Btrfs, XFS) : la copie d'un gros monde y est presque instantanée.
 fn copy_tree(root: &Path, dir: &Path, dest: &Path, filter: &Filter) -> Result<()> {
-    for item in fs::read_dir(dir).at(dir)? {
+    let Some(items) = unless_vanished(fs::read_dir(dir), false).at(dir)? else {
+        return Ok(());
+    };
+    for item in items {
         let item = item.at(dir)?;
         let path = item.path();
         let rel = path.strip_prefix(root).unwrap_or(&path);
@@ -71,7 +80,8 @@ fn copy_tree(root: &Path, dir: &Path, dest: &Path, filter: &Filter) -> Result<()
             fs::create_dir(&target).at(&target)?;
             copy_tree(root, &path, dest, filter)?;
         } else if kind.is_file() {
-            fs::copy(&path, &target).at(&path)?;
+            // Disparu depuis la lecture du dossier : rien à copier.
+            let _copied = unless_vanished(fs::copy(&path, &target), false).at(&path)?;
         } else {
             // Apparu depuis la mesure.
             return Err(Error::UnsafePath(rel.display().to_string()));
@@ -121,6 +131,7 @@ impl Manager {
         let staging = Extraction::new(root)?;
         let dir = staging.path().join("server");
         fs::create_dir(&dir).at(&dir)?;
+        let running = self.state(&id).is_alive();
         let live = self.pause_saving(key, &id, &source, step);
         step(&trf!(
             "Copie des fichiers ({})",
@@ -132,6 +143,7 @@ impl Manager {
             self.resume_saving(key, step);
         }
         copied?;
+        self.ensure_not_stopped_during(running, &id, &source)?;
         let mut copy = migration::prepare(Entry {
             dir,
             config: source.config.clone(),

@@ -13,6 +13,7 @@ enum Item {
     User(String),
     Assistant(String),
     Tool {
+        id: String,
         name: String,
         input: String,
         result: Option<(bool, String)>,
@@ -48,14 +49,17 @@ impl ClaudeTab {
         match ev {
             Event::Session(id) => self.session = Some(id),
             Event::Text(t) => self.items.push(Item::Assistant(t)),
-            Event::ToolUse { name, input } => self.items.push(Item::Tool {
+            Event::ToolUse { id, name, input } => self.items.push(Item::Tool {
+                id,
                 name: name.strip_prefix(TOOL_PREFIX).unwrap_or(&name).to_owned(),
                 input,
                 result: None,
             }),
-            Event::ToolResult { is_error, text } => {
+            Event::ToolResult { id, is_error, text } => {
                 let pending = self.items.iter_mut().rev().find_map(|item| match item {
-                    Item::Tool { result, .. } if result.is_none() => Some(result),
+                    Item::Tool {
+                        id: tool, result, ..
+                    } if *tool == id && result.is_none() => Some(result),
                     Item::Tool { .. }
                     | Item::User(_)
                     | Item::Assistant(_)
@@ -360,6 +364,7 @@ fn bubble(ui: &mut egui::Ui, item: &Item) {
                     name,
                     input,
                     result,
+                    ..
                 } => {
                     let status = match result {
                         None => "…",
@@ -478,5 +483,26 @@ mod tests {
             tab_mcp_args(Some("salon"), true, false, true),
             ["mcp", "--redact", "--lock-config", "--remote", "salon"]
         );
+    }
+
+    /// Deux outils lancés ensemble : le premier résultat allait au dernier outil.
+    #[test]
+    fn each_result_goes_to_its_own_tool() {
+        let mut tab = ClaudeTab::new();
+        for line in [
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"un","input":{}},{"type":"tool_use","id":"b","name":"deux","input":{}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"pour un"}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":"pour deux"}]}}"#,
+        ] {
+            for event in claude::parse_line(line) {
+                tab.apply(event);
+            }
+        }
+        for item in &tab.items {
+            let Item::Tool { name, result, .. } = item else {
+                panic!("outil attendu");
+            };
+            assert_eq!(result.as_ref().unwrap().1, format!("pour {name}"));
+        }
     }
 }

@@ -35,6 +35,7 @@ eframe = { workspace = true, features = ["clipboard", "wayland", "x11"] }
 
 [dev-dependencies]
 mcsm-widgets = { workspace = true, features = ["ui-tests"] }
+tempfile.workspace = true
 zip.workspace = true
 
 [lints]

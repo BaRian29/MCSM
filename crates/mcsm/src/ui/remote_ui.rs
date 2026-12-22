@@ -468,8 +468,7 @@ pub fn hosts_card(app: &mut App, ui: &mut egui::Ui) {
         add_host_form(&mut app.settings.remote, ui);
     });
     if let Some(profile) = paired {
-        let name = profile.name.clone();
-        app.profiles.upsert(profile);
+        let name = app.profiles.upsert(profile);
         app.settings.remote = RemoteForms::default();
         save_profiles(app);
         app.toast(trf!(

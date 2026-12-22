@@ -2038,6 +2038,7 @@ dependencies = [
  "mcsm-core",
  "mcsm-widgets",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "winit",
  "zip",

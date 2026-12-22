@@ -582,3 +582,116 @@ fn a_received_world_survives_a_refused_import() {
     assert!(dir.join("neuf/level.dat").is_file());
     assert!(m.finished_upload(&id).is_err(), "envoi importé : effacé");
 }
+
+/// Un zip de serveur Paper contient un `level.dat` par dimension : importer celui du Nether
+/// (premier dans l'archive) perdait le monde principal sans rien dire.
+#[test]
+fn a_paper_world_is_imported_with_its_dimensions() {
+    let (root, m, dir) = server();
+    let level = level_dat("world", "1.21.1", 3955, 7);
+    let files: [(&str, &[u8]); 8] = [
+        ("srv/world_nether/level.dat", &level),
+        ("srv/world_nether/DIM-1/region/r.0.0.mca", b"nether"),
+        ("srv/world_the_end/level.dat", &level),
+        ("srv/world_the_end/DIM1/region/r.0.0.mca", b"end"),
+        ("srv/world/DIM1/region/r.0.0.mca", b"vieux"),
+        ("srv/world/level.dat", &level),
+        ("srv/world/region/r.0.0.mca", b"monde"),
+        ("srv/plugins/x.jar", b"x"),
+    ];
+    let zip = root.path().join("paper.zip");
+    zip_of(&zip, &files);
+    let folder = root.path().join("dossier");
+    for (name, data) in files {
+        write(&folder, name, data);
+    }
+    for (name, source) in [("zip", &zip), ("dossier", &folder.join("srv/world"))] {
+        m.import_world_file("test", source, Some(name), &|_| {})
+            .unwrap();
+        let read = |rel: &str| fs::read_to_string(dir.join(name).join(rel)).unwrap_or_default();
+        assert_eq!(read("region/r.0.0.mca"), "monde", "{name}");
+        assert_eq!(read("DIM-1/region/r.0.0.mca"), "nether", "{name}");
+        assert_eq!(read("DIM1/region/r.0.0.mca"), "end", "{name}");
+        assert!(!dir.join(name).join("plugins").exists());
+    }
+}
+
+#[test]
+fn an_archive_with_several_worlds_is_refused() {
+    let (root, m, dir) = server();
+    let zip = root.path().join("deux.zip");
+    let level = level_dat("w", "1.21.1", 3955, 7);
+    zip_of(
+        &zip,
+        &[("survie/level.dat", &level), ("creatif/level.dat", &level)],
+    );
+    let refused = m
+        .import_world_file("test", &zip, Some("neuf"), &|_| {})
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("survie") && refused.contains("creatif"),
+        "{refused}"
+    );
+    assert!(!dir.join("neuf").exists());
+}
+
+/// Un serveur en marche crée puis renomme sans cesse des fichiers `.tmp`.
+#[test]
+fn a_file_vanishing_during_the_copy_does_not_stop_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (_root, m, dir) = server();
+    let done = AtomicBool::new(false);
+    let players = dir.join("world/playerdata");
+    fs::create_dir_all(&players).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut i: u32 = 0;
+            while !done.load(Ordering::Relaxed) {
+                let tmp = players.join(format!("x-{i}.dat.tmp"));
+                fs::write(&tmp, b"x").unwrap();
+                fs::rename(&tmp, players.join("x.dat")).unwrap();
+                i = i.wrapping_add(1);
+            }
+        });
+        let results: Vec<_> = (0..15)
+            .flat_map(|i| {
+                [
+                    m.export_world("test", "world", &|_| {}).map(drop),
+                    m.duplicate("test", &format!("c{i}"), false, &|_| {})
+                        .map(drop),
+                ]
+            })
+            .collect();
+        done.store(true, Ordering::Relaxed);
+        for result in results {
+            result.unwrap();
+        }
+    });
+}
+
+/// Minecraft 26.1 a sorti la graine de `level.dat`.
+#[test]
+fn the_seed_is_read_from_its_own_file_too() {
+    use crate::nbt::{Tag, tests::write as write_nbt};
+    let (_root, m, dir) = server();
+    let gz = |root: &Tag| {
+        let mut raw = vec![10];
+        write_nbt(&mut raw, &Tag::String(String::new()));
+        write_nbt(&mut raw, root);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&raw).unwrap();
+        gz.finish().unwrap()
+    };
+    let compound = |name: &str, tag: Tag| Tag::Compound(vec![(name.into(), tag)]);
+    let level = compound("Data", compound("LevelName", Tag::String("w".into())));
+    write(&dir, "world/level.dat", &gz(&level));
+    write(
+        &dir,
+        "world/data/minecraft/world_gen_settings.dat",
+        &gz(&compound("data", compound("seed", Tag::Long(-42)))),
+    );
+    let worlds = m.list_worlds("test").unwrap();
+    let world = worlds.iter().find(|w| w.name == "world").unwrap();
+    assert_eq!(world.seed, Some(-42));
+}

@@ -138,6 +138,8 @@ pub struct Manager {
         Mutex<HashMap<ServerId, (String, std::time::Instant, crate::mod_updates::UpdateReport)>>,
     /// Une seule installation de Java à la fois (dossier temporaire partagé, gros téléchargement).
     java_install: Mutex<()>,
+    /// MCSM se ferme : plus aucun démarrage.
+    closing: std::sync::atomic::AtomicBool,
     /// Anti-abus de l'accès distant, conservé d'une écoute à la suivante.
     remote_limits: Arc<crate::remote::Limits>,
     me: Weak<Self>,
@@ -204,6 +206,7 @@ impl Manager {
             scheduler: Mutex::default(),
             update_cache: Mutex::default(),
             java_install: Mutex::new(()),
+            closing: std::sync::atomic::AtomicBool::new(false),
             remote_limits: Arc::default(),
             me: Weak::clone(me),
         }))
