@@ -6,7 +6,6 @@
 
 use mcsm_core::{tr, trf};
 use std::io::{BufRead, Write};
-use std::sync::Arc;
 
 use mcsm_core::audit::{Caller, Origin};
 use mcsm_core::control::{self, Client, Request};
@@ -468,7 +467,6 @@ fn to_request(name: &str, arguments: Option<Value>) -> Result<Request, String> {
 /// Exécute les requêtes via l'hôte, ou localement si possible.
 struct Router {
     paths: Paths,
-    local: Option<Arc<Manager>>,
     /// Protections demandées (`--redact`, `--lock-config`, `--lock-console`).
     locks: Locks,
     /// Hôte distant ciblé (`mcsm mcp --remote <nom>`).
@@ -495,7 +493,7 @@ impl Router {
 
     /// Exécute une requête ; avec `--redact`, masque les secrets de la réponse et refuse
     /// d'écrire le masque (Claude ne voit que lui : il remplacerait le vrai secret).
-    fn call(&mut self, req: &Request) -> Result<Value, String> {
+    fn call(&self, req: &Request) -> Result<Value, String> {
         if self.locks.redact && writes_mask(req) {
             return Err(trf!(
                 "refusé : le contenu contient le masque « {MASK} » d'un secret ; modifie seulement les \
@@ -523,7 +521,7 @@ impl Router {
         Ok(wrapped.get_mut("data").map(Value::take).unwrap_or_default())
     }
 
-    fn run(&mut self, req: &Request) -> Result<Value, Error> {
+    fn run(&self, req: &Request) -> Result<Value, Error> {
         if let Some(link) = &self.remote {
             // Connexion dédiée : certaines opérations (création…) durent plusieurs minutes.
             return link.call_dedicated(req);
@@ -532,13 +530,8 @@ impl Router {
             Ok(mut client) => client.call(req),
             Err(_) if req.needs_host() => Err(Error::NeedsHost),
             Err(_) => {
-                let manager = if let Some(m) = &self.local {
-                    Arc::clone(m)
-                } else {
-                    let m = Manager::open(self.paths.clone())?;
-                    self.local = Some(Arc::clone(&m));
-                    m
-                };
+                // Rouvert à chaque appel : l'application a pu changer des réglages entre-temps.
+                let manager = Manager::open(self.paths.clone())?;
                 control::handle_from(&manager, req.clone(), Origin::Claude)
             }
         }
@@ -573,7 +566,7 @@ fn tool_result(text: &str, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
 }
 
-fn dispatch(router: &mut Router, msg: &Value) -> Option<Value> {
+fn dispatch(router: &Router, msg: &Value) -> Option<Value> {
     let id = msg.get("id")?.clone();
     let method = msg
         .get("method")
@@ -769,9 +762,8 @@ pub fn run(remote: Option<&str>, locks: Locks) -> anyhow::Result<()> {
         }
         None => None,
     };
-    let mut router = Router {
+    let router = Router {
         paths,
-        local: None,
         locks,
         remote,
     };
@@ -783,7 +775,7 @@ pub fn run(remote: Option<&str>, locks: Locks) -> anyhow::Result<()> {
             continue;
         }
         let response = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => dispatch(&mut router, &msg),
+            Ok(msg) => dispatch(&router, &msg),
             Err(e) => Some(json!({
                 "jsonrpc": "2.0", "id": null,
                 "error": {"code": -32700, "message": trf!("JSON invalide : {e}", "invalid JSON: {e}")}
@@ -853,5 +845,31 @@ mod tests {
         };
         assert!(files.refusal("write_file").is_some() && files.refusal("read_file").is_none());
         assert_eq!(Locks::default().args(), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn offline_calls_see_what_the_app_changed_in_between() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted(root.path());
+        let router = Router {
+            paths: paths.clone(),
+            locks: Locks::default(),
+            remote: None,
+        };
+        let app = Manager::open(paths.clone()).unwrap();
+        let dir = paths.servers_dir.join("test");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("server.jar"), []).unwrap();
+        app.import_existing(&dir, None).unwrap();
+        let keep = |router: &Router| {
+            let request = Request::ServerInfo {
+                server: "test".into(),
+            };
+            router.call(&request).unwrap()["config"]["backup"]["keep"].clone()
+        };
+        for wanted in [3, 7] {
+            app.set_backup_policy("test", Some(wanted), None).unwrap();
+            assert_eq!(keep(&router), json!(wanted));
+        }
     }
 }

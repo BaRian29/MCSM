@@ -140,7 +140,8 @@ pub struct CreateSpec {
     pub install_java: bool,
 }
 
-/// Compare deux versions « naturellement » (`1.21.10` > `1.21.9`, `26.1` > `1.21.11`).
+/// Compare deux versions « naturellement » (`1.21.10` > `1.21.9`, `26.1` > `1.21.11`). Une
+/// préversion passe avant la version finale du même numéro (`1.21.11-rc3` < `1.21.11`).
 #[must_use]
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
     let key = |s: &str| -> Vec<u64> {
@@ -149,7 +150,22 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
             .filter_map(|p| p.parse().ok())
             .collect()
     };
-    key(a).cmp(&key(b)).then_with(|| b.len().cmp(&a.len()))
+    // (numéro, version finale ?, préversion)
+    let parts = |s: &str| {
+        let pre = ["-pre", "-rc", "-snapshot", "-beta", "-alpha"]
+            .iter()
+            .filter_map(|tag| s.find(tag))
+            .min();
+        let (core, rest) = s.split_at(pre.unwrap_or(s.len()));
+        let stage = rest
+            .trim_start_matches('-')
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        (key(core), pre.is_none(), stage, key(rest))
+    };
+    parts(a).cmp(&parts(b)).then_with(|| b.len().cmp(&a.len()))
 }
 
 /// Transforme un nom en identifiant de dossier.
@@ -532,5 +548,33 @@ mod tests {
         )
         .expect("spec valide");
         assert_eq!(spec.flavor, FlavorRequest::Fabric { loader: None });
+    }
+
+    #[test]
+    fn a_release_candidate_sorts_below_its_release() {
+        let mut v = vec![
+            "1.21.11-rc3",
+            "1.21.10",
+            "1.21.11",
+            "1.21.11-pre1",
+            "1.21.11-rc1",
+            "26.1-snapshot-2",
+            "21.1.0-beta",
+            "21.1.0",
+        ];
+        v.sort_by(|a, b| compare_versions(b, a));
+        assert_eq!(
+            v,
+            [
+                "26.1-snapshot-2",
+                "21.1.0",
+                "21.1.0-beta",
+                "1.21.11",
+                "1.21.11-rc3",
+                "1.21.11-rc1",
+                "1.21.11-pre1",
+                "1.21.10",
+            ]
+        );
     }
 }

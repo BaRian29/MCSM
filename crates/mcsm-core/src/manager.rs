@@ -389,6 +389,8 @@ impl Manager {
     pub fn rescan(&self) {
         self.rescan_javas();
         let global = self.global();
+        // Un réglage enregistré entre la lecture et la mise à jour du registre serait annulé.
+        let turn = lock(&self.config_writes);
         let (fresh, warnings) = Registry::scan(&self.paths, &global);
         let gone: Vec<ServerId> = lock(&self.registry)
             .iter()
@@ -403,6 +405,7 @@ impl Manager {
             registry.insert(e.dir.clone(), e.config.clone());
         }
         drop(registry);
+        drop(turn);
         lock(&self.warnings).extend(warnings);
         self.notify();
     }

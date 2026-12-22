@@ -75,7 +75,7 @@ jobs:
           echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$pass" >> "$GITHUB_ENV"
 
       - name: Clippy (profil du workspace)
-        run: cargo clippy -p mcsm-android --all-targets -- -D warnings
+        run: cargo clippy -p mcsm-android --all-targets --locked -- -D warnings
 
       - name: APK
         working-directory: crates/mcsm-android

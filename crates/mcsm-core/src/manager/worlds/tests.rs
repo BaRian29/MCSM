@@ -695,3 +695,25 @@ fn the_seed_is_read_from_its_own_file_too() {
     let world = worlds.iter().find(|w| w.name == "world").unwrap();
     assert_eq!(world.seed, Some(-42));
 }
+
+#[test]
+fn a_numbered_world_name_stays_short_enough_to_be_used() {
+    let long = "m".repeat(NAME_MAX);
+    let second = numbered(&long, 2);
+    assert_eq!(checked_name(&second).unwrap(), second);
+    assert!(second.ends_with("m (2)"), "{second}");
+    assert_eq!(numbered("monde", 1), "monde");
+}
+
+#[test]
+fn a_new_world_never_takes_the_name_of_another_worlds_dimension() {
+    let (_root, m, dir) = server();
+    let spec = |name: &str| NewWorld {
+        name: name.into(),
+        ..NewWorld::default()
+    };
+    write(&dir, "base/level.dat", b"x");
+    assert!(m.create_world("test", &spec("base_nether")).is_err());
+    assert!(taken(&dir, "base_the_end"));
+    assert!(!taken(&dir, "autre_nether"));
+}

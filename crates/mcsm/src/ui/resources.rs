@@ -681,11 +681,8 @@ fn allocation(
         let selection = selection.get_or_insert_with(|| current.clone());
         ui.add_enabled_ui(admin, |ui| {
             // Regroupement par cache L3 (CCD / cluster).
-            let mut groups: Vec<Option<u32>> = topo.iter().map(|c| c.l3_group).collect();
-            groups.dedup();
-            for g in groups {
+            for (g, members) in mcsm_core::topology::l3_groups(topo) {
                 ui.horizontal_wrapped(|ui| {
-                    let members: Vec<&CpuInfo> = topo.iter().filter(|c| c.l3_group == g).collect();
                     let l3 = members.first().and_then(|c| c.l3_kb).map_or_else(String::new, |kb| trf!(" · L3 {} Mo", " · L3 {} MB", kb / 1024));
                     ui.label(RichText::new(trf!("Groupe {}{l3}", "Group {}{l3}", g.map_or_else(|| "?".to_owned(), |x| x.to_string()))).small().color(theme::MUTED));
                     for c in members {

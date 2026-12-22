@@ -117,6 +117,42 @@ fn inventory(directory: &Path, size: Option<u64>) -> Result<BTreeMap<String, Ins
     Ok(files)
 }
 
+/// Fichier présent d'un projet Modrinth.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Present {
+    pub name: String,
+    pub enabled: bool,
+}
+
+/// Projets Modrinth déjà dans le dossier, reconnus à l'empreinte de leurs fichiers quels que
+/// soient leur version et leur nom. Un dossier que MCSM ne sait pas inventorier (un mod à la
+/// fois actif et désactivé…) ne bloque pas l'installation d'un autre mod : rien n'est reconnu.
+pub(crate) fn installed_projects(
+    dir: &Path,
+    lookup: impl FnOnce(&serde_json::Value) -> Result<HashMap<String, Version>>,
+) -> Result<BTreeMap<String, Present>> {
+    let files = inventory(dir, None).unwrap_or_default();
+    if files.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let hashes: Vec<&str> = files.values().map(|f| f.sha512.as_str()).collect();
+    let versions = lookup(&serde_json::json!({"algorithm": "sha512", "hashes": hashes}))?;
+    let mut projects = BTreeMap::new();
+    for (name, file) in files {
+        if let Some(version) = versions.get(&file.sha512) {
+            let enabled = file.enabled;
+            projects.insert(version.project_id.clone(), Present { name, enabled });
+        }
+    }
+    Ok(projects)
+}
+
+pub(crate) fn installed_on_modrinth(dir: &Path) -> Result<BTreeMap<String, Present>> {
+    installed_projects(dir, |query| {
+        http::post_json(&format!("{API}/version_files"), query)
+    })
+}
+
 // La mise à jour conserve le nom local. Une dépendance demandée sous son nom
 // publié peut donc déjà être présente, voire avoir été désactivée.
 pub(crate) fn already_installed(dir: &Path, file: &VersionFile) -> Result<bool> {

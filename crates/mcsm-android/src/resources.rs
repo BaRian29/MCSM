@@ -603,15 +603,6 @@ fn cpu_label(c: &CpuInfo) -> String {
     .join(" · ")
 }
 
-/// Groupes de cache L3 (CCD / cluster), dans l'ordre de la topologie.
-fn l3_groups(topo: &[CpuInfo]) -> Vec<(Option<u32>, Vec<&CpuInfo>)> {
-    let mut keys: Vec<Option<u32>> = topo.iter().map(|c| c.l3_group).collect();
-    keys.dedup();
-    keys.into_iter()
-        .map(|g| (g, topo.iter().filter(|c| c.l3_group == g).collect()))
-        .collect()
-}
-
 fn allocation(
     ui: &mut egui::Ui,
     ops: &mut Ops<'_>,
@@ -661,7 +652,7 @@ fn allocation(
             // aucune copie à resynchroniser après « Appliquer ».
             let mut chosen = selection.clone().unwrap_or_else(|| current.clone());
             let mut edited = false;
-            for (group, members) in l3_groups(topo) {
+            for (group, members) in mcsm_core::topology::l3_groups(topo) {
                 let l3 = members
                     .first()
                     .and_then(|c| c.l3_kb)
@@ -762,7 +753,7 @@ mod tests {
             cpu(1, vec![1], 0, CoreKind::Standard),
             cpu(2, vec![2], 2, CoreKind::Efficiency),
         ];
-        let groups: Vec<(Option<u32>, Vec<u32>)> = l3_groups(&topo)
+        let groups: Vec<(Option<u32>, Vec<u32>)> = mcsm_core::topology::l3_groups(&topo)
             .into_iter()
             .map(|(g, m)| (g, m.iter().map(|c| c.cpu).collect()))
             .collect();

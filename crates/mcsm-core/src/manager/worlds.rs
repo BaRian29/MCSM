@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Manager, config, is_hytale};
+use super::{Manager, config, is_hytale, lock};
 use crate::archive;
 use crate::backup::unless_vanished;
 use crate::error::{Error, IoContext, Result};
@@ -206,6 +206,25 @@ fn own_world(server: &Path, name: &str) -> bool {
     is_world(&server.join(name)) && !is_companion(server, name)
 }
 
+/// Nom inutilisable pour un nouveau monde : déjà pris, ou celui de la dimension Paper d'un
+/// monde présent (`world_nether` à côté de `world`), qui serait pris pour elle.
+fn taken(server: &Path, name: &str) -> bool {
+    occupied(server, name) || is_companion(server, name)
+}
+
+/// `nom`, puis `nom (2)`, `nom (3)`… raccourci pour ne jamais dépasser [`NAME_MAX`].
+fn numbered(name: &str, n: usize) -> String {
+    if n == 1 {
+        return name.to_owned();
+    }
+    let suffix = format!(" ({n})");
+    let base: String = name
+        .chars()
+        .take(NAME_MAX.saturating_sub(suffix.len()))
+        .collect();
+    format!("{}{suffix}", base.trim_end())
+}
+
 fn occupied(server: &Path, name: &str) -> bool {
     std::iter::once(String::new())
         .chain(COMPANIONS.iter().map(|(suffix, _)| (*suffix).to_owned()))
@@ -314,6 +333,7 @@ impl Manager {
     fn set_world_properties(&self, key: &str, changes: &[(&str, String)]) -> Result<()> {
         let (id, entry) = self.world_server(key)?;
         let (_busy, _frozen) = self.freeze_stopped(&id, &entry)?;
+        let _turn = lock(&self.config_writes);
         let text = config::read_config(&entry.dir, "server.properties")?;
         let mut props = crate::properties::Properties::parse(&text);
         for (k, v) in changes {
@@ -331,7 +351,7 @@ impl Manager {
     pub fn create_world(&self, key: &str, spec: &NewWorld) -> Result<()> {
         let (_, entry) = self.world_server(key)?;
         let name = checked_name(&spec.name)?;
-        if occupied(&entry.dir, &name) {
+        if taken(&entry.dir, &name) {
             return Err(Error::Invalid(trf!(
                 "« {name} » existe déjà dans le dossier du serveur",
                 "“{name}” already exists in the server folder"
@@ -539,14 +559,8 @@ impl Manager {
             ),
         };
         let final_name = (1..=1000)
-            .map(|n| {
-                if n == 1 {
-                    wanted.clone()
-                } else {
-                    format!("{wanted} ({n})")
-                }
-            })
-            .find(|candidate| !occupied(&entry.dir, candidate) && !reserved(candidate))
+            .map(|n| numbered(&wanted, n))
+            .find(|candidate| !taken(&entry.dir, candidate) && !reserved(candidate))
             .ok_or_else(|| Error::Invalid(tr!("aucun nom libre", "no free name").into()))?;
         step(tr!("Enregistrement du monde", "Saving the world"));
         let dest = entry.dir.join(&final_name);
