@@ -2,7 +2,7 @@
 
 🇬🇧 **English** · 🇫🇷 [Français](README.fr.md)
 
-MCSM is a Linux desktop app (Rust, egui) that installs and runs game servers on your PC. An Android app and other PCs can drive it remotely, and Claude can drive it through MCP.
+MCSM is a Linux desktop app (Rust, egui) that installs and runs game servers on your PC. An Android app and other PCs can drive it remotely, and Claude can drive it through MCP. It also has a command line: see the [command-line guide](docs/cli.md).
 
 [![Server list and live console](docs/screenshots/en/console.png)](docs/screenshots/en/console.png)
 
@@ -55,6 +55,7 @@ MCSM is a Linux desktop app (Rust, egui) that installs and runs game servers on 
 - Remote access over TLS with per-device codes and three roles.
 - Action log: who started, stopped, changed or deleted what, from where and when.
 - Android app (remote client), copy of a server between PCs, Claude tab and MCP server.
+- Command line, and a mode without a window for a PC without a screen.
 - English and French interface.
 
 ## Supported servers
@@ -106,7 +107,9 @@ Packages are attached to each [GitHub release](https://github.com/BaRian29/MCSM/
 
 - The Linux packages hold the same binary: x86-64, glibc 2.35 or newer, Wayland or X11.
 - They install `mcsm`, a menu entry, the icon and the `mcsm-headless` systemd user service.
-- To update, install the new package. If MCSM is in the tray, quit it from the tray menu and start it again.
+- To update, install the new package. If MCSM is in the tray, quit it from the tray menu and start it again. Update the host and its phones together.
+- To remove the archive version: `./install.sh --uninstall`. Servers and settings are kept, as with the other packages.
+- Releases after 1.6.0 come with a `SHA256SUMS` file: `sha256sum --ignore-missing -c SHA256SUMS`.
 
 ### NixOS
 
@@ -135,6 +138,8 @@ cd packaging && makepkg -si       # Arch package, for this PC only
 | “Browse…” dialogs | `xdg-desktop-portal` | type paths by hand |
 | Tray icon | StatusNotifierItem (KDE, Xfce, Cinnamon; GNOME with AppIndicator) | closing the window quits MCSM |
 | `mcsm-headless` service | systemd | run `mcsm headless` yourself |
+
+For a PC without a screen, see [Server without a screen](docs/cli.md#server-without-a-screen).
 
 ## Quick start
 
@@ -191,7 +196,7 @@ Each Minecraft version needs the Java given by Mojang's manifest (for example 8 
 
 ## Worlds
 
-**Worlds** tab (Minecraft Java servers), or `mcsm world list|new|use|import|export|delete`.
+**Worlds** tab (Minecraft Java servers), or [`mcsm world`](docs/cli.md#worlds).
 
 | Action | Detail | Role |
 |---|---|---|
@@ -212,7 +217,9 @@ Each Minecraft version needs the Java given by Mojang's manifest (for example 8 
 ## Backups
 
 - Zip of the world, configuration and mods. Libraries, logs and re-downloadable files are left out.
-- A running Minecraft server gets `save-off` and `save-all flush` before the copy.
+- A running Minecraft server gets `save-off` and `save-all flush` before the copy. A restart requested meanwhile waits for the backup to finish.
+- Compression uses half of the processor's cores, 8 at most.
+- Folders stored elsewhere through a symbolic link are not in the backup: MCSM names them, back them up separately. A restore keeps the links.
 - **Rotation**: keeps the 10 latest backups by default (0 = all). Zips you added by hand are never deleted.
 - **Pin**: a pinned backup is never deleted by rotation.
 - **Backup on stop** (off by default): after a requested stop, at most once every 10 minutes, never after a crash.
@@ -221,13 +228,7 @@ Each Minecraft version needs the Java given by Mojang's manifest (for example 8 
 - Archives with `../`, absolute paths or links are refused. 2 GiB of free space are always kept.
 - MCSM settings (`mcsm.toml`) and Hytale credentials are never replaced.
 
-```bash
-mcsm backup create <server>
-mcsm backup list <server>
-mcsm backup restore <server> <file.zip> [--world]
-mcsm backup pin <server> <file.zip> [--off]
-mcsm backup policy <server> --keep 10 --on-stop true
-```
+On the command line: [`mcsm backup`](docs/cli.md#backups).
 
 ## Scheduled tasks
 
@@ -236,15 +237,9 @@ mcsm backup policy <server> --keep 10 --on-stop true
 - Minecraft players are warned 15, 5 and 1 minute before a scheduled restart or stop.
 - A backup missed while the PC was off runs once when MCSM is back. Other missed tasks are only logged.
 - **Run** starts a task now. The last 50 runs are kept per server.
-- Tasks run in the open app or in `mcsm headless`.
+- At most 20 tasks per server. They run in the open app or in `mcsm headless`.
 
-```bash
-mcsm schedule add <server> --at 04:00 --restart
-mcsm schedule add <server> --at 20:30 --days sat,sun --backup
-mcsm schedule add <server> --every 6 --command "say Remember to vote!"
-mcsm schedule list <server>
-mcsm schedule run <server> t2
-```
+On the command line: [`mcsm schedule`](docs/cli.md#scheduled-tasks).
 
 ## Players
 
@@ -257,14 +252,14 @@ mcsm schedule run <server> t2
 ## Server files
 
 - **Files** tab (PC and Android): browse, read, edit, create and delete text files of the server folder.
-- Text files up to 1 MiB. Every overwritten or deleted version is copied to the server's history folder.
+- Text files up to 1 MiB. Overwritten or deleted versions are copied to the server's history folder, which keeps the latest 20 of each file.
 - `mcsm.toml`, `libraries/`, launch files and Hytale credentials cannot be changed.
 - A file changed since you opened it is not overwritten.
 - Remotely: editing needs an Admin code and the host's **Allow remote file editing** box.
 
 ## Crash explanation
 
-After a crash, the console shows the likely cause and a box offers the fix. Server stopped: **Analyse the last crash**. On the command line: `mcsm crash <server> [--report]`.
+After a crash, the console shows the likely cause and a box offers the fix. Server stopped: **Analyse the last crash**. On the command line: [`mcsm crash`](docs/cli.md#crashes).
 
 | Found | Fix offered |
 |---|---|
@@ -312,13 +307,7 @@ Values are relative to what the server may use (its allowed cores and `-Xmx`), n
 2. Create one code per device: a name, a role, **Generate**. The code (`XXXX-XXXX-XXXX-XXXX`) is shown once.
 3. Give the device the address (port 47820 by default) and the TLS fingerprint.
 
-```bash
-mcsm host code --label "Leo's PC" --role viewer   # viewer | operator | admin
-mcsm host codes
-mcsm host role <id> operator
-mcsm host revoke <id>                             # or --all
-mcsm host enable --bind 0.0.0.0:47820 && mcsm headless
-```
+On the command line: [`mcsm host`](docs/cli.md#open-this-pc-to-remote-access).
 
 ### Client (another PC)
 
@@ -326,11 +315,7 @@ mcsm host enable --bind 0.0.0.0:47820 && mcsm headless
 2. Compare the fingerprint with the host's, enter a name and the code, **Pair**.
 3. The selector at the top right switches between **This PC** and the host.
 
-```bash
-mcsm remote pair 192.168.1.20 ABCD-EFGH-JKMN-PQRS --name livingroom
-mcsm --remote livingroom list
-mcsm --remote livingroom logs survival -f
-```
+On the command line: [`mcsm remote`](docs/cli.md#drive-a-remote-host), then `mcsm --remote <host> …`.
 
 ### Roles
 
@@ -356,7 +341,7 @@ The host checks the role on every request. A role change or a revocation applies
 
 ## Action log
 
-**📜 Log** page on the PC, **Action log** on Android (Admin codes), `mcsm log` on the command line.
+**📜 Log** page on the PC, **Action log** on Android (Admin codes), [`mcsm log`](docs/cli.md#action-log) on the command line.
 
 - One line per action that changes something: start, stop, console command, properties, mods, files, backups, schedule, access codes, settings…
 - Origin: this PC, command line, Claude, schedule, or remote access with the code name, its role and the IP address.
@@ -366,15 +351,9 @@ The host checks the role on every request. A role change or a revocation applies
 - Kept 90 days, 10 MB at most. Filters by server and by origin.
 - Remote reading is for Admin codes only. Hosts older than 1.6: no log.
 
-```bash
-mcsm log                                   # last 50 actions
-mcsm log --server survival --since 7d      # 30m, 12h, 7d
-mcsm log --origin remote --limit 200       # local, cli, claude, schedule, remote
-```
-
 ## Duplicate a server
 
-**Configuration** tab → **Duplicate…** (PC and Android, Admin codes), or `mcsm duplicate <server> "<name>" [--fresh-world]`.
+**Configuration** tab → **Duplicate…** (PC and Android, Admin codes), or [`mcsm duplicate`](docs/cli.md#duplicate-a-server).
 
 - Copy on the same PC, to test an update or a mod without touching the original.
 - Works even while the server runs: `save-off` and `save-all flush` before the copy, `save-on` after (like a backup).
@@ -394,7 +373,7 @@ mcsm log --origin remote --limit 200       # local, cli, claude, schedule, remot
 - The copy is a snapshot sent in 2 MiB chunks over TLS and checked with SHA-256. **Pause** and **Resume** keep downloaded bytes.
 - The copy starts stopped, with a free name and port. Schedules and auto restart are off.
 - Not copied: pairing credentials, Hytale authorization, backups, logs. Linked worlds are refused.
-- Command line, with MCSM closed: `mcsm remote transfer <host> <server> [--name "Name"] [--move [--delete-files]]`.
+- Command line, with MCSM closed: [`mcsm remote transfer`](docs/cli.md#copy-a-server-to-this-pc).
 
 ## Android app
 
@@ -447,28 +426,28 @@ Then ask `claude`, for example: “start my Fabric server and tell me when it's 
 
 - MCSM only protects its own tools. In a Claude Code session without permission prompts, Claude also has your shell and files: don't read server logs there.
 - Actions on processes (start, stop, console) need the app or `mcsm headless` running.
+- Options to allow more or less: [command-line guide](docs/cli.md#claude-code).
 
 ## Command line
 
 ```bash
-mcsm                            # graphical interface
-mcsm list
-mcsm start|stop|restart <server>
-mcsm cmd <server> say Hello
-mcsm logs <server> -f
-mcsm log [--server <server>] [--since 7d]
-mcsm duplicate <server> "<name>" [--fresh-world]
-mcsm crash <server> [--report]
-mcsm world list|new|use|import|export|delete <server> …
-mcsm backup …  /  mcsm schedule …  /  mcsm host …  /  mcsm remote …
-mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
-mcsm headless                   # host without window (systemctl --user enable --now mcsm-headless)
+mcsm list                     # servers and their state
+mcsm start survival           # stop, restart
+mcsm logs survival -f         # follow the console
+mcsm cmd survival say Hello   # console command
+mcsm backup create survival
+mcsm --remote livingroom list # same thing on a remote host
+mcsm headless                 # host the servers without a window
 ```
+
+Starting, stopping and the console need the application (or `mcsm headless`) running on the PC that hosts the server.
+
+**[Command-line guide](docs/cli.md)**: every command with examples, server without a screen, remote access, creating a server, scripts and troubleshooting. `mcsm --help` gives the built-in help.
 
 ## Background and tray icon
 
 - Closing the window keeps MCSM running in the tray: servers, remote access and the Claude socket stay up.
-- Left click on the icon shows the window; right click → **Quit** stops the servers cleanly (up to 60 s) and exits.
+- Left click on the icon shows the window; right click → **Quit** stops the servers cleanly (up to 60 s), lets running backups and jobs finish (up to 60 s), then exits.
 - Starting MCSM again shows the running instance instead of a second one.
 - On SIGTERM, SIGINT or SIGHUP, MCSM stops the servers first.
 
@@ -491,7 +470,7 @@ mcsm headless                   # host without window (systemctl --user enable -
 ## Known limitations
 
 - Linux only (metrics read `/proc`). The exact TPS is not read: use `spark` for profiling.
-- The GUI and `mcsm headless` cannot both host the local socket on one PC.
+- Run either the application or `mcsm headless` on one PC, not both.
 - Quilt modpacks are not supported.
 - Horizon native mods (unsandboxed Rust code) are not supported.
 - The official Hytale downloader exists only for x86_64 and arm64.

@@ -38,6 +38,7 @@ The workspace is about 48,000 lines. Don't read whole files to get oriented.
 4. `mcp.rs` if Claude should have it (and its locks: `--lock-config`, `--lock-files`…).
 5. Clients: `mcsm/src/target.rs` and `ui/`, `mcsm-android/src/`, or a shared widget.
 6. Both READMEs (`README.md`, `README.fr.md`).
+7. If the command line changes: `docs/cli.md` and `docs/cli.fr.md`.
 
 ## Conventions
 
