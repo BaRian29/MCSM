@@ -891,6 +891,6 @@ mod tests {
         // Désépinglée, elle se supprime comme les autres.
         manager.pin_backup(&id, &file, false).unwrap();
         delete_backup(&target, &id, &file).unwrap();
-        assert!(manager.backups(&id).unwrap().is_empty());
+        assert_eq!(manager.backups(&id).unwrap().len(), 0);
     }
 }
