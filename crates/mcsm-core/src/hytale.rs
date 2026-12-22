@@ -603,6 +603,9 @@ fn game_archives(dir: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// Début du nom du dossier d'extraction, à côté des fichiers du serveur.
+const STAGING: &str = ".hytale-";
+
 /// Extrait l'archive du jeu dans `dir` (aplatie). Avec `keep_configs`, les `.json` existants
 /// (configuration, permissions…) ne sont pas écrasés.
 ///
@@ -614,9 +617,17 @@ fn game_archives(dir: &Path) -> Vec<PathBuf> {
 pub fn extract_game(archive_path: &Path, dir: &Path, keep_configs: bool) -> Result<usize> {
     let file = std::fs::File::open(archive_path).at(archive_path)?;
     let mut archive = zip::ZipArchive::new(file)?;
+    // Extraction interrompue par une coupure : plusieurs Gio à rendre avant de mesurer la place.
+    for item in std::fs::read_dir(dir).at(dir)?.flatten() {
+        let name = item.file_name();
+        if name.to_string_lossy().starts_with(STAGING) && crate::fsutil::is_temporary(&item.path())
+        {
+            crate::fsutil::remove_leftover_dir(&item.path());
+        }
+    }
     check_room(&mut archive, dir)?;
     let staging = tempfile::Builder::new()
-        .prefix(".hytale-")
+        .prefix(STAGING)
         .suffix(".mcsm-tmp")
         .tempdir_in(dir)
         .at(dir)?;
@@ -1128,6 +1139,8 @@ mod tests {
         bad[at] = b'X';
         std::fs::write(&archive, bad).unwrap();
         let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+        // Reste d'une extraction coupée par une panne de courant.
+        std::fs::create_dir(dir.join(".hytale-abc.mcsm-tmp")).unwrap();
         assert!(extract_game(&archive, &dir, true).is_err());
         assert_eq!(
             (read(SERVER_JAR), read(ASSETS)),

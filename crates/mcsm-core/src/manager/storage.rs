@@ -216,7 +216,7 @@ impl Manager {
             && running
             && self.state(&id) != RunState::Running
         {
-            result = self.backup_again(&id, &entry, &dest, mixed, step);
+            result = Ok(self.backup_again(&id, &entry, &dest, mixed, step));
         }
         if let Ok(new) = &result {
             let pins = lock(&self.pins);
@@ -248,7 +248,7 @@ impl Manager {
         dest: &Path,
         mixed: &Path,
         step: &dyn Fn(&str),
-    ) -> Result<PathBuf> {
+    ) -> PathBuf {
         step(tr!(
             "Le serveur s'est arrêté pendant la copie : nouvelle copie",
             "The server stopped during the copy: copying again"
@@ -261,14 +261,14 @@ impl Manager {
         match again {
             Ok(file) => {
                 crate::fsutil::remove_leftover(mixed);
-                Ok(file)
+                file
             }
             Err(e) => {
                 step(&trf!(
                     "⚠ nouvelle copie impossible ({e}) : la sauvegarde peut être incohérente",
                     "⚠ could not copy again ({e}): the backup may be inconsistent"
                 ));
-                Ok(mixed.to_path_buf())
+                mixed.to_path_buf()
             }
         }
     }
@@ -1438,5 +1438,42 @@ pub(super) mod tests {
         let port = m.entry("test").unwrap().1.config.launch.port().unwrap();
         let text = read(&dir, crate::horizon::SETTINGS_FILE).unwrap();
         assert!(text.contains(&port.to_string()), "{port} absent de {text}");
+    }
+
+    /// Un serveur qui s'arrête pendant la copie donne un monde à moitié ancien : refusé.
+    #[test]
+    fn a_stop_during_an_export_or_a_copy_is_reported() {
+        let (_root, m, dir) = test_server();
+        fake_java_stopping(&m, &dir, "true");
+        write(&dir, "world/level.dat", "x");
+        let stop_at = |wanted: &'static str| {
+            let m = std::sync::Arc::clone(&m);
+            move |step: &str| {
+                if step.starts_with(wanted) {
+                    m.stop("test").unwrap();
+                    assert!(wait_for(|| m.running_count() == 0));
+                }
+            }
+        };
+        let start = || {
+            m.start("test").unwrap();
+            m.wait_ready("test", Duration::from_secs(10)).unwrap();
+        };
+        start();
+        let export = m.export_world(
+            "test",
+            "world",
+            &stop_at(tr!("Compression du monde", "Compressing the world")),
+        );
+        assert!(export.is_err(), "export incohérent accepté");
+        start();
+        let copy = m.duplicate(
+            "test",
+            "copie",
+            false,
+            &stop_at(tr!("Copie des fichiers", "Copying files")),
+        );
+        assert!(copy.is_err(), "copie incohérente acceptée");
+        assert_eq!(m.list().len(), 1);
     }
 }

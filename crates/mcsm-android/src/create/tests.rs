@@ -4,6 +4,9 @@ use egui::{Event, Pos2};
 use mcsm_core::remote::Profile;
 
 struct Phone {
+    /// Accepte la connexion et ne répond jamais : une erreur reçue entre deux images
+    /// décalerait les boutons sous le doigt.
+    _silent_host: std::net::TcpListener,
     ctx: egui::Context,
     host: Host,
     wizard: Wizard,
@@ -13,11 +16,14 @@ impl Phone {
     fn new() -> Self {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = silent.local_addr().unwrap().to_string();
         Self {
+            _silent_host: silent,
             ctx,
             host: Host::new(Profile {
                 name: "PC".into(),
-                address: "127.0.0.1:invalide".into(),
+                address,
                 fingerprint: String::new(),
                 token: String::new(),
                 role: None,

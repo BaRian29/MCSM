@@ -240,6 +240,22 @@ pub fn with_default_port(address: &str) -> String {
     }
 }
 
+/// L'hôte couperait la connexion au milieu d'un envoi trop gros, sans dire pourquoi.
+fn ensure_sendable(value: &impl Serialize) -> Result<()> {
+    let mut size = ByteCount(0);
+    let measured = serde_json::to_writer(&mut size, value);
+    if measured.is_ok() && size.0 >= super::MAX_REQUEST_LINE {
+        return Err(Error::Remote(
+            tr!(
+                "envoi trop gros pour un hôte distant (120 Mio au plus) : copie le fichier sur l'hôte",
+                "too big to send to a remote host (120 MiB at most): copy the file on the host"
+            )
+            .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Compte les octets écrits, sans les garder.
 struct ByteCount(u64);
 
@@ -349,18 +365,7 @@ impl Client {
     }
 
     fn write(&mut self, value: &impl Serialize) -> Result<()> {
-        // L'hôte couperait la connexion au milieu de l'envoi, sans dire pourquoi.
-        let mut size = ByteCount(0);
-        let measured = serde_json::to_writer(&mut size, value);
-        if measured.is_ok() && size.0 >= super::MAX_REQUEST_LINE {
-            return Err(Error::Remote(
-                tr!(
-                    "envoi trop gros pour un hôte distant (120 Mio au plus) : copie le fichier sur l'hôte",
-                    "too big to send to a remote host (120 MiB at most): copy the file on the host"
-                )
-                .into(),
-            ));
-        }
+        ensure_sendable(value)?;
         control::write_json_line(self.stream.get_mut(), value)
             .map_err(|e| Error::Remote(trf!("envoi impossible : {e}", "cannot send: {e}")))
     }
@@ -532,7 +537,8 @@ impl Link {
     }
 
     fn check_rejected(&self) -> Result<()> {
-        if let Some(msg) = lock(&self.rejected).clone() {
+        let rejected = lock(&self.rejected).clone();
+        if let Some(msg) = rejected {
             return Err(Error::AuthRejected(msg));
         }
         match &*lock(&self.deferred) {
@@ -967,11 +973,11 @@ mod tests {
                 let mut stream = BufReader::new(StreamOwned::new(tls, tcp));
                 let hello = json!({"mcsm":"", "salt":"", "host":"mcsm"});
                 writeln!(stream.get_mut(), "{hello}").unwrap();
-                let mut line = String::new();
-                stream.read_line(&mut line).unwrap();
+                let mut request = String::new();
+                stream.read_line(&mut request).unwrap();
                 writeln!(stream.get_mut(), "{answer}").unwrap();
-                line.clear();
-                if answer["ok"] == true && stream.read_line(&mut line).unwrap_or(0) > 0 {
+                request.clear();
+                if answer["ok"] == true && stream.read_line(&mut request).unwrap_or(0) > 0 {
                     writeln!(stream.get_mut(), "{}", json!({"ok":true,"data":[]})).unwrap();
                 }
             }
@@ -989,5 +995,18 @@ mod tests {
             assert!(matches!(revoked, Error::AuthRejected(_)), "{revoked}");
         }
         host.join().unwrap();
+    }
+
+    /// Un gros fichier coupait la connexion : « Broken pipe », sans explication.
+    #[test]
+    fn a_file_too_big_for_the_host_is_refused_with_a_reason() {
+        let request = |size: usize| Request::AddContentFile {
+            server: "srv".into(),
+            file: "gros.jar".into(),
+            data_b64: "A".repeat(size),
+        };
+        assert!(ensure_sendable(&request(1024)).is_ok());
+        let refused = ensure_sendable(&request(160 * 1024 * 1024)).unwrap_err();
+        assert!(refused.to_string().contains("120 Mi"), "{refused}");
     }
 }
