@@ -16,7 +16,8 @@ for f in $(git ls-files 'crates/*.rs' | grep -v '/tests'); do printf '%5s %s —
   104 mcsm-core/src/ansi.rs — Nettoyage des sorties de console : séquences d'échappement ANSI (couleurs, curseur) et
   267 mcsm-core/src/archive.rs — Extraction sûre d'une archive zip (restauration de sauvegarde, puis migration).
   813 mcsm-core/src/audit.rs — Journal des actions : qui a fait quoi, d'où et quand (`actions.jsonl`, privé).
-  947 mcsm-core/src/backup.rs — Sauvegardes zip des serveurs (mondes + configuration, sans les bibliothèques).
+  961 mcsm-core/src/backup.rs — Sauvegardes zip des serveurs (mondes + configuration, sans les bibliothèques).
+  233 mcsm-core/src/backup/pack.rs — Compression d'une archive sur plusieurs cœurs.
    63 mcsm-core/src/console.rs — Historique partagé par le gestionnaire et les consoles de bureau et mobile.
  1825 mcsm-core/src/control.rs — Protocole de contrôle (JSON par ligne sur socket Unix) partagé par la GUI, la CLI et le serveur MCP.
   779 mcsm-core/src/crash.rs — Explication des plantages : à partir du rapport de plantage, de la fin de la console et
