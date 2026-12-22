@@ -556,13 +556,20 @@ fn eula_accepted(dir: &Path) -> bool {
     })
 }
 
-/// Modpacks envoyés (`upload-…`) restés dans le cache après un arrêt brutal pendant l'import.
-/// Au-delà d'un jour, aucun import ne peut plus être en cours.
+/// Modpacks envoyés (`upload-…`) restés dans le cache après un arrêt brutal pendant l'import,
+/// et mondes exportés (`world-export-…/`) dont le téléchargement n'a jamais été terminé.
+/// Au-delà d'un jour, plus rien ne s'en sert.
 fn forget_stale_uploads(cache: &Path) {
     const STALE: Duration = Duration::from_hours(24);
-    for item in std::fs::read_dir(cache).into_iter().flatten().flatten() {
-        let stale = item.file_name().to_string_lossy().starts_with("upload-")
-            && item.file_type().is_ok_and(|t| t.is_file())
+    let files = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let named = |item: &std::fs::DirEntry, prefix: &str| {
+        item.file_name().to_string_lossy().starts_with(prefix)
+    };
+    let exports = files(cache)
+        .filter(|d| named(d, "world-export-") && d.file_type().is_ok_and(|t| t.is_dir()))
+        .flat_map(|d| files(&d.path()));
+    for item in files(cache).filter(|f| named(f, "upload-")).chain(exports) {
+        let stale = item.file_type().is_ok_and(|t| t.is_file())
             && item
                 .metadata()
                 .and_then(|m| m.modified())
@@ -818,5 +825,23 @@ pub(crate) mod tests {
         let bad = std::ffi::OsString::from_vec(vec![0xff]);
         assert!(m.update_global(|g| g.imported.push(bad.into())).is_err());
         assert_eq!(m.global(), before);
+    }
+
+    /// Un monde exporté puis jamais téléchargé en entier restait dans le cache pour toujours.
+    #[test]
+    fn an_abandoned_world_export_is_forgotten_after_a_day() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("world-export-abc");
+        std::fs::create_dir(&dir).unwrap();
+        let (old, recent) = (dir.join("vieux.zip"), dir.join("recent.zip"));
+        std::fs::write(&recent, b"zip").unwrap();
+        let file = std::fs::File::create(&old).unwrap();
+        let past = std::time::SystemTime::now()
+            .checked_sub(Duration::from_hours(48))
+            .unwrap();
+        file.set_modified(past).unwrap();
+        forget_stale_uploads(root.path());
+        assert!(!old.exists(), "export abandonné gardé");
+        assert!(recent.exists(), "export en cours supprimé");
     }
 }

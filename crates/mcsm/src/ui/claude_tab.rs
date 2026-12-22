@@ -28,6 +28,9 @@ pub struct ClaudeTab {
     items: Vec<Item>,
     input: String,
     session: Option<String>,
+    /// Faux : la cible a changé depuis le dernier envoi, la conversation en cours ne doit pas
+    /// continuer sur le nouvel hôte.
+    keep_session: bool,
     run: Option<claude::Run>,
     include_server: bool,
     total_cost: f64,
@@ -37,6 +40,7 @@ impl ClaudeTab {
     /// Nouvelle conversation après un changement de cible.
     pub fn on_target_change(&mut self, label: &str) {
         self.session = None;
+        self.keep_session = false;
         if !self.items.is_empty() {
             self.items.push(Item::Info(trf!(
                 "Cible : {label} — nouvelle conversation.",
@@ -47,7 +51,7 @@ impl ClaudeTab {
 
     fn apply(&mut self, ev: Event) {
         match ev {
-            Event::Session(id) => self.session = Some(id),
+            Event::Session(id) => self.session = self.keep_session.then_some(id),
             Event::Text(t) => self.items.push(Item::Assistant(t)),
             Event::ToolUse { id, name, input } => self.items.push(Item::Tool {
                 id,
@@ -86,6 +90,7 @@ impl ClaudeTab {
             items: Vec::new(),
             input: String::new(),
             session: None,
+            keep_session: true,
             run: None,
             include_server: true,
             total_cost: 0.0,
@@ -180,6 +185,7 @@ fn send(app: &mut App, ctx: &egui::Context, prompt: String) {
         Ok(run) => {
             app.claude.items.push(Item::User(prompt));
             app.claude.run = Some(run);
+            app.claude.keep_session = true;
         }
         Err(e) => app.claude.items.push(Item::Error(trf!(
             "Impossible de lancer claude : {e}",
@@ -504,5 +510,17 @@ mod tests {
             };
             assert_eq!(result.as_ref().unwrap().1, format!("pour {name}"));
         }
+    }
+
+    /// L'événement de session d'un message envoyé avant le changement d'hôte arrivait après :
+    /// la conversation de l'ancien hôte continuait sur le nouveau.
+    #[test]
+    fn a_late_session_never_follows_to_another_host() {
+        let mut tab = ClaudeTab::new();
+        tab.apply(Event::Session("un".into()));
+        assert_eq!(tab.session.as_deref(), Some("un"));
+        tab.on_target_change("salon");
+        tab.apply(Event::Session("un".into()));
+        assert_eq!(tab.session, None);
     }
 }

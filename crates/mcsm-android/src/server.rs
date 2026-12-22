@@ -216,6 +216,12 @@ impl ConfigForm {
         self.filter = old.filter;
     }
 
+    /// Redémarrage automatique à envoyer : rien s'il n'a pas été touché ici, il a pu être
+    /// changé sur le PC depuis.
+    fn changed_restart(&self) -> Option<bool> {
+        (self.auto_restart != self.loaded.2).then_some(self.auto_restart)
+    }
+
     /// Mémoire à envoyer : rien si elle n'a pas été touchée ici.
     fn changed_memory(&self) -> (Option<u32>, Option<u32>) {
         if (self.min_mb, self.max_mb) == (self.loaded.0, self.loaded.1) {
@@ -1200,7 +1206,7 @@ fn launch_card(ui: &mut egui::Ui, form: &mut ConfigForm, ops: &mut Ops<'_>, serv
                     max_memory_mb,
                     java_path: None,
                     jvm_args: None,
-                    auto_restart: Some(form.auto_restart),
+                    auto_restart: form.changed_restart(),
                 },
                 tr!(
                     "Lancement enregistré (appliqué au prochain démarrage)",
@@ -1240,7 +1246,7 @@ fn horizon_card(
                     max_memory_mb: None,
                     java_path: None,
                     jvm_args: None,
-                    auto_restart: Some(form.auto_restart),
+                    auto_restart: form.changed_restart(),
                 },
                 tr!("Enregistré", "Saved"),
                 Refresh::Config,
@@ -1996,5 +2002,18 @@ mod tests {
         assert_eq!(form.props["motd"], "bonjour");
         assert_eq!(form.original["motd"], "salut");
         assert_eq!(form.max_mb, 8192);
+    }
+
+    /// Enregistrer la mémoire renvoyait aussi l'ancien redémarrage automatique : le réglage
+    /// fait entre-temps sur le PC était annulé.
+    #[test]
+    fn an_untouched_auto_restart_is_not_sent_back() {
+        let ctx = egui::Context::default();
+        let mut view = config_view(&ctx, 4096);
+        let form = view.form.as_mut().unwrap();
+        form.max_mb = 8192;
+        assert_eq!(form.changed_restart(), None);
+        form.auto_restart = !form.auto_restart;
+        assert_eq!(form.changed_restart(), Some(form.auto_restart));
     }
 }

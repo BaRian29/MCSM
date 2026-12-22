@@ -243,9 +243,12 @@ fn welcome(app: &mut App, ui: &mut egui::Ui) {
 fn reset_if_changed(view: &mut ServerView, id: &ServerId) {
     if view.for_server.as_ref() != Some(id) {
         let tab = view.tab;
+        // Un import ou un export continue : son résultat reste à annoncer.
+        let worlds = view.worlds.keep_transfer();
         *view = ServerView {
             tab,
             for_server: Some(id.clone()),
+            worlds,
             ..ServerView::default()
         };
     }
@@ -474,5 +477,16 @@ mod tests {
             .sum();
         assert!(bytes <= 8 * 1024 * 1024, "{bytes}");
         assert_eq!(view.console.last_seq(), 300);
+    }
+
+    /// Ouvrir un autre serveur pendant un import de monde faisait disparaître sa progression
+    /// et son résultat, même en cas d'échec.
+    #[test]
+    fn a_world_transfer_survives_a_server_change() {
+        let mut view = ServerView::default();
+        reset_if_changed(&mut view, &ServerId("a".into()));
+        view.worlds = worlds::State::with_transfer(&egui::Context::default());
+        reset_if_changed(&mut view, &ServerId("b".into()));
+        assert!(view.worlds.transferring());
     }
 }

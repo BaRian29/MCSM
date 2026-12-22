@@ -678,7 +678,9 @@ fn allocation(
             .small()
             .color(theme::MUTED),
         );
-        let selection = selection.get_or_insert_with(|| current.clone());
+        // Sans modification en cours, l'allocation renvoyée par l'hôte : rien à resynchroniser
+        // après « Appliquer ».
+        let mut chosen = selection.clone().unwrap_or_else(|| current.clone());
         ui.add_enabled_ui(admin, |ui| {
             // Regroupement par cache L3 (CCD / cluster).
             for (g, members) in mcsm_core::topology::l3_groups(topo) {
@@ -686,7 +688,7 @@ fn allocation(
                     let l3 = members.first().and_then(|c| c.l3_kb).map_or_else(String::new, |kb| trf!(" · L3 {} Mo", " · L3 {} MB", kb / 1024));
                     ui.label(RichText::new(trf!("Groupe {}{l3}", "Group {}{l3}", g.map_or_else(|| "?".to_owned(), |x| x.to_string()))).small().color(theme::MUTED));
                     for c in members {
-                        let mut on = selection.contains(&c.cpu);
+                        let mut on = chosen.contains(&c.cpu);
                         let ht = c.siblings.len() > 1 && c.siblings.first() != Some(&c.cpu);
                         let kind = c.kind.label();
                         let label = format!(
@@ -698,9 +700,9 @@ fn allocation(
                         let tip = trf!("cœur physique {} · SMT {}", "physical core {} · SMT {}", c.core_id, format_cpu_list(&c.siblings));
                         if ui.checkbox(&mut on, label).on_hover_text(tip).changed() {
                             if on {
-                                selection.insert(c.cpu);
+                                chosen.insert(c.cpu);
                             } else {
-                                selection.remove(&c.cpu);
+                                chosen.remove(&c.cpu);
                             }
                         }
                     }
@@ -708,12 +710,12 @@ fn allocation(
             }
             ui.horizontal(|ui| {
                 if ui.button(tr!("Tous les cœurs", "All cores")).clicked() {
-                    *selection = m.online_cpus.iter().copied().collect();
+                    chosen = m.online_cpus.iter().copied().collect();
                 }
-                let changed = *selection != current;
-                if ui.add_enabled(changed && !selection.is_empty(), theme::primary(tr!("Appliquer", "Apply"))).clicked() {
-                    let all = selection.len() == m.online_cpus.len();
-                    apply = Some(if all { Vec::new() } else { selection.iter().copied().collect() });
+                let changed = chosen != current;
+                if ui.add_enabled(changed && !chosen.is_empty(), theme::primary(tr!("Appliquer", "Apply"))).clicked() {
+                    let all = chosen.len() == m.online_cpus.len();
+                    apply = Some(if all { Vec::new() } else { chosen.iter().copied().collect() });
                 }
                 ui.label(
                     RichText::new(trf!(
@@ -725,6 +727,7 @@ fn allocation(
                 );
             });
         });
+        *selection = (chosen != current).then_some(chosen);
         if !admin {
             ui.label(RichText::new(tr!("Réservé aux codes Admin.", "Admin codes only.")).small().color(theme::MUTED));
         }
@@ -767,5 +770,28 @@ mod tests {
             view.topology.value.is_none(),
             "échec mis en cache comme une topologie vide"
         );
+    }
+
+    /// Après « Appliquer », l'ancienne allocation était figée comme une modification en cours :
+    /// un second clic annulait le changement.
+    #[test]
+    fn applied_cores_are_not_offered_back() {
+        let metrics = |cores: Vec<u32>| ServerMetrics {
+            cpu: mcsm_core::model::CpuAllocation::from_cores(cores),
+            memory: mcsm_core::model::Memory::new(512, 1024).unwrap(),
+            online_cpus: vec![0, 1],
+            live: None,
+            findings: Vec::new(),
+            storage: None,
+        };
+        let ctx = egui::Context::default();
+        let mut selection = None;
+        for m in [metrics(vec![0]), metrics(vec![1])] {
+            let draw = |ui: &mut egui::Ui| {
+                allocation(ui, Game::Minecraft, true, &m, &[], &mut selection);
+            };
+            mcsm_widgets::ui_test::frame(&ctx, Vec::new(), draw);
+            assert_eq!(selection, None, "aucune modification faite ici");
+        }
     }
 }
