@@ -2,7 +2,7 @@
 
 🇬🇧 [English](README.md) · 🇫🇷 **Français**
 
-MCSM est une application Linux (Rust, egui) qui installe et fait tourner des serveurs de jeu sur ton PC. Une application Android et d'autres PC peuvent la piloter à distance, et Claude peut la piloter par MCP.
+MCSM est une application Linux (Rust, egui) qui installe et fait tourner des serveurs de jeu sur ton PC. Une application Android et d'autres PC peuvent la piloter à distance, et Claude peut la piloter par MCP. Elle s'utilise aussi en ligne de commande : voir le [guide de la ligne de commande](docs/cli.fr.md).
 
 [![Liste des serveurs et console en direct](docs/screenshots/fr/console.png)](docs/screenshots/fr/console.png)
 
@@ -55,6 +55,7 @@ MCSM est une application Linux (Rust, egui) qui installe et fait tourner des ser
 - Accès à distance en TLS, avec un code par appareil et trois rôles.
 - Journal des actions : qui a démarré, arrêté, modifié ou supprimé quoi, d'où et quand.
 - Application Android (client distant), copie d'un serveur entre PC, onglet Claude et serveur MCP.
+- Ligne de commande, et un mode sans fenêtre pour un PC sans écran.
 - Interface en français et en anglais.
 
 ## Serveurs pris en charge
@@ -106,7 +107,9 @@ Les paquets sont joints à chaque [version GitHub](https://github.com/BaRian29/M
 
 - Les paquets Linux contiennent le même binaire : x86-64, glibc 2.35 ou plus récente, Wayland ou X11.
 - Ils installent `mcsm`, une entrée de menu, l'icône et le service utilisateur systemd `mcsm-headless`.
-- Pour mettre à jour, installe le nouveau paquet. Si MCSM est dans la zone de notification, quitte-le depuis son menu et relance-le.
+- Pour mettre à jour, installe le nouveau paquet. Si MCSM est dans la zone de notification, quitte-le depuis son menu et relance-le. Mets à jour l'hôte et ses téléphones ensemble.
+- Pour retirer la version en archive : `./install.sh --uninstall`. Les serveurs et les réglages sont gardés, comme avec les autres paquets.
+- Les versions après la 1.6.0 sont accompagnées d'un fichier `SHA256SUMS` : `sha256sum --ignore-missing -c SHA256SUMS`.
 
 ### NixOS
 
@@ -135,6 +138,8 @@ cd packaging && makepkg -si       # paquet Arch, pour ce PC seulement
 | Fenêtres « Parcourir… » | `xdg-desktop-portal` | saisir les chemins à la main |
 | Icône de notification | StatusNotifierItem (KDE, Xfce, Cinnamon ; GNOME avec AppIndicator) | fermer la fenêtre quitte MCSM |
 | Service `mcsm-headless` | systemd | lancer `mcsm headless` soi-même |
+
+Pour un PC sans écran, voir [Serveur sans écran](docs/cli.fr.md#serveur-sans-écran).
 
 ## Premiers pas
 
@@ -191,7 +196,7 @@ Chaque version de Minecraft demande le Java indiqué par le manifeste Mojang (pa
 
 ## Mondes
 
-Onglet **Mondes** (serveurs Minecraft Java), ou `mcsm world list|new|use|import|export|delete`.
+Onglet **Mondes** (serveurs Minecraft Java), ou [`mcsm world`](docs/cli.fr.md#mondes).
 
 | Action | Détail | Rôle |
 |---|---|---|
@@ -212,7 +217,9 @@ Onglet **Mondes** (serveurs Minecraft Java), ou `mcsm world list|new|use|import|
 ## Sauvegardes
 
 - Zip du monde, de la configuration et des mods. Bibliothèques, logs et fichiers retéléchargeables sont exclus.
-- Un serveur Minecraft en marche reçoit `save-off` et `save-all flush` avant la copie.
+- Un serveur Minecraft en marche reçoit `save-off` et `save-all flush` avant la copie. Un redémarrage demandé pendant ce temps attend la fin de la sauvegarde.
+- La compression utilise la moitié des cœurs du processeur, 8 au plus.
+- Les dossiers rangés ailleurs par un lien symbolique ne sont pas dans la sauvegarde : MCSM les nomme, sauvegarde-les à part. Une restauration garde les liens.
 - **Rotation** : garde les 10 dernières sauvegardes par défaut (0 = toutes). Les zip ajoutés à la main ne sont jamais supprimés.
 - **Épingler** : une sauvegarde épinglée n'est jamais supprimée par la rotation.
 - **Sauvegarde à l'arrêt** (décochée par défaut) : après un arrêt demandé, au plus une fois toutes les 10 minutes, jamais après un crash.
@@ -221,13 +228,7 @@ Onglet **Mondes** (serveurs Minecraft Java), ou `mcsm world list|new|use|import|
 - Les archives avec `../`, chemins absolus ou liens sont refusées. 2 Gio restent toujours libres.
 - Les réglages MCSM (`mcsm.toml`) et les identifiants Hytale ne sont jamais remplacés.
 
-```bash
-mcsm backup create <serveur>
-mcsm backup list <serveur>
-mcsm backup restore <serveur> <fichier.zip> [--world]
-mcsm backup pin <serveur> <fichier.zip> [--off]
-mcsm backup policy <serveur> --keep 10 --on-stop true
-```
+En ligne de commande : [`mcsm backup`](docs/cli.fr.md#sauvegardes).
 
 ## Tâches planifiées
 
@@ -236,15 +237,9 @@ mcsm backup policy <serveur> --keep 10 --on-stop true
 - Les joueurs Minecraft sont prévenus 15, 5 et 1 minute avant un redémarrage ou un arrêt planifié.
 - Une sauvegarde manquée pendant que le PC était éteint est faite une fois au retour de MCSM. Les autres tâches manquées sont seulement notées.
 - **Lancer** exécute une tâche tout de suite. Les 50 dernières exécutions sont gardées par serveur.
-- Le planning tourne dans l'application ouverte ou dans `mcsm headless`.
+- 20 tâches au plus par serveur. Le planning tourne dans l'application ouverte ou dans `mcsm headless`.
 
-```bash
-mcsm schedule add <serveur> --at 04:00 --restart
-mcsm schedule add <serveur> --at 20:30 --days sat,sun --backup
-mcsm schedule add <serveur> --every 6 --command "say Pensez à voter !"
-mcsm schedule list <serveur>
-mcsm schedule run <serveur> t2
-```
+En ligne de commande : [`mcsm schedule`](docs/cli.fr.md#tâches-planifiées).
 
 ## Joueurs
 
@@ -257,14 +252,14 @@ mcsm schedule run <serveur> t2
 ## Fichiers des serveurs
 
 - Onglet **Fichiers** (PC et Android) : parcourir, lire, modifier, créer et supprimer les fichiers texte du dossier du serveur.
-- Fichiers texte jusqu'à 1 Mio. Chaque version écrasée ou supprimée est copiée dans l'historique du serveur.
+- Fichiers texte jusqu'à 1 Mio. Les versions écrasées ou supprimées sont copiées dans l'historique du serveur, qui garde les 20 dernières de chaque fichier.
 - `mcsm.toml`, `libraries/`, les fichiers de lancement et les identifiants Hytale ne sont pas modifiables.
 - Un fichier modifié depuis son ouverture n'est pas écrasé.
 - À distance : modifier demande un code Admin et la case **Autoriser la modification des fichiers à distance** de l'hôte.
 
 ## Explication des plantages
 
-Après un plantage, la console affiche la cause probable et un encadré propose le correctif. Serveur arrêté : **Analyser le dernier plantage**. En ligne de commande : `mcsm crash <serveur> [--report]`.
+Après un plantage, la console affiche la cause probable et un encadré propose le correctif. Serveur arrêté : **Analyser le dernier plantage**. En ligne de commande : [`mcsm crash`](docs/cli.fr.md#plantages).
 
 | Repéré | Correctif proposé |
 |---|---|
@@ -312,13 +307,7 @@ Les valeurs sont rapportées à ce que le serveur peut utiliser (ses cœurs auto
 2. Crée un code par appareil : un nom, un rôle, **Générer**. Le code (`XXXX-XXXX-XXXX-XXXX`) n'est affiché qu'une fois.
 3. Donne à l'appareil l'adresse (port 47820 par défaut) et l'empreinte TLS.
 
-```bash
-mcsm host code --label "PC de Léo" --role viewer   # viewer | operator | admin
-mcsm host codes
-mcsm host role <id> operator
-mcsm host revoke <id>                              # ou --all
-mcsm host enable --bind 0.0.0.0:47820 && mcsm headless
-```
+En ligne de commande : [`mcsm host`](docs/cli.fr.md#ouvrir-ce-pc-à-distance).
 
 ### Client (un autre PC)
 
@@ -326,11 +315,7 @@ mcsm host enable --bind 0.0.0.0:47820 && mcsm headless
 2. Compare l'empreinte avec celle de l'hôte, saisis un nom et le code, **Appairer**.
 3. Le sélecteur en haut à droite bascule entre **Ce PC** et l'hôte.
 
-```bash
-mcsm remote pair 192.168.1.20 ABCD-EFGH-JKMN-PQRS --name salon
-mcsm --remote salon list
-mcsm --remote salon logs survie -f
-```
+En ligne de commande : [`mcsm remote`](docs/cli.fr.md#piloter-un-hôte-distant), puis `mcsm --remote <hôte> …`.
 
 ### Rôles
 
@@ -356,7 +341,7 @@ L'hôte vérifie le rôle à chaque requête. Un changement de rôle ou une rév
 
 ## Journal des actions
 
-Page **📜 Journal** sur le PC, **Journal des actions** sur Android (codes Admin), `mcsm log` en ligne de commande.
+Page **📜 Journal** sur le PC, **Journal des actions** sur Android (codes Admin), [`mcsm log`](docs/cli.fr.md#journal-des-actions) en ligne de commande.
 
 - Une ligne par action qui change quelque chose : démarrer, arrêter, commande console, propriétés, mods, fichiers, sauvegardes, planning, codes d'accès, paramètres…
 - Origine : ce PC, ligne de commande, Claude, planning, ou accès distant avec le nom du code, son rôle et l'adresse IP.
@@ -366,15 +351,9 @@ Page **📜 Journal** sur le PC, **Journal des actions** sur Android (codes Admi
 - Gardé 90 jours, 10 Mo au plus. Filtres par serveur et par origine.
 - Lecture à distance réservée aux codes Admin. Hôtes antérieurs à 1.6 : pas de journal.
 
-```bash
-mcsm log                                   # 50 dernières actions
-mcsm log --server survie --since 7d        # 30m, 12h, 7d
-mcsm log --origin remote --limit 200       # local, cli, claude, schedule, remote
-```
-
 ## Dupliquer un serveur
 
-Onglet **Configuration** → **Dupliquer…** (PC et Android, codes Admin), ou `mcsm duplicate <serveur> "<nom>" [--fresh-world]`.
+Onglet **Configuration** → **Dupliquer…** (PC et Android, codes Admin), ou [`mcsm duplicate`](docs/cli.fr.md#dupliquer-un-serveur).
 
 - Copie sur le même PC, pour tester une mise à jour ou un mod sans toucher à l'original.
 - Possible même si le serveur tourne : `save-off` et `save-all flush` avant la copie, `save-on` après (comme une sauvegarde).
@@ -394,7 +373,7 @@ Onglet **Configuration** → **Dupliquer…** (PC et Android, codes Admin), ou `
 - La copie est un instantané envoyé par morceaux de 2 Mio en TLS et vérifié en SHA-256. **Pause** et **Reprendre** gardent les octets déjà reçus.
 - La copie arrive arrêtée, avec un nom et un port libres. Planning et redémarrage automatique sont coupés.
 - Non copiés : identifiants d'appairage, autorisation Hytale, sauvegardes, logs. Les mondes en lien symbolique sont refusés.
-- En ligne de commande, MCSM fermé : `mcsm remote transfer <hôte> <serveur> [--name "Nom"] [--move [--delete-files]]`.
+- En ligne de commande, MCSM fermé : [`mcsm remote transfer`](docs/cli.fr.md#copier-un-serveur-vers-ce-pc).
 
 ## Application Android
 
@@ -447,28 +426,28 @@ Demande ensuite à `claude`, par exemple : « démarre mon serveur Fabric et pr�
 
 - MCSM ne protège que ses propres outils. Dans une session Claude Code sans demandes de permission, Claude a aussi ton shell et tes fichiers : n'y lis pas de logs de serveurs.
 - Les actions sur les processus (démarrer, arrêter, console) demandent l'application ou `mcsm headless` en marche.
+- Options pour autoriser plus ou moins : [guide de la ligne de commande](docs/cli.fr.md#claude-code).
 
 ## Ligne de commande
 
 ```bash
-mcsm                            # interface graphique
-mcsm list
-mcsm start|stop|restart <serveur>
-mcsm cmd <serveur> say Bonjour
-mcsm logs <serveur> -f
-mcsm log [--server <serveur>] [--since 7d]
-mcsm duplicate <serveur> "<nom>" [--fresh-world]
-mcsm crash <serveur> [--report]
-mcsm world list|new|use|import|export|delete <serveur> …
-mcsm backup …  /  mcsm schedule …  /  mcsm host …  /  mcsm remote …
-mcsm call '{"op":"list_versions","flavor":"neoforge","mc_version":"1.21.1"}'
-mcsm headless                   # hôte sans fenêtre (systemctl --user enable --now mcsm-headless)
+mcsm list                     # les serveurs et leur état
+mcsm start survie             # stop, restart
+mcsm logs survie -f           # suivre la console
+mcsm cmd survie say Bonjour   # commande console
+mcsm backup create survie
+mcsm --remote salon list      # la même chose sur un hôte distant
+mcsm headless                 # héberger les serveurs sans fenêtre
 ```
+
+Démarrer, arrêter et utiliser la console demandent l'application (ou `mcsm headless`) en marche sur le PC qui héberge le serveur.
+
+**[Guide de la ligne de commande](docs/cli.fr.md)** : toutes les commandes avec des exemples, serveur sans écran, accès à distance, création d'un serveur, scripts et dépannage. `mcsm --help` donne l'aide intégrée.
 
 ## Arrière-plan et icône de notification
 
 - Fermer la fenêtre laisse MCSM tourner dans la zone de notification : serveurs, accès à distance et socket Claude restent actifs.
-- Clic gauche sur l'icône : la fenêtre revient ; clic droit → **Quitter** arrête proprement les serveurs (jusqu'à 60 s) puis ferme.
+- Clic gauche sur l'icône : la fenêtre revient ; clic droit → **Quitter** arrête proprement les serveurs (jusqu'à 60 s), laisse finir les sauvegardes et tâches en cours (jusqu'à 60 s), puis ferme.
 - Relancer MCSM affiche l'instance ouverte au lieu d'en ouvrir une deuxième.
 - Sur SIGTERM, SIGINT ou SIGHUP, MCSM arrête d'abord les serveurs.
 
@@ -491,7 +470,7 @@ mcsm headless                   # hôte sans fenêtre (systemctl --user enable -
 ## Limites connues
 
 - Linux uniquement (les mesures lisent `/proc`). Le TPS exact n'est pas lu : utilise `spark` pour profiler.
-- L'interface et `mcsm headless` ne peuvent pas héberger le socket local en même temps sur un PC.
+- Lance l'application ou `mcsm headless` sur un PC, pas les deux.
 - Les modpacks Quilt ne sont pas pris en charge.
 - Les mods Horizon natifs (code Rust hors bac à sable) ne sont pas pris en charge.
 - Le téléchargeur officiel Hytale n'existe que pour x86_64 et arm64.
