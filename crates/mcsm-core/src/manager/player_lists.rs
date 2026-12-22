@@ -166,7 +166,8 @@ pub(super) fn apply(dir: &Path, action: PlayerAction, name: &str, uuid: &str) ->
         }
         PlayerAction::Unban => remove(dir, BANNED, name),
         PlayerAction::WhitelistOn | PlayerAction::WhitelistOff => {
-            let mut props = props();
+            // Un fichier illisible n'est pas remplacé par un fichier presque vide.
+            let mut props = Properties::parse(&read_config(dir, "server.properties")?);
             let on = action == PlayerAction::WhitelistOn;
             props.set("white-list", if on { "true" } else { "false" });
             write_config(dir, "server.properties", &props.render())
@@ -243,5 +244,18 @@ mod tests {
         std::os::unix::fs::symlink(&outside, dir.join(BANNED)).unwrap();
         assert!(apply(dir, PlayerAction::Ban, "Notch", UUID).is_err());
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "[]");
+    }
+
+    /// Un `server.properties` pas en UTF-8 était remplacé par la seule ligne `white-list`.
+    #[test]
+    fn whitelist_switch_never_replaces_unreadable_properties() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("server.properties");
+        let old = b"motd=\xe9t\xe9\nserver-port=25570\n";
+        std::fs::write(&file, old).unwrap();
+        assert!(apply(tmp.path(), PlayerAction::WhitelistOn, "", "").is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), old);
+        std::fs::remove_file(&file).unwrap();
+        apply(tmp.path(), PlayerAction::WhitelistOn, "", "").unwrap();
     }
 }

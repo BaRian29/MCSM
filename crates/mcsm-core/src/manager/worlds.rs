@@ -461,6 +461,16 @@ impl Manager {
             let title = source.file_name().map(|n| n.to_string_lossy().into_owned());
             return self.import_world_from(key, name, title.as_deref(), step, |dest| {
                 step(tr!("Copie du monde", "Copying the world"));
+                let needed = COMPANIONS
+                    .iter()
+                    .filter_map(|(suffix, dim)| companion_dir(source, suffix, dim))
+                    .chain([source.to_path_buf()])
+                    .map(|dir| crate::metrics::dir_size(&dir))
+                    .fold(0, u64::saturating_add);
+                super::storage::ensure_room(
+                    crate::metrics::disk_free(dest.parent().unwrap_or(dest)),
+                    needed,
+                )?;
                 copy_dir(source, dest)?;
                 gather_companions(source, dest, copy_dir)
             });
@@ -611,7 +621,12 @@ impl Manager {
         let running = self.state(&id).is_alive();
         let live = self.pause_saving(key, &id, &entry, step);
         step(tr!("Compression du monde", "Compressing the world"));
-        let zipped = zip_world(&entry.dir, &name, &tmp);
+        let zipped = zip_world(
+            &entry.dir,
+            &name,
+            super::content_kind(&entry) == Some(crate::model::ContentKind::Plugins),
+            &tmp,
+        );
         if live {
             self.resume_saving(key, step);
         }
@@ -641,10 +656,11 @@ impl Manager {
 }
 
 /// Archive `<nom>/…` du monde, avec ses dimensions Paper remises au format solo.
-fn zip_world(server: &Path, name: &str, dest: &Path) -> Result<()> {
+pub fn zip_world(server: &Path, name: &str, split: bool, dest: &Path) -> Result<()> {
     let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(fs::File::create(dest).at(dest)?));
     let root = Path::new(name);
-    add_dir(&mut zip, &server.join(name), root)?;
+    let world = server.join(name);
+    let mut companions = Vec::new();
     for (suffix, dim) in COMPANIONS {
         // Chaque élément est vérifié sans suivre de lien : un `world_nether` qui pointe hors
         // du serveur ne doit pas faire exporter ce qu'il y a là-bas.
@@ -660,9 +676,18 @@ fn zip_world(server: &Path, name: &str, dest: &Path) -> Result<()> {
                 }
             }
         }
-        if companion.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            add_dir(&mut zip, &companion, &root.join(dim))?;
+        // Serveur passé de Vanilla à Paper (ou l'inverse) : la dimension existe aux deux
+        // endroits, et l'archive ne garde que celle que le serveur utilise.
+        if companion.symlink_metadata().is_ok_and(|m| m.is_dir())
+            && (split || world.join(dim).symlink_metadata().is_err())
+        {
+            companions.push((companion, root.join(dim)));
         }
+    }
+    let replaced: Vec<&Path> = companions.iter().map(|(_, to)| to.as_path()).collect();
+    add_dir(&mut zip, &world, root, &replaced)?;
+    for (companion, to) in &companions {
+        add_dir(&mut zip, companion, to, &[])?;
     }
     zip.finish()?.flush().at(dest)?;
     Ok(())
@@ -764,6 +789,7 @@ fn add_dir(
     zip: &mut zip::ZipWriter<std::io::BufWriter<fs::File>>,
     dir: &Path,
     as_path: &Path,
+    skip: &[&Path],
 ) -> Result<()> {
     // Un serveur en marche supprime des fichiers temporaires pendant la copie.
     let Some(items) = unless_vanished(fs::read_dir(dir), false).at(dir)? else {
@@ -773,6 +799,9 @@ fn add_dir(
         let item = item.at(dir)?;
         let path = item.path();
         let name = as_path.join(item.file_name());
+        if skip.contains(&name.as_path()) {
+            continue;
+        }
         let kind = item.file_type().at(&path)?;
         let text = name
             .to_str()
@@ -780,7 +809,7 @@ fn add_dir(
             .to_owned();
         if kind.is_dir() {
             zip.add_directory(text, zip::write::SimpleFileOptions::default())?;
-            add_dir(zip, &path, &name)?;
+            add_dir(zip, &path, &name, skip)?;
         } else if kind.is_file() {
             if item.file_name() == "session.lock" {
                 continue;

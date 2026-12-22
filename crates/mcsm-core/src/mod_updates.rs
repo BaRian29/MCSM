@@ -141,7 +141,19 @@ pub(crate) fn installed_projects(
     for (name, file) in files {
         if let Some(version) = versions.get(&file.sha512) {
             let enabled = file.enabled;
-            projects.insert(version.project_id.clone(), Present { name, enabled });
+            // Une ancienne version désactivée à côté de la version active : le mod est actif.
+            projects
+                .entry(version.project_id.clone())
+                .and_modify(|known: &mut Present| {
+                    if enabled && !known.enabled {
+                        name.clone_into(&mut known.name);
+                        known.enabled = true;
+                    }
+                })
+                .or_insert_with(|| Present {
+                    name: name.clone(),
+                    enabled,
+                });
         }
     }
     Ok(projects)
@@ -723,5 +735,33 @@ mod tests {
         assert!(check_dependencies(&current, &next, &known).is_err());
         next.dependencies[0].version_id = Some("old".into());
         assert!(check_dependencies(&current, &next, &known).is_ok());
+    }
+
+    /// Une version désactivée à côté de la version active faisait croire le mod désactivé.
+    #[test]
+    fn an_enabled_version_wins_over_a_disabled_one() {
+        use sha2::{Digest as _, Sha512};
+        for (active, disabled) in [("lib-1", "lib-2"), ("lib-2", "lib-1")] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join(format!("{active}.jar")), active).unwrap();
+            let off = root.path().join(format!("{disabled}.jar.disabled"));
+            std::fs::write(off, disabled).unwrap();
+            let present = installed_projects(root.path(), |_| {
+                Ok([active, disabled]
+                    .map(|name| {
+                        let version = serde_json::from_value(serde_json::json!({
+                            "id": name, "project_id": "lib", "name": "Lib",
+                            "version_number": name, "dependencies": [], "files": []
+                        }))
+                        .unwrap();
+                        (http::to_hex(&Sha512::digest(name)), version)
+                    })
+                    .into())
+            })
+            .unwrap();
+            let lib = &present["lib"];
+            assert!(lib.enabled, "{active} actif");
+            assert!(lib.name.starts_with(active), "{}", lib.name);
+        }
     }
 }

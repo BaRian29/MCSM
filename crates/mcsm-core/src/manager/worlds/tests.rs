@@ -717,3 +717,52 @@ fn a_new_world_never_takes_the_name_of_another_worlds_dimension() {
     assert!(taken(&dir, "base_the_end"));
     assert!(!taken(&dir, "autre_nether"));
 }
+
+/// Un serveur passé de Vanilla à Paper garde les deux dimensions : l'export était refusé
+/// (deux fois le même fichier dans l'archive).
+#[test]
+fn an_export_keeps_the_dimension_the_server_really_uses() {
+    let (_root, m, dir) = server();
+    write(&dir, "world/DIM-1/region/r.0.0.mca", b"dans le monde");
+    let nether = |m: &Manager| {
+        let manifest = m.export_world("test", "world", &|_| {}).unwrap();
+        let data = m.read_world_export("test", &manifest.sha256, 0).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut text = String::new();
+        zip.by_name("world/DIM-1/region/r.0.0.mca")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        text
+    };
+    // Serveur à mods : Minecraft lit la dimension rangée dans le monde.
+    assert_eq!(nether(&m), "dans le monde");
+    // Serveur à plugins (Paper) : la dimension séparée.
+    fs::rename(dir.join("mods"), dir.join("plugins")).unwrap();
+    assert_eq!(nether(&m), "nether");
+}
+
+#[test]
+fn a_world_folder_too_big_for_the_disk_is_refused_before_copying() {
+    let (root, m, dir) = server();
+    let saves = root.path().join("saves");
+    world(&saves, "Solo", "1.21.1");
+    let free = crate::metrics::disk_free(&dir).unwrap();
+    // Fichier creux : il ne prend pas de place, mais sa copie en demanderait autant.
+    let big = fs::File::create(saves.join("Solo/region/r.1.0.mca")).unwrap();
+    if big.set_len(free.min(1 << 43)).is_err() || free > 1 << 43 {
+        return; // Système de fichiers sans fichier creux de cette taille.
+    }
+    let steps = std::sync::Mutex::new(Vec::new());
+    let result = m.import_world_file("test", &saves.join("Solo"), None, &|s| {
+        steps.lock().unwrap().push(s.to_owned());
+    });
+    let error = result.unwrap_err().to_string();
+    assert!(
+        error.contains(tr!("place insuffisante", "not enough space")),
+        "{error}"
+    );
+}

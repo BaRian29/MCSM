@@ -286,11 +286,13 @@ fn environment(text: &str, causes: &mut Vec<Cause>) {
 fn required_java(text: &str) -> Option<u32> {
     text.lines()
         .filter(|l| l.contains("UnsupportedClassVersionError"))
-        .find_map(|l| {
+        .filter_map(|l| {
             let (_, after) = l.split_once("class file version ")?;
             let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
             digits.parse::<u32>().ok()?.checked_sub(44)
         })
+        // Plusieurs mods refusés : une seule version convient à tous, la plus récente.
+        .max()
 }
 
 /// Dépendances manquantes ou de mauvaise version (Fabric, Quilt, Forge, `NeoForge`).
@@ -418,7 +420,10 @@ fn id_text(text: &str) -> String {
 fn failed_mods(text: &str, mods: &[ModFile], causes: &mut Vec<Cause>) {
     let mut culprits: Vec<(String, Vec<String>)> = Vec::new();
     for line in text.lines() {
+        // `@Mixin target … was not found … from mod x` : simple avertissement d'un mod prévu pour
+        // cohabiter avec un autre, écrit à chaque démarrage réussi.
         if line.contains("Mixin")
+            && !line.contains("@Mixin target")
             && let Some(id) =
                 word_after(line, "from mod ").or_else(|| word_after(line, "Mixin apply for mod "))
         {

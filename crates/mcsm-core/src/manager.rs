@@ -56,6 +56,7 @@ pub use content::BatchUpdate;
 pub use ports::MINECRAFT_DEFAULT_PORT;
 pub(crate) use storage::MIN_FREE_FOR_BACKUP;
 pub use uploads::Received as UploadReceived;
+pub(crate) use worlds::zip_world;
 pub use worlds::{LevelType, NewWorld, WorldInfo, checked_name as checked_world_name};
 
 /// Statut d'une tâche de fond.

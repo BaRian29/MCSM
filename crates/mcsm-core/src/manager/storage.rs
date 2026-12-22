@@ -153,7 +153,10 @@ impl Manager {
     pub fn write_file(&self, key: &str, path: &str, content: &str) -> Result<files::Written> {
         let edit = self.reserve_file_write(key, path)?;
         let (root, history) = self.file_roots(key)?;
+        // Lire, modifier, écrire : un client à la fois, sinon l'un efface le travail de l'autre.
+        let turn = lock(&self.config_writes);
         let written = hide_paths(path, files::write(&root, &history, path, content))?;
+        drop(turn);
         drop(edit);
         self.notify();
         Ok(written)
@@ -166,7 +169,9 @@ impl Manager {
     pub fn edit_file(&self, key: &str, path: &str, old: &str, new: &str) -> Result<files::Written> {
         let edit = self.reserve_file_write(key, path)?;
         let (root, history) = self.file_roots(key)?;
+        let turn = lock(&self.config_writes);
         let written = hide_paths(path, files::edit(&root, &history, path, old, new))?;
+        drop(turn);
         drop(edit);
         self.notify();
         Ok(written)
@@ -1475,5 +1480,32 @@ pub(super) mod tests {
         );
         assert!(copy.is_err(), "copie incohérente acceptée");
         assert_eq!(m.list().len(), 1);
+    }
+
+    /// Deux clients qui modifiaient le même fichier en même temps : un changement disparaissait.
+    #[test]
+    fn simultaneous_edits_of_one_file_are_all_kept() {
+        let (_root, m, dir) = crate::manager::tests::test_server();
+        let names: Vec<String> = (10..26).map(|n| format!("clef{n}")).collect();
+        let lines: Vec<String> = names.iter().map(|n| format!("{n}=non")).collect();
+        std::fs::write(dir.join("a.yml"), lines.join("\n")).unwrap();
+        let start = std::sync::Barrier::new(names.len());
+        std::thread::scope(|scope| {
+            for name in &names {
+                let (m, start) = (&m, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    m.edit_file(
+                        "test",
+                        "a.yml",
+                        &format!("{name}=non"),
+                        &format!("{name}=oui"),
+                    )
+                    .unwrap();
+                });
+            }
+        });
+        let text = std::fs::read_to_string(dir.join("a.yml")).unwrap();
+        assert!(!text.contains("=non"), "{text}");
     }
 }
